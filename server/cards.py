@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import tempfile
-from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,7 +17,6 @@ CARD_ACTIONS = ("create_card", "update_card", "delete_card", "review_card", "res
 INTERVALS = (7, 14, 30)
 RATINGS = ("forgot", "fuzzy", "remembered")
 REVIEW_HISTORY = 50
-NOTE_FOLDER = "学习卡片"
 REFERENCE_BUDGET = 60000
 RULES_LIMIT = 20000
 
@@ -70,21 +68,17 @@ class CardsMixin:
         topic = self._existing("learning_topic", {"id": p.get("topic_id")})
         card = self._new_card(topic, *_card_text(p), "user")
         self.event("LearningCardCreated", "learning_card", card["id"], details={"topic_id": topic["id"], "front": card["front"][:80]})
-        self._refresh_card_note(card["created_at"][:10])
         return card
 
     def update_card(self, p: dict[str, Any]) -> dict[str, Any]:
         card = self._existing("learning_card", p)
         card["front"], card["back"] = _card_text(p)
-        card = self.put("learning_card", card)
-        self._refresh_card_note(card["created_at"][:10])
-        return card
+        return self.put("learning_card", card)
 
     def delete_card(self, p: dict[str, Any]) -> dict[str, Any]:
         card = self._existing("learning_card", p)
         self.delete("learning_card", card["id"])
         self.event("LearningCardDeleted", "learning_card", card["id"], details={"topic_id": card["topic_id"], "front": card["front"][:80]})
-        self._refresh_card_note(card["created_at"][:10])
         return {"deleted": card["id"], "message": "卡片已删除"}
 
     def review_card(self, p: dict[str, Any]) -> dict[str, Any]:
@@ -262,7 +256,6 @@ class CardsMixin:
                         saved.append(self._new_card(topic, card["front"], card["back"], "ai", label, card["basis"]))
                 finish(True, last_push_error=None)
                 self.event("LearningCardsGenerated", "learning_topic", topic["id"], details={"count": len(saved), "engine": label})
-                self._refresh_card_note(local_day())
         finally:
             with self.lock:
                 self._card_jobs.discard(topic["id"])
@@ -276,34 +269,3 @@ class CardsMixin:
                     self.action("generate_cards", {"topic_id": topic["id"], "daily": True})
                 except ValueError:
                     pass
-
-    def _refresh_card_note(self, day: str) -> None:
-        """Rewrite the day's Obsidian note from Personal OS, which stays the source of truth."""
-        vault = self._settings().get("obsidian_vault")
-        if not vault or not Path(vault).is_dir():
-            return
-        folder = Path(vault).resolve() / NOTE_FOLDER
-        if folder.is_symlink():
-            return
-        note = folder / f"{day}.md"
-        topics = {topic["id"]: topic["title"] for topic in self.all("learning_topic")}
-        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for card in sorted(self.all("learning_card"), key=lambda c: c["created_at"]):
-            if card["created_at"][:10] == day:
-                grouped[topics.get(card["topic_id"], "未命名主题")].append(card)
-        try:
-            if not grouped:
-                if note.is_file() and not note.is_symlink():
-                    note.unlink()
-                return
-            folder.mkdir(exist_ok=True)
-            text = f"# 学习卡片 · {day}\n\n"
-            for title, cards in grouped.items():
-                text += f"## {title}\n\n" + "".join(
-                    f"### {card['front']}\n\n{card['back']}\n\n" + (f"> 依据：{card['basis']}\n\n" if card.get("basis") else "") for card in cards)
-            text += "---\n由 Personal OS 生成；当天卡片有变化时整份重写，修改请在 Personal OS 中进行。\n"
-            temporary = folder / f".{day}.md.tmp"
-            temporary.write_text(text, encoding="utf-8")
-            temporary.replace(note)
-        except OSError:
-            pass

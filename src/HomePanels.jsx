@@ -76,36 +76,47 @@ export function RepoOnboarding({ run }) {
   </Panel>
 }
 
-function HomeField({ item, field, label, run, refresh }) {
+function HomeField({ item, field, label, run }) {
   const [value, setValue] = useState(item[field] || '')
+  useEffect(() => setValue(item[field] || ''), [item[field]])
   async function save() {
     if (value.trim() === (item[field] || '')) return
-    const result = await run('update_home_item', { note: item.note, field, value, expected_version: item.version, title: item.title })
-    if (!result) { await refresh(); setValue(item[field] || '') }
+    if (!await run('update_long_item', { id: item.id, [field]: value })) setValue(item[field] || '')
   }
-  return <label className="home-field"><span>{label}</span><input value={value} maxLength={500} placeholder="点击填写" onChange={event => setValue(event.target.value)} onBlur={save} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setValue(item[field] || ''); event.currentTarget.blur() } }} disabled={!item.version} /></label>
+  return <label className="home-field"><span>{label}</span><input value={value} maxLength={500} placeholder="点击填写" onChange={event => setValue(event.target.value)} onBlur={save} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setValue(item[field] || ''); event.currentTarget.blur() } }} /></label>
 }
 
 function NextTodo({ item, run, navigate }) {
   const linked = item.next_todo
-  if (!item.home_next || !item.version) return null
+  if (!item.next) return null
   if (linked?.done) return <p className="home-next-action done">下一步已完成，填新的下一步</p>
   if (linked) return <p className="home-next-action"><button className="text-link" onClick={() => navigate('todos', linked.id)}>{linked.planned_date ? '已在今天的待办' : '已在待办池'} →</button></p>
-  return <p className="home-next-action"><button className="text-link" onClick={() => run('create_todo', { title: item.home_next.slice(0, 200), today: true, home_item_note: item.note, home_next_snapshot: item.home_next })}>→ 今天做</button></p>
+  return <p className="home-next-action"><button className="text-link" onClick={() => run('create_todo', { title: item.next.slice(0, 200), today: true, long_item_id: item.id, next_snapshot: item.next })}>→ 今天做</button></p>
 }
 
-export function HomeItems({ data, run, refresh, navigate }) {
-  const home = data.home_items || { configured: false, items: [], errors: [] }
+export function HomeItems({ data, run, navigate }) {
+  const items = data.long_items || []
   const [collapsed, toggle] = useCollapsed('personal-os.home-items-collapsed')
+  const [showDone, setShowDone] = useState(false)
+  const [draft, setDraft] = useState('')
   const title = <CollapseTitle collapsed={collapsed} onToggle={toggle}>阶段事项</CollapseTitle>
-  if (!home.configured) return <Panel title="阶段事项" className="home-items"><Empty title="读取 Obsidian 首页的事项" detail={home.errors[0] || '在设置中配置 Obsidian vault 后显示。'} action={<Button onClick={() => navigate('settings')}>打开设置</Button>} /></Panel>
-  const current = home.items.filter(item => item.home_status !== 'done')
-  const finished = home.items.length - current.length
+  const current = items.filter(item => item.status !== 'done')
+  const finished = items.filter(item => item.status === 'done')
   if (collapsed) return <Panel title={title} action={<small>{current.length} 项进行中</small>} className="home-items collapsed" />
-  return <Panel title={title} action={<small>{finished ? `已完成 ${finished} 项 · ` : ''}以 Obsidian 为准</small>} className="home-items">
-    <div className="panel-body">{current.length ? current.map(item => <article className="home-item" key={`${item.id}-${item.version}`}>
-      <div className="home-item-heading"><strong>{item.title}</strong><select aria-label={`${item.title}状态`} value={item.home_status} disabled={!item.version} onChange={async event => { if (!await run('update_home_item', { note: item.note, field: 'home_status', value: event.target.value, expected_version: item.version, title: item.title })) refresh() }}>{Object.entries(HOME_STATUS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
-      {item.error ? <p className="notice">{item.error}</p> : <><HomeField item={item} field="home_progress" label="当前进度" run={run} refresh={refresh} /><HomeField item={item} field="home_next" label="下一步" run={run} refresh={refresh} /><NextTodo item={item} run={run} navigate={navigate} /></>}
-    </article>) : <p className="muted">所有事项都已完成。</p>}</div>
+  async function add(event) {
+    event.preventDefault()
+    if (draft.trim() && await run('create_long_item', { title: draft })) setDraft('')
+  }
+  const remove = item => { if (window.confirm(`删除阶段事项「${item.title}」？删除后无法恢复，由它转成的待办会保留。`)) run('delete_long_item', { id: item.id }) }
+  const shown = showDone ? [...current, ...finished] : current
+  const toggleDone = finished.length > 0 && <button className="text-link" onClick={() => setShowDone(value => !value)}>{showDone ? '收起已完成' : `已完成 ${finished.length} 项`}</button>
+  return <Panel title={title} action={toggleDone} className="home-items">
+    <div className="panel-body">
+      {shown.length ? shown.map(item => <article className="home-item" key={item.id}>
+        <div className="home-item-heading"><strong>{item.title}</strong><span className="home-item-tools"><select aria-label={`${item.title}状态`} value={item.status} onChange={event => run('update_long_item', { id: item.id, status: event.target.value })}>{Object.entries(HOME_STATUS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select><button className="icon-button" aria-label={`删除${item.title}`} onClick={() => remove(item)}>×</button></span></div>
+        <HomeField item={item} field="progress" label="当前进度" run={run} /><HomeField item={item} field="next" label="下一步" run={run} /><NextTodo item={item} run={run} navigate={navigate} />
+      </article>) : <p className="muted">{items.length ? '所有事项都已完成。' : '还没有阶段事项。持续几周的目标（比如秋招准备）放在这里，记进度和下一步。'}</p>}
+      <form className="home-item-add" onSubmit={add}><input aria-label="新的阶段事项" value={draft} maxLength={120} placeholder="＋ 新的阶段事项，回车添加" onChange={event => setDraft(event.target.value)} /></form>
+    </div>
   </Panel>
 }

@@ -1,4 +1,4 @@
-"""Read AI report artifacts directly from a bounded directory inside Obsidian."""
+"""Read AI report artifacts directly from bounded module folders under the configured report root."""
 
 from datetime import date, datetime
 import hashlib
@@ -22,10 +22,10 @@ _summaries: dict[str, tuple[str, list[str]]] = {}
 
 def folder_name(value: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("请填写 vault 内的日报子目录")
+        raise ValueError("请填写日报根目录下的子目录")
     folder = Path(value.strip())
     if folder.is_absolute() or any(part in ("..", ".") or part.startswith(".") for part in folder.parts) or not folder.parts:
-        raise ValueError("日报目录必须是 vault 内的相对子目录")
+        raise ValueError("日报目录必须是日报根目录下的相对子目录")
     return folder.as_posix()
 
 
@@ -61,18 +61,24 @@ def module_folder(settings: dict, folder: str | None) -> str:
     return folder
 
 
+def base_root(settings: dict) -> Path | None:
+    value = settings.get("reports_root")
+    if not value or not Path(value).expanduser().is_dir():
+        return None
+    return Path(value).expanduser().resolve()
+
+
 def report_root(settings: dict, folder: str | None = None) -> Path:
-    value = settings.get("obsidian_vault")
-    if not value or not Path(value).is_dir():
-        raise ValueError("请先在设置中配置可读取的 Obsidian vault")
-    vault = Path(value).resolve()
+    base = base_root(settings)
+    if base is None:
+        raise ValueError("请先在设置中配置可读取的日报根目录")
     folder = folder_name(module_folder(settings, folder))
-    root = vault
+    root = base
     for part in Path(folder).parts:
         root = root / part
         if root.is_symlink():
             raise ValueError("日报目录不能是符号链接")
-    if not root.resolve().is_relative_to(vault) or not root.is_dir():
+    if not root.resolve().is_relative_to(base) or not root.is_dir():
         raise ValueError("日报目录不存在，请检查设置中的子目录")
     return root
 
@@ -105,7 +111,7 @@ def read_text(path: Path, limit: int) -> str:
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPORT_BYTES:
-            raise ValueError("日报超过 512 KB 读取上限或不是普通文件，请在 Obsidian 中查看")
+            raise ValueError("日报超过 512 KB 读取上限或不是普通文件，请直接打开原文件查看")
         raw = stream.read(limit)
         after = os.fstat(stream.fileno())
         if (info.st_size, info.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
@@ -151,6 +157,9 @@ def report_summary(text: str) -> list[str]:
                 for following in lines[i + 1:]:
                     if following.lstrip().startswith("#") or following.strip() == "---":
                         break
+                    # Callouts under the heading are production notes (source, dedup), not summary lines.
+                    if following.lstrip().startswith(">"):
+                        continue
                     block.append(following)
             elif line.lstrip().startswith(">"):
                 block = []
@@ -185,9 +194,8 @@ def module_summary(settings: dict, report: dict) -> dict:
 def report_index(settings: dict) -> dict:
     modules = report_modules(settings)
     result = {"reports": [], "dates": [], "latest_date": None, "errors": [], "configured": False, "modules": modules, "summaries": []}
-    value = settings.get("obsidian_vault")
-    if not value or not Path(value).is_dir():
-        result["errors"].append("请先在设置中配置可读取的 Obsidian vault")
+    if base_root(settings) is None:
+        result["errors"].append("请先在设置中配置可读取的日报根目录")
         return result
     result["configured"] = True
     for module in modules:
@@ -198,14 +206,14 @@ def report_index(settings: dict) -> dict:
             continue
         days = sorted((x for x in root.iterdir() if valid_day(x.name) and x.is_dir() and not x.is_symlink()), key=lambda x: x.name, reverse=True)
         if len(days) > MAX_DAYS:
-            result["errors"].append(f"{module['name']}：当前展示最近 366 个日期目录，更早报告请在 Obsidian 中查看。")
+            result["errors"].append(f"{module['name']}：当前展示最近 366 个日期目录，更早报告请直接打开原文件查看。")
         for day in days[:MAX_DAYS]:
             paths = sorted(day.glob('*.md'), key=lambda p: (not p.name.startswith('AI日报'), p.name))
             for path in paths:
                 if path.name.lower() in EXCLUDED or path.name.startswith('.'):
                     continue
                 if len(result["reports"]) >= MAX_REPORTS:
-                    result["errors"].append("当前最多展示 2000 篇报告，更早报告请在 Obsidian 中查看。")
+                    result["errors"].append("当前最多展示 2000 篇报告，更早报告请直接打开原文件查看。")
                     break
                 relative = path.relative_to(root).as_posix()
                 try:
@@ -236,7 +244,7 @@ def read_report(settings: dict, relative: str, folder: str | None = None) -> dic
         path = safe_path(settings, relative, folder)
         content = read_text(path, MAX_REPORT_BYTES + 1)
         if len(content.encode('utf-8')) > MAX_REPORT_BYTES:
-            raise ValueError("日报超过 512 KB 读取上限，请在 Obsidian 中查看")
-        return {**metadata(path, relative, module), "content": content, "source": "Obsidian", "read_only": True}
+            raise ValueError("日报超过 512 KB 读取上限，请直接打开原文件查看")
+        return {**metadata(path, relative, module), "content": content, "source": "本地文件", "read_only": True}
     except (OSError, UnicodeError) as exc:
-        raise ValueError("日报暂不可读取或不是有效 UTF-8 文件，请在 Obsidian 中核对后刷新") from exc
+        raise ValueError("日报暂不可读取或不是有效 UTF-8 文件，请核对原文件后刷新") from exc

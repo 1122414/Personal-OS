@@ -16,14 +16,14 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.vault = self.root / 'vault'
+        self.reports_root = self.root / 'reports'
         self.day = (date.today() - timedelta(days=1)).isoformat()
-        self.folder = self.vault / '每日AI' / self.day
+        self.folder = self.reports_root / '每日AI' / self.day
         self.folder.mkdir(parents=True)
         self.note = self.folder / 'AI日报-测试.md'
         self.note.write_text('**AI HOT 日报**\n\n## 行业动态\n\n- [ ] **一条重要发现**\n  原文：https://example.com/report\n')
         self.store = Store(self.root / 'test.sqlite3')
-        self.store.action('save_settings', {'obsidian_vault': str(self.vault)})
+        self.store.action('save_settings', {'reports_root': str(self.reports_root)})
 
     def tearDown(self):
         self.store.close()
@@ -35,10 +35,10 @@ class ReportTests(unittest.TestCase):
     def test_reports_are_artifacts_ordered_by_date_with_full_live_content(self):
         (self.folder / 'important!.md').write_text('not a report')
         (self.folder / 'SmartRun周报.md').write_text('# 周度简报\n\n| 项目 | 状态 |\n|---|---|\n| A | B |')
-        old = self.vault / '每日AI' / (date.today() - timedelta(days=2)).isoformat()
+        old = self.reports_root / '每日AI' / (date.today() - timedelta(days=2)).isoformat()
         old.mkdir()
         (old / 'MUA日报.md').write_text('# 较早报告')
-        (self.vault / '每日AI' / 'state.json').write_text('{}')
+        (self.reports_root / '每日AI' / 'state.json').write_text('{}')
         initial = hashlib.sha256(self.note.read_bytes()).hexdigest()
         before_events = len(self.store.events())
         index = self.store.state()['daily_reports']
@@ -91,11 +91,13 @@ class ReportTests(unittest.TestCase):
             self.store.action('save_settings', {'daily_reports_folder': '/tmp'})
         with self.assertRaisesRegex(ValueError, '相对'):
             self.store.action('save_settings', {'daily_reports_folder': '../elsewhere'})
+        with self.assertRaisesRegex(ValueError, '日报根目录不存在'):
+            self.store.action('save_settings', {'reports_root': str(self.root / 'missing')})
 
     def test_finance_and_law_modules_are_read_and_grouped(self):
         for folder, name in (('每日金融', '金融日报.md'), ('每日法律', '法律日报.md')):
-            (self.vault / folder / self.day).mkdir(parents=True)
-            (self.vault / folder / self.day / name).write_text(f'# {name[:4]}')
+            (self.reports_root / folder / self.day).mkdir(parents=True)
+            (self.reports_root / folder / self.day / name).write_text(f'# {name[:4]}')
         index = self.store.state()['daily_reports']
         self.assertEqual([m['name'] for m in index['modules']], ['AI', '金融', '法律'])
         self.assertEqual([r['module'] for r in index['reports']], ['AI', '金融', '法律'])
@@ -109,7 +111,7 @@ class ReportTests(unittest.TestCase):
         handler.headers = {'Host': '127.0.0.1:8765'}
         replies = []
         handler._json = lambda status, value: replies.append((status, value))
-        handler.path = '/api/obsidian/report?module=' + quote('每日金融') + '&path=' + quote(f'{self.day}/金融日报.md')
+        handler.path = '/api/report?module=' + quote('每日金融') + '&path=' + quote(f'{self.day}/金融日报.md')
         handler.do_GET()
         self.assertEqual((replies[-1][0], replies[-1][1]['module']), (200, '金融'))
 
@@ -118,6 +120,7 @@ class ReportTests(unittest.TestCase):
             'heading': ('# 金融日报\n\n> 覆盖窗口：略\n\n## 今日三句话\n\n1. 第一句\n2. **第二句**\n\n## 一、宏观\n正文', ['第一句', '第二句']),
             'callout': ('---\ntitle: 法律\n---\n\n# 法律日报\n\n> [!summary] 今日三句话\n> 1. **重磅**：条例\n> 2. [规定](https://x)\n\n---\n', ['重磅：条例', '规定']),
             'lead': ('**AI HOT 日报**\n\n> 数据来源：略\n\n> **导语**：大事件\n>\n> 展开一段\n\n## 模型', ['大事件', '展开一段']),
+            'heading notes': ('**AI HOT 日报**\n\n## 今日三句话\n\n1. 第一句\n2. 第二句\n3. 第三句\n\n> 数据来源：aihot.example　|　固定 5 版块 · 编号贯穿全文\n> 跨天去重：对比最近 3 天，剔除 1 条重复。\n\n> **导语**：不应进入首页摘要\n>\n> 展开一段\n\n## 模型', ['第一句', '第二句', '第三句']),
             'numbered': ('# 雷达\n\n## 一、执行摘要\n\n本期要点。\n\n## 二、详情', ['本期要点。']),
             'fallback': ('**标题**\n\n| a | b |\n\n第一段正文 [[笔记|别名]]。\n\n第二段', ['第一段正文 别名。']),
             'ignored mention': ('# 报告\n\n正文里提到摘要：不算\n\n## 摘要\n- 真正的摘要', ['真正的摘要']),
@@ -129,8 +132,8 @@ class ReportTests(unittest.TestCase):
     def test_index_summarises_the_main_report_of_each_module(self):
         (self.folder / 'MUA日报.md').write_text('# MUA\n\n## 今日结论\n- 不是主报告')
         self.note.write_text('**AI HOT 日报**\n\n> **导语**：今天的导语\n')
-        (self.vault / '每日金融' / self.day).mkdir(parents=True)
-        (self.vault / '每日金融' / self.day / '金融日报.md').write_text('# 金融\n\n## 今日三句话\n1. 金融一句')
+        (self.reports_root / '每日金融' / self.day).mkdir(parents=True)
+        (self.reports_root / '每日金融' / self.day / '金融日报.md').write_text('# 金融\n\n## 今日三句话\n1. 金融一句')
         summaries = self.store.state()['daily_reports']['summaries']
         self.assertEqual([(s['module'], s['items']) for s in summaries], [('AI', ['今天的导语']), ('金融', ['金融一句'])])
         self.note.write_text('**AI HOT 日报**\n\n> **导语**：改过的导语，长度也变了\n')
@@ -171,11 +174,11 @@ class ReportTests(unittest.TestCase):
         handler.headers = {'Host': '127.0.0.1:8765'}
         replies = []
         handler._json = lambda status, value: replies.append((status, value))
-        handler.path = '/api/obsidian/report?path=' + quote(f'{self.day}/{self.note.name}')
+        handler.path = '/api/report?path=' + quote(f'{self.day}/{self.note.name}')
         handler.do_GET()
         self.assertEqual(replies[-1][0], 200)
         self.assertIn('重要发现', replies[-1][1]['content'])
-        handler.path = '/api/obsidian/report?path=../secret.md'
+        handler.path = '/api/report?path=../secret.md'
         handler.do_GET()
         self.assertEqual(replies[-1][0], 400)
         handler.headers = {'Host': 'evil.example'}

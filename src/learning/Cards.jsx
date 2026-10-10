@@ -77,9 +77,7 @@ function PushSettings({ topic, data, run, openMaterials }) {
     <small className="muted">
       <button className="text-link" onClick={openMaterials}>{references ? `参考 ${references} 份资料` : '还没有参考资料，去上传'}</button>
       {data.settings?.card_rules ? ' + 通用参考' : ''}
-      {topic.push_enabled ? ' · 每天 8 点后客户端开着时自动生成一次' : ''}{topic.last_push_date === data.today ? ' · 今天已推送' : ''}
-      {data.settings?.obsidian_vault ? ' · 写入 Obsidian「学习卡片」' : ''}
-    </small>
+      {topic.push_enabled ? ' · 每天 8 点后客户端开着时自动生成一次' : ''}{topic.last_push_date === data.today ? ' · 今天已推送' : ''}    </small>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {topic.last_push_error && <p className="inline-error" role="alert">上次生成失败：{topic.last_push_error}</p>}
   </div>

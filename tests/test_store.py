@@ -63,28 +63,26 @@ class StoreTests(unittest.TestCase):
             self.store.action("complete_task", {"id": task["id"]})
 
     def test_knowledge_requires_approval_and_does_not_overwrite(self):
-        vault = Path(self.temp.name) / "vault"
-        vault.mkdir()
+        exports = Path(self.temp.name) / "exports" / "knowledge"
         task = self.agent_task()
         proposal = self.store.action("propose_knowledge", {"task_id": task["id"], "title": "调研结果", "content": "正文"})
-        self.assertEqual(list(vault.rglob("*.md")), [])
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
+        self.assertFalse(exports.exists())
         written = self.store.action("approve_knowledge", {"id": proposal["id"], "choice": "write"})
+        self.assertEqual(Path(written["path"]), exports.resolve() / "调研结果.md")
         self.assertEqual(Path(written["path"]).read_text(), "# 调研结果\n\n正文\n")
         other = self.store.action("propose_knowledge", {"task_id": task["id"], "title": "调研结果", "content": "不同内容"})
         with self.assertRaisesRegex(ValueError, "已存在"):
             self.store.action("approve_knowledge", {"id": other["id"], "choice": "write"})
         self.assertEqual(Path(written["path"]).read_text(), "# 调研结果\n\n正文\n")
 
-    def test_knowledge_rejects_symlink_outside_vault(self):
-        vault = Path(self.temp.name) / "vault"
-        outside = Path(self.temp.name) / "outside"
-        vault.mkdir()
+    def test_knowledge_rejects_symlink_outside_data_directory(self):
+        outside = Path(self.temp.name).parent / f"{Path(self.temp.name).name}-outside"
         outside.mkdir()
-        (vault / "Personal-OS").symlink_to(outside, target_is_directory=True)
+        self.addCleanup(outside.rmdir)
+        (Path(self.temp.name) / "exports").mkdir()
+        (Path(self.temp.name) / "exports" / "knowledge").symlink_to(outside, target_is_directory=True)
         task = self.agent_task()
         proposal = self.store.action("propose_knowledge", {"task_id": task["id"], "title": "不应外写", "content": "正文"})
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
         with self.assertRaisesRegex(ValueError, "必须位于"):
             self.store.action("approve_knowledge", {"id": proposal["id"], "choice": "write"})
         self.assertEqual(list(outside.iterdir()), [])
@@ -142,20 +140,6 @@ class StoreTests(unittest.TestCase):
         self.store = Store(self.path)
         self.assertEqual(self.store.get("task", task["id"])["status"], "Blocked")
         self.assertEqual(self.store.all("agent_run")[0]["status"], "Interrupted")
-
-    def test_obsidian_changes_are_evidence_not_automatic_completion(self):
-        vault = Path(self.temp.name) / "vault"
-        vault.mkdir()
-        note = vault / "今天的笔记.md"
-        note.write_text("研究内容", encoding="utf-8")
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
-        first = self.store.action("scan_obsidian", {})
-        second = self.store.action("scan_obsidian", {})
-        self.assertEqual(first["changes"], 1)
-        self.assertEqual(second["changes"], 0)
-        log = self.store.action("draft_log", {})
-        self.assertIn("仅供核对，不自动计为完成", log["summary"])
-        self.assertIn("今天的笔记.md", log["summary"])
 
     def test_generated_brief_uses_existing_todo_and_active_decision(self):
         project = self.store.action("create_project", {"name": "项目"})

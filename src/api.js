@@ -21,12 +21,6 @@ export async function action(name, payload = {}) {
   return data
 }
 
-export async function recentObsidian() {
-  const response = await fetch('/api/obsidian/recent')
-  if (!response.ok) throw new Error('无法读取 Obsidian')
-  return response.json()
-}
-
 export async function loadLearning(id) {
   const response = await fetch(`/api/learning/${encodeURIComponent(id)}`)
   const data = await response.json()

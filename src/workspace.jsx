@@ -88,5 +88,5 @@ export function TopicForm({ run, close, onSaved, record, topic }) {
 
 export function ExportNote({ kind, id, run }) {
   const [result, setResult] = useState(null)
-  return <div className="export-note"><div className="workspace-actions"><Button onClick={async () => setResult(await run('export_workspace_note', { kind, id }))}>导出 Markdown</Button><Button onClick={async () => setResult(await run('export_workspace_note', { kind, id, destination: 'obsidian' }))}>导出至 Obsidian</Button></div>{result && <p className="muted" role="status">已保存：<span className="export-path">{result.path}</span></p>}</div>
+  return <div className="export-note"><div className="workspace-actions"><Button onClick={async () => setResult(await run('export_workspace_note', { kind, id }))}>导出 Markdown</Button></div>{result && <p className="muted" role="status">已保存：<span className="export-path">{result.path}</span></p>}</div>
 }

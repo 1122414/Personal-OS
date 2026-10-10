@@ -11,6 +11,7 @@ import History from './pages/History.jsx'
 import Settings from './pages/Settings.jsx'
 import Records from './pages/Records.jsx'
 import Learning from './pages/Learning.jsx'
+import Assistant from './pages/Assistant.jsx'
 import { StateChip } from './PersonalState.jsx'
 import TodoReminder from './TodoReminder.jsx'
 import ModelField from './ModelField.jsx'
@@ -26,7 +27,7 @@ function initialPage() {
 }
 
 const pageTitles = {
-  today: '早上好', records: '记录', todos: '待办', learning: '学习', tasks: 'Agent 任务', projects: '项目', intelligence: 'AI 日报',
+  today: '早上好', assistant: '助手', records: '记录', todos: '待办', learning: '学习', tasks: 'Agent 任务', projects: '项目', intelligence: 'AI 日报',
   review: '审核', history: '工作日报', settings: '设置',
 }
 
@@ -59,7 +60,7 @@ function FormModal({ modal, data, run, close }) {
     decision: '记录决策', 'decision-edit': '编辑决策', pulse: '编辑项目脉搏',
     'log-edit': '修改日报', channel: '新建频道', 'channel-edit': '编辑频道', intelligence: '添加情报',
     rule: '新建规则', 'rule-edit': '编辑规则', knowledge: '提出知识沉淀',
-    'knowledge-edit': '修改并写入 Obsidian',
+    'knowledge-edit': '修改并导出 Markdown',
   }
 
   const agentProjects = data.projects.filter(project => project.workspace_path && project.status !== 'Completed')
@@ -115,7 +116,7 @@ function FormModal({ modal, data, run, close }) {
       <Field label="备注"><textarea name="note" defaultValue={item.note || ''} rows={4} maxLength={2000} /></Field>
       <Field label="优先级"><select name="priority" defaultValue={item.priority || 'medium'}><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></Field>
       <Field label="关联项目（可选）"><select name="project_id" defaultValue={item.project_id || ''}><option value="">无</option>{data.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></Field>
-      {item.home_item_note && <p className="muted">来自长线事项：{item.home_item_note}</p>}
+      {item.long_item_id && <p className="muted">来自阶段事项：{data.long_items?.find(entry => entry.id === item.long_item_id)?.title || '已删除的事项'}</p>}
       <Button type="button" variant="danger" onClick={async () => { if (window.confirm(`删除待办「${item.title}」？删除后无法恢复。`)) { const result = await run('delete_todo', { id: item.id }); if (result) close() } }}>删除待办</Button>
     </>}
     {(kind === 'project' || kind === 'project-edit') && <><Field label="项目名称"><input name="name" defaultValue={item.name || ''} required autoFocus /></Field><Field label="项目说明"><textarea name="description" rows={3} defaultValue={item.description || ''} /></Field><Field label="当前阶段"><input name="stage" defaultValue={item.stage || '规划中'} /></Field>{editing && <Field label="状态"><select name="status" defaultValue={item.status}><option value="Active">进行中</option><option value="Paused">已暂停</option><option value="Completed">已完成</option></select></Field>}<Field label="本地工作目录（派给 Agent 执行时使用，可选）"><input name="workspace_path" defaultValue={item.workspace_path || ''} placeholder="/path/to/repository" /></Field></>}
@@ -195,6 +196,7 @@ export default function App() {
       <div className="hero"><div className="hero-copy"><span className="hero-kicker">{page === 'today' ? '' : page.toUpperCase()}</span><div className="hero-line"><h1>{page === 'today' ? <>{greeting()}{nickname ? `，${nickname}` : ''}。</> : pageTitles[page]}</h1>{page === 'today' && data && <StateChip data={data} run={run} />}</div><p>{page === 'today' ? '先记下来，再继续一件重要的事。' : '让每一步工作都有来处，也有归处。'}</p></div></div>
       <main className="content" ref={content}>{loading ? <div className="loading">正在读取工作空间…</div> : !data ? <div className="loading">无法连接本地服务。请启动 Python API。</div> : <>
         {page === 'today' && <Home data={data} run={run} open={open} navigate={navigate} refresh={refresh} />}
+        {page === 'assistant' && <Assistant data={data} run={run} navigate={navigate} refresh={refresh} />}
         {page === 'records' && <Records data={data} run={run} focus={focus} navigate={navigate} open={open} />}
         {page === 'learning' && <Learning data={data} run={run} focus={focus} navigate={navigate} />}
         {page === 'todos' && <Todos data={data} run={run} open={open} />}

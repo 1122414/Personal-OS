@@ -143,30 +143,25 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.store.get("record", record["id"])["task_id"], task["id"])
 
     def test_A13_export_keeps_original_attachment_and_never_overwrites(self):
-        vault = Path(self.temp.name) / "vault"
-        vault.mkdir()
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
         record = self.record("正文 **很重要**\n\n```python\nprint('ok')\n```", title="../学习笔记")
         body = b"%PDF-1.4\nhello"
         material = self.store.action("add_material", {"record_id": record["id"], "name": "reference.pdf", "base64": base64.b64encode(body).decode()})
-        first = self.store.action("export_workspace_note", {"id": record["id"], "destination": "obsidian"})
+        first = self.store.action("export_workspace_note", {"id": record["id"]})
         first_text = Path(first["path"]).read_text()
         self.assertIn(record["content"], first_text)
-        self.assertTrue(Path(first["path"]).is_relative_to(vault.resolve()))
+        self.assertTrue(Path(first["path"]).is_relative_to((Path(self.temp.name) / "exports").resolve()))
         self.assertEqual((Path(first["path"]).parent / f"{material['id']}.pdf").read_bytes(), body)
         self.store.action("update_record", {"id": record["id"], "expected_updated_at": record["updated_at"], "content": "新版"})
-        second = self.store.action("export_workspace_note", {"id": record["id"], "destination": "obsidian"})
+        second = self.store.action("export_workspace_note", {"id": record["id"]})
         self.assertNotEqual(first["path"], second["path"])
         self.assertEqual(Path(first["path"]).read_text(), first_text)
 
     def test_export_rejects_symlink_target(self):
-        vault = Path(self.temp.name) / "vault"
         outside = Path(self.temp.name) / "outside"
-        vault.mkdir(); outside.mkdir()
-        (vault / "Personal-OS").symlink_to(outside, target_is_directory=True)
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
+        outside.mkdir()
+        (Path(self.temp.name) / "exports").symlink_to(outside, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "符号链接"):
-            self.store.action("export_workspace_note", {"id": self.record()["id"], "destination": "obsidian"})
+            self.store.action("export_workspace_note", {"id": self.record()["id"]})
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_invalid_topic_mode_and_record_type_are_rejected(self):
@@ -183,25 +178,6 @@ class WorkspaceTests(unittest.TestCase):
         self.store.init_workspace()
         self.store.action("restore_backup", backup)
         self.assertEqual(self.store.export_blobs(), [])
-
-    def test_obsidian_import_is_selected_snapshot_and_rejects_escape(self):
-        vault = Path(self.temp.name) / "vault"
-        vault.mkdir()
-        note = vault / "笔记.md"
-        note.write_text("原文", encoding="utf-8")
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
-        topic = self.store.action("create_learning_topic", {"title": "学习"})
-        record = self.store.action("import_obsidian_record", {"id": topic["id"], "path": "笔记.md"})
-        self.assertEqual(record["content"], "原文")
-        self.store.action("update_record", {"id": record["id"], "expected_updated_at": record["updated_at"], "content": "本地编辑"})
-        self.assertEqual(note.read_text(), "原文")
-        outside = Path(self.temp.name) / "outside.md"
-        outside.write_text("not imported")
-        (vault / "escape.md").symlink_to(outside)
-        for relative in ("../outside.md", str(outside), "escape.md"):
-            with self.assertRaises(ValueError):
-                self.store.action("import_obsidian_record", {"id": topic["id"], "path": relative})
-
 
 if __name__ == "__main__":
     unittest.main()

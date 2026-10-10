@@ -24,7 +24,8 @@ from .learning import LearningMixin, LEARNING_KINDS, LEARNING_ACTIONS, PRIVATE_K
 from .learning_summary import LearningSummaryMixin, SUMMARY_KINDS, SUMMARY_ACTIONS, SUMMARY_PRIVATE
 from .recall import RecallMixin, RECALL_KINDS, RECALL_ACTIONS
 from .traces import TracesMixin, TRACE_KINDS, TRACE_ACTIONS
-from .obsidian_home import ObsidianHomeMixin, HOME_ACTIONS
+from .long_items import LongItemMixin, LONG_ITEM_KINDS, LONG_ITEM_ACTIONS
+from .assistant import AssistantMixin, ASSISTANT_KINDS, ASSISTANT_ACTIONS
 from .todos import TodoMixin, TODO_KINDS, TODO_ACTIONS, todo_order
 from .daily_report import clean_report, draft_text, report_prompt
 from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
@@ -38,17 +39,18 @@ KINDS = (
     "project", "task", "daily_plan", "daily_log", "decision", "agent_run",
     "artifact", "intelligence_channel", "intelligence_item", "personal_rule",
     "knowledge_proposal", "daily_brief", "settings",
-) + TODO_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
+) + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
 TASK_STATES = {"Inbox", "Planned", "Running", "Review", "Done", "Blocked"}
 TASK_SOURCES = {"Manual", "Morning Brief", "Intelligence", "Project", "Agent Suggestion", "Yesterday Carryover"}
 DEFAULT_SETTINGS = {
     "theme_mode": "auto", "manual_theme": "morning", "nickname": "博士",
-    "obsidian_vault": "", "motion": "low",
+    "reports_root": "", "motion": "low",
     "workbuddy_root": "", "workbuddy_enabled": False, "workbuddy_since": "",
     "theme_transparency": 8, "daily_reports_folder": "每日AI",
     "repo_scan_root": "~/My-Item",
     **{runtime.setting: "" for runtime in RUNTIMES.values()},
     "multica_profile": "", "multica_agent": "",
+    "assistant_model": "", "assistant_session": "",
 }
 RUN_LOG_LINES = 40
 RUN_LOG_LINE_LIMIT = 300
@@ -69,7 +71,7 @@ def strip_ask_marker(text: str) -> tuple[str, bool]:
 
 
 
-class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, ObsidianHomeMixin):
+class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,7 +107,9 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         self._active_jobs = 0
         self._sync_lock = threading.Lock()
         self._trace_lock = threading.Lock()
+        self.init_assistant()
         self._recover_interrupted_runs()
+        self.migrate_obsidian()
         self.split_todos()
         self.mark_topic_uploads()
         self.init_learning()
@@ -117,6 +121,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             for timer in self._flush_timers.values():
                 timer.cancel()
             self._flush_timers.clear()
+            self.stop_assistant()
             self.stop_learning()
             self.stop_summaries()
             for run in self.all("agent_run"):
@@ -215,7 +220,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
     def state(self) -> dict[str, Any]:
         with self.lock:
             result = {
-                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item"} | PRIVATE_KINDS | SUMMARY_PRIVATE},
+                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
                 "settings": {**DEFAULT_SETTINGS, **self.get("settings", "settings")},
                 "events": self.events(limit=STATE_EVENTS),
                 "today": local_day(),
@@ -231,7 +236,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             result["backups"] = self.backups()
             result["personal_states"] = [self.personal_state_view(item) for item in result["personal_states"]]
             result["weekly_review"] = self.weekly_review_view()
-            result["home_items"] = self.home_items()
+            result["long_items"] = self.long_items()
+            result["assistant"] = self.assistant_view()
             result["trace_sync"] = {k: v for k, v in self._trace_state().items() if k != "files"}
             summaries = {item["topic_id"]: item for item in self.all("learning_summary")}
             result["learning_topics"] = [{**topic, "brief": summaries.get(topic["id"], {}).get("sections", {}).get("brief", {}).get("body", ""),
@@ -262,7 +268,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
 
     def log_events(self, day: str) -> list[dict[str, Any]]:
         return [event for event in self.events(day) if event["type"].startswith(
-            ("Task", "Todo", "Agent", "Artifact", "Decision", "Obsidian", "DailyPlan", "ExternalRecord", "Trace"))]
+            ("Task", "Todo", "Agent", "Artifact", "Decision", "DailyPlan", "ExternalRecord", "Trace"))]
 
     def log_view(self, log: dict[str, Any]) -> dict[str, Any]:
         known = set(log.get("source_event_ids", []))
@@ -325,13 +331,12 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 "review_agent": self.review_agent,
                 "send_agent_message": self.send_agent_message,
                 "generate_brief": self.generate_brief,
-                "scan_obsidian": self.scan_obsidian,
                 "refresh_channel": self.refresh_channel,
                 "research_intelligence": self.research_intelligence,
                 "generate_project_pulse": self.generate_project_pulse,
                 "summarize_log": self.summarize_log,
         }
-        dispatch.update({operation: getattr(self, operation) for operation in (*WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *HOME_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
+        dispatch.update({operation: getattr(self, operation) for operation in (*WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
         if name not in dispatch:
             raise ValueError("未知操作")
         if name in ("refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
@@ -524,6 +529,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             raise ValueError("备份格式不可读取，未恢复") from exc
         self.init_workspace()
         self._recover_interrupted_runs()
+        self.migrate_obsidian()
         self.split_todos()
         self.init_learning()
         self.init_summaries()
@@ -562,8 +568,6 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             raise ValueError("日报已经确认")
         if log and not p.get("regenerate"):
             return log
-        if day == local_day():
-            self.scan_obsidian({"date": day})
         events = self.log_events(day)
         summary = draft_text(self._report_facts(day))
         revisions = list(log.get("revisions", [])) if log else []
@@ -602,7 +606,6 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             "done": list(dict.fromkeys(done)),
             "decisions": [e["details"].get("title", "决策") for e in reversed(events) if e["type"] == "DecisionCreated"],
             "artifacts": [e["details"].get("name", "产物") for e in reversed(events) if e["type"] == "ArtifactCreated"],
-            "notes": [e["details"].get("path", "笔记") for e in reversed(events) if e["type"] == "ObsidianFileChanged"][:20],
             "unfinished": [brief(t) for t in planned if not t.get("done_at") or t["done_at"][:10] > day],
             "blocked": list(dict.fromkeys(e["details"].get("title", "执行异常，请核对任务") for e in events if e["type"] in ("AgentRunFailed", "AgentRunCanceled", "AgentRunInterrupted"))),
             "traces": traces,
@@ -771,7 +774,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
     def save_settings(self, p: dict[str, Any]) -> dict[str, Any]:
         item = self.get("settings", "settings") or {"id": "settings", **DEFAULT_SETTINGS}
         previous_scan_root = item.get("repo_scan_root", DEFAULT_SETTINGS["repo_scan_root"])
-        for field in ("theme_mode", "manual_theme", "nickname", "obsidian_vault", "motion", "workbuddy_root", "workbuddy_since", "repo_scan_root"):
+        for field in ("theme_mode", "manual_theme", "nickname", "reports_root", "motion", "workbuddy_root", "workbuddy_since", "repo_scan_root"):
             if field in p:
                 item[field] = str(p[field]).strip()
         for runtime in RUNTIMES.values():
@@ -790,8 +793,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         if item["theme_mode"] not in ("auto", "manual") or item["manual_theme"] not in ("morning", "afternoon", "night"):
             raise ValueError("主题设置无效")
         item["nickname"] = item["nickname"][:50]
-        if item["obsidian_vault"] and not Path(item["obsidian_vault"]).is_dir():
-            raise ValueError("Obsidian vault 路径不存在")
+        if item.get("reports_root") and not Path(item["reports_root"]).expanduser().is_dir():
+            raise ValueError("日报根目录不存在")
         if "theme_transparency" in p:
             transparency = p["theme_transparency"]
             if type(transparency) is not int or not 0 <= transparency <= 100:
@@ -888,24 +891,21 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         if choice not in ("write", "keep", "discard"):
             raise ValueError("知识审核选择无效")
         if choice == "write":
-            settings = self.get("settings", "settings") or {}
-            vault = Path(settings.get("obsidian_vault") or "")
-            if not settings.get("obsidian_vault") or not vault.is_dir():
-                raise ValueError("请先在设置中配置 Obsidian vault")
             title = required_text(p.get("title") or item["title"], "知识标题", 200)
             content = required_text(p.get("content") or item["content"], "知识内容", 20000)
             safe_name = re.sub(r"[/\\:\x00-\x1f]", "-", title).strip(" .")
             if not safe_name or safe_name in (".", ".."):
                 raise ValueError("知识标题不能作为文件名")
-            destination = vault / "Personal-OS" / f"{safe_name}.md"
+            root = self.path.parent.resolve()
+            destination = root / "exports" / "knowledge" / f"{safe_name}.md"
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if not destination.parent.resolve().is_relative_to(vault.resolve()):
-                raise ValueError("知识写入目录必须位于 Obsidian vault 内")
+            if not destination.parent.resolve().is_relative_to(root):
+                raise ValueError("知识导出目录必须位于数据目录内")
             try:
                 with destination.open("x", encoding="utf-8") as stream:
                     stream.write(f"# {title}\n\n{content}\n")
             except FileExistsError as exc:
-                raise ValueError("知识库中已存在同名文件，请修改标题") from exc
+                raise ValueError("导出目录中已存在同名文件，请修改标题") from exc
             item["title"], item["content"], item["path"] = title, content, str(destination)
         item["status"] = {"write": "Written", "keep": "KeptInTask", "discard": "Discarded"}[choice]
         item = self.put("knowledge_proposal", item)
@@ -939,37 +939,6 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             elif "before_snapshot" in run and not run.get("evidence_recorded"):
                 self._record_artifacts(run, run["before_snapshot"], recovered=True)
 
-    def scan_obsidian(self, p: dict[str, Any]) -> dict[str, Any]:
-        day = p.get("date") or local_day()
-        if day != local_day():
-            raise ValueError("只能扫描今天的文件变化")
-        settings = self.get("settings", "settings") or {}
-        vault_path = settings.get("obsidian_vault") or ""
-        if not vault_path:
-            return {"configured": False, "changes": 0}
-        vault = Path(vault_path)
-        if not vault.is_dir():
-            raise ValueError("Obsidian vault 路径不可读取")
-        seen = {(event["details"].get("path"), event["details"].get("modified_at"))
-                for event in self.events(day) if event["type"] == "ObsidianFileChanged"}
-        count = 0
-        for path in vault.rglob("*.md"):
-            try:
-                relative = path.relative_to(vault)
-                if any(part.startswith(".") for part in relative.parts) or not path.is_file():
-                    continue
-                modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
-                if modified.date().isoformat() != day:
-                    continue
-                key = (str(relative), modified.isoformat(timespec="seconds"))
-                if key in seen:
-                    continue
-                self.event("ObsidianFileChanged", "settings", "settings", details={"path": key[0], "modified_at": key[1]})
-                count += 1
-            except OSError:
-                continue
-        return {"configured": True, "changes": count}
-
     def start_agent(self, p: dict[str, Any]) -> dict[str, Any]:
         if self._stopping:
             raise ValueError("服务正在关闭")
@@ -993,11 +962,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         if not workspace or not project.get("workspace_path") or not workspace.is_dir():
             raise ValueError("请先在项目设置中填写有效的本地工作目录")
         workspace = workspace.resolve()
-        for active in self.all("agent_run"):
-            if active["status"] == "Running" or active["id"] in self._workers:
-                other = Path(active["workspace_path"]).resolve()
-                if workspace.is_relative_to(other) or other.is_relative_to(workspace):
-                    raise ValueError("该工作目录已有执行或正在停止的任务，请等待结束")
+        if self._workspace_busy(workspace):
+            raise ValueError("该工作目录已有执行或正在停止的任务，请等待结束")
         message = (p.get("message") or p.get("instruction") or "").strip()
         if len(message) > 4000:
             raise ValueError("消息过长")
@@ -1036,6 +1002,14 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         self._workers[run["id"]] = worker
         worker.start()
         return {k: v for k, v in run.items() if k != "before_snapshot"}
+
+    def _workspace_busy(self, workspace: Path) -> bool:
+        for active in self.all("agent_run"):
+            if active["status"] == "Running" or active["id"] in self._workers:
+                other = Path(active["workspace_path"]).resolve()
+                if workspace.is_relative_to(other) or other.is_relative_to(workspace):
+                    return True
+        return False
 
     @staticmethod
     def _conversation_history(task: dict[str, Any], runs: list[dict[str, Any]]) -> str:
@@ -1196,6 +1170,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 task["review_status"] = "Pending" if outcome.succeeded else "Failed"
                 self.put("task", task)
             self.event("AgentRunFinished" if outcome.succeeded else "AgentRunFailed", "agent_run", run_id, task.get("project_id") if task else None, {"title": task["title"] if task else "Agent Run", "status": run["status"]})
+            if task:
+                self.assistant_task_finished(task, run)
 
     def _agent_log(self, run_id: str, text: str) -> None:
         with self.lock:
@@ -1358,8 +1334,6 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             log = next((x for x in self.all("daily_log") if x["date"] == day), None)
             if log and log.get("confirmed_at"):
                 raise ValueError("日报已封存")
-            if day == local_day():
-                self.scan_obsidian({"date": day})
             facts = self._report_facts(day)
             event_ids = [e["id"] for e in self.log_events(day)]
             rules = [rule["text"] for rule in self.all("personal_rule") if rule["enabled"] and rule["category"] in ("Daily Log", "General")]

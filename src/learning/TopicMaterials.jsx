@@ -1,5 +1,4 @@
 import React, { useRef, useState } from 'react'
-import { recentObsidian } from '../api.js'
 import Markdown from '../Markdown.jsx'
 import { Button, Empty } from '../ui.jsx'
 import { Capture, ExportNote, Materials, filePayload, materialUrl } from '../workspace.jsx'
@@ -28,8 +27,6 @@ function MaterialAction({ material, run, reload }) {
 export default function TopicMaterials({ topic, data, detail, run, reload }) {
   const [adding, setAdding] = useState(false)
   const [recordId, setRecordId] = useState('')
-  const [obsidian, setObsidian] = useState(null)
-  const [obsidianError, setObsidianError] = useState('')
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const fileInput = useRef(null)
@@ -82,19 +79,6 @@ export default function TopicMaterials({ topic, data, detail, run, reload }) {
     return true
   }
 
-  async function loadObsidian() {
-    try {
-      setObsidian(await recentObsidian())
-      setObsidianError('')
-    } catch (error) {
-      setObsidianError(error.message)
-    }
-  }
-
-  async function importObsidian(path) {
-    if (path && await run('import_obsidian_record', { id: topic.id, path })) await reload()
-  }
-
   return (
     <div className="topic-materials">
       <div className="workspace-actions">
@@ -108,17 +92,6 @@ export default function TopicMaterials({ topic, data, detail, run, reload }) {
         <Button disabled={!recordId} onClick={async () => {
           if (await linkRecord(recordId)) setRecordId('')
         }}>关联</Button>
-      </div>
-      <div className="workspace-actions obsidian-import">
-        <Button onClick={loadObsidian}>引用 Obsidian 笔记</Button>
-        {obsidian && (
-          <select aria-label="选择 Obsidian 笔记" value="" onChange={event => importObsidian(event.target.value)}>
-            <option value="">{obsidian.configured ? '选择最近修改的笔记…' : '请先在设置中配置仓库'}</option>
-            {obsidian.files.map(file => <option key={file.path} value={file.path}>{file.path}</option>)}
-          </select>
-        )}
-        {obsidianError && <span className="inline-error">{obsidianError}</span>}
-        {obsidian && <small className="muted">只读入所选笔记的快照，不修改原文件。</small>}
       </div>
       {uploadError && <p className="inline-error" role="alert">{uploadError}</p>}
       {adding && (

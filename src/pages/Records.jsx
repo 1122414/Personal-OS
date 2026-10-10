@@ -36,7 +36,6 @@ function RecordDetail({ item, data, run, navigate, open }) {
   }
   return <><div className="detail-title"><div><small className="muted">{RECORD_TYPES[item.record_type]} · {recordDate(item)}</small><h2>{item.title}</h2></div><div className="workspace-actions"><Button onClick={() => setEditing(true)}>编辑</Button><Button variant="danger" onClick={remove}>删除</Button></div></div>
     <Markdown text={item.content} />
-    {item.source?.kind === 'obsidian' && <p className="muted">来自 Obsidian：{item.source.path} · 保存时快照，原文件不会同步修改。</p>}
     {item.original_content !== item.content && <details className="original-record"><summary>最初记下的原文</summary><Markdown text={item.original_content} /></details>}
     <Materials items={materials} />
     <div className="workspace-actions"><Button variant="primary" onClick={() => setNewTopic(true)}>开始讨论</Button><Button onClick={() => setAdding(!adding)}>添加资料</Button><Button onClick={async () => { const todo = item.todo_id ? { id: item.todo_id } : await run('record_to_todo', { id: item.id }); if (todo) navigate('todos', todo.id) }}>{item.todo_id ? '查看关联待办' : '转为待办'}</Button>{item.task_id ? <Button onClick={() => navigate('tasks', item.task_id)}>查看关联 Agent 任务</Button> : <Button onClick={() => open('task', { title: item.title, description: item.content, record_id: item.id })}>转为 Agent 任务</Button>}</div>

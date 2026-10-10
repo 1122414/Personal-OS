@@ -23,13 +23,13 @@ export default function DailyReports({ data, focus, refresh, navigate }) {
     if (!selected) { setLoading(false); return }
     const controller = new AbortController()
     setLoading(true)
-    fetch(`/api/obsidian/report?module=${encodeURIComponent(selected.folder)}&path=${encodeURIComponent(selected.path)}`, { signal: controller.signal })
+    fetch(`/api/report?module=${encodeURIComponent(selected.folder)}&path=${encodeURIComponent(selected.path)}`, { signal: controller.signal })
       .then(async response => { const value = await response.json(); if (!response.ok) throw new Error(value.error); return value })
       .then(value => { if (!controller.signal.aborted) setArticle(value) })
       .catch(error => { if (!controller.signal.aborted) setError(error.message || '正文读取失败') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [selected?.id, selected?.version, data.settings.obsidian_vault, data.settings.daily_reports_folder, data.settings.report_modules, revision])
+  }, [selected?.id, selected?.version, data.settings.reports_root, data.settings.daily_reports_folder, data.settings.report_modules, revision])
 
   async function reload() {
     setRefreshing(true); setRefreshError('')
@@ -39,7 +39,7 @@ export default function DailyReports({ data, focus, refresh, navigate }) {
 
   return <div className="daily-reports-layout">
     <Panel title="AI 日报" className="report-list" action={<Button disabled={refreshing} onClick={reload}>{refreshing ? '读取中…' : '刷新'}</Button>}>
-      <p className="muted">直接读取 Obsidian 中的报告正文，按 {modules.map(module => module.name).join(' / ')} 分组</p>
+      <p className="muted">直接读取日报目录中的报告正文，按 {modules.map(module => module.name).join(' / ')} 分组</p>
       <label className="field">报告日期<select aria-label="报告日期" value={selectedDay || ''} onChange={event => { setDay(event.target.value); setSelectedId(null) }}><option value="" disabled>选择日期</option>{index.dates.map(date => <option key={date} value={date}>{date}{date === data.today ? ' · 今天' : ''}</option>)}</select></label>
       {index.latest_date && index.latest_date !== data.today && <p className="notice subtle">今天尚未发现报告，最新一期为 {index.latest_date}。</p>}
       {refreshError && <p role="alert" className="notice">{refreshError}</p>}
@@ -53,7 +53,7 @@ export default function DailyReports({ data, focus, refresh, navigate }) {
       {!reports.length && <Empty title="此日期还没有报告" detail="WorkBuddy 写入日期目录后会自动出现。" action={<Button onClick={() => navigate('settings')}>查看日报目录设置</Button>} />}
     </Panel>
     <Panel className="report-reader" title={selected ? selected.title : '日报正文'} action={selected && <span className="overline">{selected.date}</span>}>
-      {selected && <p className="report-provenance">Obsidian · {selected.folder}/{selected.path} · 只读<br />笔记更新：{new Date(selected.modified_at).toLocaleString()}</p>}
+      {selected && <p className="report-provenance">本地文件 · {selected.folder}/{selected.path} · 只读<br />文件更新：{new Date(selected.modified_at).toLocaleString()}</p>}
       {loading ? <p role="status">正在读取正文…</p> : error ? <p role="alert" className="notice">{error}</p> : article && article.id === selected?.id ? <Markdown text={article.content} /> : <Empty title="选择一期报告开始阅读" />}
     </Panel>
   </div>

@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import mcp
+from .assistant import TOOLS
 from .store import Store, local_day, stamp
 from .reports import read_report
 from .workspace import MAX_ATTACHMENT_BYTES
@@ -87,6 +89,15 @@ def make_handler(store: Store, static_root: Path):
             if route == "/api/state":
                 self._json(200, store.state())
                 return
+            if route == "/api/assistant":
+                self._json(200, store.assistant_view())
+                return
+            if route == "/mcp":
+                self.send_response(405)
+                self.send_header("Allow", "POST")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if route.startswith("/api/learning/"):
                 try:
                     self._json(200, store.learning_detail(route.removeprefix("/api/learning/")))
@@ -113,7 +124,7 @@ def make_handler(store: Store, static_root: Path):
                 except ValueError as exc:
                     self._json(404, {"error": str(exc)})
                 return
-            if route == "/api/obsidian/report":
+            if route == "/api/report":
                 try:
                     query = parse_qs(urlparse(self.path).query)
                     self._json(200, read_report(store.get("settings", "settings"), query.get("path", [""])[0], query.get("module", [None])[0]))
@@ -132,27 +143,6 @@ def make_handler(store: Store, static_root: Path):
                     self._json(200, store.history(day))
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
-                return
-            if route == "/api/obsidian/recent":
-                settings = store.get("settings", "settings") or {}
-                vault_path = settings.get("obsidian_vault") or ""
-                if not vault_path:
-                    self._json(200, {"configured": False, "files": []})
-                    return
-                vault = Path(vault_path)
-                if not vault.is_dir():
-                    self._json(200, {"configured": False, "files": []})
-                    return
-                files = []
-                try:
-                    for path in vault.rglob("*.md"):
-                        if path.is_file() and not any(part.startswith(".") for part in path.relative_to(vault).parts):
-                            stat = path.stat()
-                            files.append({"path": str(path.relative_to(vault)), "modified_at": stat.st_mtime})
-                    files.sort(key=lambda item: item["modified_at"], reverse=True)
-                    self._json(200, {"configured": True, "files": files[:20]})
-                except OSError as exc:
-                    self._json(500, {"error": str(exc)})
                 return
             if route.startswith("/api/"):
                 self._json(404, {"error": "未找到接口"})
@@ -179,6 +169,9 @@ def make_handler(store: Store, static_root: Path):
                 self._json(403, {"error": "仅允许本机 JSON 请求"})
                 return
             route = urlparse(self.path).path
+            if route == "/mcp":
+                self._mcp()
+                return
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
@@ -193,6 +186,24 @@ def make_handler(store: Store, static_root: Path):
                 self._json(400, {"error": str(exc)})
                 return
             self._json(200, {"result": result, "state": store.state()})
+
+        def _mcp(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > MAX_BODY_BYTES:
+                    raise ValueError("请求内容过大")
+                message = json.loads(self.rfile.read(length))
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+                return
+            replies = [mcp.handle(item, TOOLS, store.mcp_call) for item in (message if isinstance(message, list) else [message])]
+            replies = [reply for reply in replies if reply is not None]
+            if not replies:
+                self.send_response(202)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._json(200, replies if isinstance(message, list) else replies[0])
 
     return Handler
 
@@ -269,11 +280,12 @@ def main() -> None:
     if args.migrate_from:
         migrate_legacy_database(Path(args.migrate_from), Path(args.db))
     store = Store(args.db)
-    vault = os.environ.get("PERSONAL_OS_OBSIDIAN_VAULT", "")
-    if vault and not store.get("settings", "settings").get("obsidian_vault"):
-        store.action("save_settings", {"obsidian_vault": vault})
+    reports_root = os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
+    if reports_root and not store.get("settings", "settings").get("reports_root"):
+        store.action("save_settings", {"reports_root": reports_root})
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist"))
     port = server.server_address[1]
+    store.mcp_url = f"http://127.0.0.1:{port}/mcp"
     ready_file = Path(args.ready_file) if args.ready_file else None
     if ready_file:
         ready_file.write_text(str(port), encoding="ascii")

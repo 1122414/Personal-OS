@@ -205,13 +205,17 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             server = process
             serverLog = logHandle
             readyFile = ready
-            launchStarted = Date()
-            readyTimer?.invalidate()
-            readyTimer = Timer.scheduledTimer(timeInterval: 0.15, target: self,
-                                              selector: #selector(checkReady), userInfo: nil, repeats: true)
+            waitForReady()
         } catch {
             showStatus("无法启动本地服务", error.localizedDescription, retry: true)
         }
+    }
+
+    private func waitForReady() {
+        launchStarted = Date()
+        readyTimer?.invalidate()
+        readyTimer = Timer.scheduledTimer(timeInterval: 0.15, target: self,
+                                          selector: #selector(checkReady), userInfo: nil, repeats: true)
     }
 
     @objc private func checkReady() {
@@ -252,8 +256,9 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     }
 
     @objc private func retryLaunch() {
-        if server?.isRunning == true, let baseURL { showWebView(at: baseURL) }
-        else { showStatus("正在启动 Personal OS…", "正在准备本地工作空间。", retry: false); startServer() }
+        if server?.isRunning == true, let baseURL { showWebView(at: baseURL); return }
+        showStatus("正在启动 Personal OS…", "正在准备本地工作空间。", retry: false)
+        if server?.isRunning == true { waitForReady() } else { startServer() }
     }
 
     @objc private func reloadPage() { webView?.reload() }

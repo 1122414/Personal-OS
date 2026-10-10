@@ -11,8 +11,10 @@ function Attention({ data, navigate }) {
   const waiting = data.tasks.filter(task => taskState(task, data.agent_runs) === 'Review')
   const blocked = data.tasks.filter(task => task.status === 'Blocked' && !task.archived_at)
   const running = data.agent_runs.filter(run => run.status === 'Running')
+  const dispatched = data.tasks.filter(task => task.created_by === 'assistant' && !task.archived_at && ['Running', 'Review', 'Blocked'].includes(task.status))
   if (!replying.length && !waiting.length && !blocked.length && !running.length) return null
   return <div className="attention-bar" role="status">
+    {dispatched.slice(0, 3).map(task => <button key={task.id} title={task.assistant_reason} onClick={() => navigate('tasks', task.id)}>助手派给 {task.agent_id}：{task.title}{task.assistant_reason ? `（${task.assistant_reason.length > 40 ? task.assistant_reason.slice(0, 39) + '…' : task.assistant_reason}）` : ''} →</button>)}
     {replying.length > 0 && <button onClick={() => navigate('tasks', replying[0].id)}>{replying.length} 个 Agent 等你回复 →</button>}
     {waiting.length > 0 && <button onClick={() => navigate('tasks', waiting[0].id)}>{waiting.length} 个 Agent 任务待验收 →</button>}
     {blocked.length > 0 && <button onClick={() => navigate('tasks', blocked[0].id)}>{blocked.length} 个 Agent 任务失败或取消 →</button>}
@@ -48,7 +50,7 @@ function HomeStrip({ data, run, navigate }) {
   </Panel>
 }
 
-export default function Home({ data, run, open, navigate, refresh }) {
+export default function Home({ data, run, open, navigate }) {
   return <div className="page home-page"><div className="home-scroll">
     <Panel className="home-capture"><Capture compact run={run} /></Panel>
     <Attention data={data} navigate={navigate} />
@@ -57,7 +59,7 @@ export default function Home({ data, run, open, navigate, refresh }) {
       {data.projects.length === 0 && <RepoOnboarding run={run} />}
       <div className="home-side">
         <TodayCards data={data} run={run} navigate={navigate} />
-        <HomeItems data={data} run={run} refresh={refresh} navigate={navigate} />
+        <HomeItems data={data} run={run} navigate={navigate} />
         <HomeStrip data={data} run={run} navigate={navigate} />
       </div>
     </div>

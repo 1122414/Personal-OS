@@ -64,6 +64,7 @@ export default function Tasks({ data, run, open, focus, navigate }) {
       <Panel className="detail-panel">
         {selected ? <><div className="detail-title"><div><span className="overline">TASK DETAIL</span><h2>{selected.title}</h2></div><span className={`status status-${taskState(selected, runs)}`}>{STATUS[taskState(selected, runs)]}</span></div>
           <div className="meta-grid"><div><small>项目目录</small><strong>{project?.name || '未关联项目'}</strong></div><div><small>执行通道</small><strong>{selected.agent_id || '未选择'}{selected.model ? ` · ${selected.model}` : ''}</strong></div><div><small>对话</small><strong>{runs.length} 轮</strong></div><div><small>最近一次</small><strong>{runs[0] ? `${RUN_STATUS[runs[0].status] || runs[0].status} · ${runDuration(runs[0])}` : '尚未派出'}</strong></div></div>
+          {selected.created_by === 'assistant' && <p className="task-origin">助手派出 · 理由：{selected.assistant_reason || '未写明'}</p>}
           {selected.record_id && <a href={`#records/${selected.record_id}`}>查看来源记录 →</a>}
           <Conversation task={selected} runs={runs} agents={agents} />
           <Changes artifacts={artifacts} />

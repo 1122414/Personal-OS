@@ -71,10 +71,6 @@ class WorkBuddyTests(unittest.TestCase):
         again = self.store.action("propose_intelligence_knowledge", {"id": item["id"]})
         self.assertEqual(proposal["id"], again["id"])
         self.assertEqual(proposal["status"], "Review")
-        vault = self.root / "vault"
-        vault.mkdir()
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
-        self.assertEqual(list(vault.iterdir()), [])
         result = self.store.action("approve_knowledge", {"id": proposal["id"], "choice": "write"})
         self.assertTrue(Path(result["path"]).is_file())
 

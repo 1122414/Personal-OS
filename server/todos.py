@@ -47,14 +47,14 @@ class TodoMixin:
             raise ValueError("项目不存在")
         return project_id or None
 
-    def _home_next_matches(self, note: Any, home_next: Any) -> list[dict[str, Any]]:
-        key = _same_text(home_next)
-        if not isinstance(note, str) or not note or not key:
+    def _long_next_matches(self, item_id: Any, next_step: Any) -> list[dict[str, Any]]:
+        key = _same_text(next_step)
+        if not isinstance(item_id, str) or not item_id or not key:
             return []
-        return [t for t in self.all("todo") if t.get("home_item_note") == note and _same_text(t.get("home_next_snapshot")) == key and not t.get("archived_at")]
+        return [t for t in self.all("todo") if t.get("long_item_id") == item_id and _same_text(t.get("next_snapshot")) == key and not t.get("archived_at")]
 
-    def home_next_todo(self, note: Any, home_next: Any) -> dict[str, Any] | None:
-        matches = self._home_next_matches(note, home_next)
+    def long_next_todo(self, item_id: Any, next_step: Any) -> dict[str, Any] | None:
+        matches = self._long_next_matches(item_id, next_step)
         if not matches:
             return None
         pending = [t for t in matches if not t.get("done_at")]
@@ -62,9 +62,12 @@ class TodoMixin:
         return {"id": todo["id"], "done": bool(todo.get("done_at")), "planned_date": todo.get("planned_date")}
 
     def create_todo(self, p: dict[str, Any]) -> dict[str, Any]:
-        pending = [t for t in self._home_next_matches(p.get("home_item_note"), p.get("home_next_snapshot")) if not t.get("done_at")]
+        pending = [t for t in self._long_next_matches(p.get("long_item_id"), p.get("next_snapshot")) if not t.get("done_at")]
         if pending:
             return self.plan_todo({"id": pending[0]["id"], "today": True}) if p.get("today") and not pending[0].get("planned_date") else pending[0]
+        long_item_id = p.get("long_item_id") or None
+        if long_item_id and not self.get("long_item", long_item_id):
+            raise ValueError("长线事项不存在")
         record_id = p.get("record_id") or None
         if record_id and not self.get("record", record_id):
             raise ValueError("来源记录不存在")
@@ -74,8 +77,8 @@ class TodoMixin:
             "planned_date": local_day() if p.get("today") else None,
             "done_at": None, "archived_at": None,
             "project_id": self._todo_project(p.get("project_id")),
-            "home_item_note": _optional(p.get("home_item_note"), "长线事项", 500) or None,
-            "home_next_snapshot": _optional(p.get("home_next_snapshot"), "下一步", 500) or None,
+            "long_item_id": long_item_id,
+            "next_snapshot": _optional(p.get("next_snapshot"), "下一步", 500) or None,
             "record_id": record_id,
             "priority": _priority(p.get("priority") or "medium"),
             "rank": max((t["rank"] for t in self.all("todo") if t.get("rank") is not None), default=-1) + 1,
@@ -211,7 +214,7 @@ class TodoMixin:
                 "planned_date": task.get("planned_date") if task["status"] == "Planned" else None,
                 "done_at": (task.get("completed_at") or task["updated_at"]) if done else None,
                 "archived_at": task.get("archived_at"), "project_id": task.get("project_id"),
-                "home_item_note": None, "home_next_snapshot": None,
+                "long_item_id": None, "next_snapshot": None,
                 "record_id": task.get("record_id"), "migrated_from_task": task["id"],
             })
             if task.get("record_id"):

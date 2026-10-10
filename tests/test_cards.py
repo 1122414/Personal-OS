@@ -178,32 +178,5 @@ class CardTests(unittest.TestCase):
         self.assertEqual(len(runtime.calls), 1)
         self.assertIsNone(self.store.get("learning_topic", other["id"]).get("last_push_date"))
 
-    def test_obsidian_note_is_rewritten_with_the_days_cards(self):
-        vault = self.root / "vault"
-        vault.mkdir()
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
-        first = self.card("问题一", "解答一")
-        self.card("问题二", "解答二")
-        note = vault / "学习卡片" / f"{local_day()}.md"
-        text = note.read_text()
-        self.assertIn("## 后端面试", text)
-        self.assertLess(text.index("### 问题一"), text.index("### 问题二"))
-        self.assertIn("解答二", text)
-        self.store.action("update_card", {"id": first["id"], "front": "问题一改", "back": "解答一"})
-        self.assertIn("### 问题一改", note.read_text())
-        for card in self.store.all("learning_card"):
-            self.store.action("delete_card", {"id": card["id"]})
-        self.assertFalse(note.exists())
-
-    def test_obsidian_note_skips_symlinked_folder(self):
-        vault, elsewhere = self.root / "vault", self.root / "elsewhere"
-        vault.mkdir()
-        elsewhere.mkdir()
-        (vault / "学习卡片").symlink_to(elsewhere)
-        self.store.action("save_settings", {"obsidian_vault": str(vault)})
-        self.card()
-        self.assertEqual(list(elsewhere.iterdir()), [])
-
-
 if __name__ == "__main__":
     unittest.main()
