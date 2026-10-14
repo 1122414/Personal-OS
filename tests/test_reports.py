@@ -129,6 +129,104 @@ class ReportTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(report_summary(text), expected)
 
+    def test_knowledge_lessons_update_both_modules_without_changing_sources(self):
+        today = date.today().isoformat()
+        originals = {}
+        for folder, name in (('每日金融', '金融'), ('每日法律', '法律')):
+            old = self.reports_root / folder / self.day / f'{name}日报.md'
+            old.parent.mkdir(parents=True)
+            old.write_text(f'# {name}日报\n\n## 今日三句话\n1. 昨天的新闻')
+            lesson = self.reports_root / folder / '知识推送' / today / f'{name}知识.md'
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(f'---\ndate: {today}\nlesson_no: 2\n---\n\n# 第2课｜{name}基础\n\n## 今日三句话\n1. 本课要点一\n2. 本课要点二\n3. 本课要点三\n\n## 两道自测\n题目和答案')
+            originals[lesson] = hashlib.sha256(lesson.read_bytes()).hexdigest()
+        index = report_index(self.settings())
+        self.assertEqual(index['errors'], [])
+        self.assertEqual(len(index['reports']), 5)
+        self.assertEqual(index['latest_date'], today)
+        for name in ('金融', '法律'):
+            summary = next(s for s in index['summaries'] if s['module'] == name)
+            self.assertEqual(summary['date'], today)
+            self.assertEqual(summary['title'], f'第2课｜{name}基础')
+            self.assertEqual(summary['items'], ['本课要点一', '本课要点二', '本课要点三'])
+            item = next(r for r in index['reports'] if r['id'] == summary['id'])
+            self.assertEqual(item['kind'], '知识课')
+            body = read_report(self.settings(), item['path'], item['folder'])
+            self.assertEqual(body['id'], item['id'])
+            self.assertIn('题目和答案', body['content'])
+            handler = object.__new__(make_handler(self.store, self.root))
+            handler.headers = {'Host': '127.0.0.1:8765'}
+            replies = []
+            handler._json = lambda status, value: replies.append((status, value))
+            handler.path = '/api/report?module=' + quote(item['folder']) + '&path=' + quote(item['path'])
+            handler.do_GET()
+            self.assertEqual(replies[-1], (200, body))
+        for path, digest in originals.items():
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+        self.assertEqual(read_report(self.settings(), f'{self.day}/金融日报.md', '每日金融')['title'], '金融日报')
+
+    def test_lesson_wins_over_news_on_the_same_day_and_refreshes_summary(self):
+        lesson = self.folder.parent / '知识推送' / self.day / '知识.md'
+        lesson.parent.mkdir(parents=True)
+        lesson.write_text('# 新课\n\n## 今日三句话\n1. 新课要点')
+        original_id = report_index(self.settings())['reports'][1]['id']
+        summary = report_index(self.settings())['summaries'][0]
+        self.assertEqual(summary['items'], ['新课要点'])
+        lesson.write_text('# 新课\n\n## 今日三句话\n1. 修改后的新课要点')
+        self.assertEqual(report_index(self.settings())['summaries'][0]['items'], ['修改后的新课要点'])
+        lesson.unlink()
+        self.assertEqual(report_index(self.settings())['reports'][0]['id'], original_id)
+
+    def test_knowledge_paths_remain_bounded_and_reject_all_symlink_levels(self):
+        source = self.folder.parent / '知识推送'
+        day = source / self.day
+        day.mkdir(parents=True)
+        lesson = day / '知识.md'
+        lesson.write_text('# 安全的新课')
+        (source / 'README.md').write_text('# 课程说明')
+        (day / 'index.md').write_text('# 索引')
+        (day / '.hidden.md').write_text('# 隐藏文件')
+        deeper = day / '其他目录'
+        deeper.mkdir()
+        (deeper / 'extra.md').write_text('# 不扫描')
+        self.assertEqual(len(report_index(self.settings())['reports']), 2)
+        for path in (f'其他目录/{self.day}/知识.md', f'知识推送/{self.day}/../知识.md', f'知识推送/{self.day}/其他目录/extra.md', '知识推送/README.md', f'知识推送/{self.day}/index.md'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                read_report(self.settings(), path)
+        external = self.root / 'external.md'
+        external.write_text('# 外部文件')
+        lesson.unlink()
+        lesson.symlink_to(external)
+        with self.assertRaises(ValueError):
+            read_report(self.settings(), f'知识推送/{self.day}/知识.md')
+        lesson.unlink()
+        outside = self.root / 'outside-day'
+        day.rename(outside)
+        day.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            read_report(self.settings(), f'知识推送/{self.day}/extra.md')
+        day.unlink()
+        day.mkdir()
+        lesson.write_text('# 安全的新课')
+        source.rename(self.root / 'outside-source')
+        source.symlink_to(self.root / 'outside-source', target_is_directory=True)
+        with self.assertRaises(ValueError):
+            read_report(self.settings(), f'知识推送/{self.day}/知识.md')
+        self.assertEqual(len(report_index(self.settings())['reports']), 1)
+
+    def test_day_limit_counts_shared_news_and_lesson_dates_once(self):
+        for offset in range(3):
+            day = (date.today() - timedelta(days=offset)).isoformat()
+            for prefix in ('', '知识推送'):
+                folder = self.folder.parent / prefix / day
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / '报告.md').write_text('# 报告')
+        with patch('server.reports.MAX_DAYS', 2):
+            index = report_index(self.settings())
+        self.assertEqual(index['dates'], [date.today().isoformat(), self.day])
+        self.assertEqual(len(index['reports']), 5)
+        self.assertTrue(any('366' in error for error in index['errors']))
+
     def test_index_summarises_the_main_report_of_each_module(self):
         (self.folder / 'MUA日报.md').write_text('# MUA\n\n## 今日结论\n- 不是主报告')
         self.note.write_text('**AI HOT 日报**\n\n> **导语**：今天的导语\n')
