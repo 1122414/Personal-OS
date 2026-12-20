@@ -1,0 +1,241 @@
+import React, { useEffect, useMemo, useReducer, useState } from 'react'
+import { decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short } from './layout'
+import { DeskContext, I, Portrait, Status, Tool, images, useDesk } from './parts'
+import Companion from './Companion'
+import Dispatch from './Dispatch'
+import { Handoff, Overview, Sessions } from './Sessions'
+import { HomeBase, Library, Projects, Settings, Todos } from './Sections'
+
+const sections = { work: '工作台', todos: '待办', projects: '项目', library: '资料库', home: '晴砚居', settings: '设置' }
+const primary = [['work', 'desk'], ['todos', 'todo'], ['projects', 'folder'], ['library', 'library']]
+const storageKey = 'personal-os.layout.v1'
+
+function storedLayout() {
+  try { return JSON.parse(localStorage.getItem(storageKey)) }
+  catch { return null }
+}
+
+function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
+  const { data, index, go, section, view, who, lead, mission, layout, selectTask, openMission, start, themed, open } = useDesk()
+  const isWork = section === 'work'
+  const tasks = tab === 'tasks'
+  const items = useMemo(() => grouping(tasks ? data.missions : [...index.tasks.values()], index.projects, search),
+    [tasks, data.missions, index, search])
+  const today = data.today_todos.filter(item => !item.done_at)
+  const waiting = data.missions.filter(m => decisions.includes(m.status)).length
+  return <aside className={'s-rail' + (folded ? ' folded' : '') + (drawer ? ' shown' : '')}>
+    <div className="s-row s-brand"><span>Personal OS</span><Tool name="hide" label={folded ? '展开侧栏' : '收起侧栏'} onClick={() => setFolded(!folded)} /></div>
+    <div className="s-people">{Object.entries(people).map(([key, person]) =>
+      <button key={key} title={'和' + person.name + '私聊'} aria-label={'和' + person.name + '私聊'} className={(who === key && view === 'dialog') ? 'talking' : ''}
+        onClick={() => go('dialog', { who: key })}><Portrait who={key} />
+        <span><b>{person.name}{lead === key && <i aria-label="主要伙伴" />}</b><small>{person.alias}</small></span>
+      </button>)}</div>
+    <nav aria-label="工作区主导航">{primary.map(([id, icon]) =>
+      <button key={id} className={section === id ? 'selected' : ''} title={sections[id]} onClick={() => go(id)}>
+        <I name={icon} size={18}/><span>{sections[id]}</span>
+        {id === 'todos' && today.length > 0 && <em>{today.length}</em>}
+        {id === 'work' && waiting > 0 && <em className="attention">{waiting}</em>}
+      </button>)}</nav>
+    {isWork ? <div className="s-index">
+      <div className="s-tabs">{[['tasks', '任务'], ['sessions', '会话']].map(([id, label]) =>
+        <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}</div>
+      <div className="s-filter"><I name="search" size={15}/><input id="global-command" placeholder={tasks ? '查找任务' : '查找会话'} aria-label="查找任务与会话"
+        value={search} onKeyDown={e => { if (e.key === 'Escape') setSearch('') }} onChange={e => setSearch(e.target.value)} />
+        <Tool name={search ? 'close' : 'plus'} label={search ? '清空搜索' : '分派新任务'} onClick={() => search ? setSearch('') : start()} /></div>
+      <div className="s-scroll">{items.map(group => <div key={group.items[0].project_id} className="s-group">
+        <div className="s-subtitle">{group.project}</div>
+        {group.items.map(item => {
+          const slot = layout.ids.indexOf(item.id)
+          const selected = tasks ? item.id === mission?.id : slot >= 0
+          const value = tasks ? item.status : item.runs[0]?.status || item.status
+          return <div key={item.id} className={'s-entry' + (selected ? ' selected' : '')}>
+            <button onClick={() => tasks ? openMission(item, true) : selectTask(item.id)} title={item.goal || item.title}>
+              <Status value={value}/><span><b>{tasks ? short(item.goal, 38) : item.title}</b>
+                <small>{tasks ? labels[item.status] + ' · ' + Object.keys(item.sessions).length + ' 个会话' :
+                  item.agent_id + ' · ' + (labels[value] || '已登记')}</small></span>
+              {!tasks && selected && layout.ids.length > 1 && <em>{slot ? '右栏' : '左栏'}</em>}
+            </button>
+            {!tasks && !selected && layout.active && <Tool label={'并排查看 ' + item.title} name="split" onClick={() => selectTask(item.id, true)} />}
+          </div>
+        })}
+      </div>)}
+        {!items.length && <div className="s-quiet">{search ? '未找到匹配项' : tasks ? '还没有目标' : '还没有会话'}</div>}
+      </div>
+      <button className="s-index-end" onClick={() => start()}>分派新任务<I name="right" size={13}/></button>
+    </div> : <div className="s-index">
+      <div className="s-scroll"><div className="s-row s-subtitle">常用项目<Tool name="plus" label="新建项目" onClick={() => open('project')}/></div>
+        {data.projects.filter(p => p.status === 'Active').slice(0, 5).map(p => <button className="s-pin" key={p.id} onClick={() => go('projects', { project: p.id })}><I name="folder" size={15}/><span>{p.name}</span></button>)}
+        <div className="s-row s-subtitle">今天要做<Tool name="plus" label="打开待办" onClick={() => go('todos')}/></div>
+        {today.slice(0, 4).map(t => <button key={t.id} className="s-pin" onClick={() => go('todos')}><Status value="Inbox"/><span>{t.title}</span></button>)}
+      </div></div>}
+    <nav className="s-foot">{themed && <button title="晴砚居" className={section === 'home' ? 'selected' : ''} onClick={() => go('home')}><I name="home"/><span>晴砚居</span><I name="external" size={14}/></button>}
+      <button title="设置" className={section === 'settings' ? 'selected' : ''} onClick={() => go('settings')}><I name="gear"/><span>设置</span></button>
+    </nav>
+  </aside>
+}
+
+function Toolbar() {
+  const { view, lead, go, who, mission, project, layout, index, openMission, start, sendLayout, setDrawer, selectTask } = useDesk()
+  const [menu, setMenu] = useState(false)
+  useEffect(() => {
+    if (!menu) return
+    const close = event => { if (event.key === 'Escape') setMenu(false) }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [menu])
+  const active = index.tasks.get(layout.active)
+  const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
+  const titles = { dialog: '和' + people[who].name + '的私聊', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
+  const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
+  const projectName = current?.project_name || project?.name || '工作台'
+  const panesOpen = layout.ids.length > 0
+  const rightOptions = [...index.tasks.values()].filter(item => !layout.ids.includes(item.id))
+  return <header className="s-toolbar">
+    <Tool name="hide" label="显示导航" onClick={() => setDrawer(true)}/>
+    <div className="s-crumb"><I name="folder"/><span>{projectName}</span><I name="right" size={13}/><b>{title}</b>
+      {current && <button disabled={['Accepted','Canceled'].includes(current.status)} onClick={() => go('handoff')}>{people[current.lead].name}在跟进</button>}
+    </div>
+    <div className="s-actions">
+      {view === 'sessions' && current && <button className="s-link" onClick={() => openMission(current, true)}>任务详情<I name="right" size={13}/></button>}
+      {view !== 'sessions' && panesOpen && <button className="s-link" onClick={() => go('sessions')}>{layout.ids.length > 1 ? '回到双栏' : '回到会话'}<I name="right" size={13}/></button>}
+      {panesOpen && <div className="s-menu-wrap">
+        <Tool name="split" label="布局与会话" onClick={() => setMenu(!menu)}><I name="down" size={12}/></Tool>
+        {menu && <><button className="s-dismiss" aria-label="关闭菜单" onClick={() => setMenu(false)}/><div className="s-menu" onClick={() => setMenu(false)}>
+          {layout.ids.length === 2 && <>
+            <button onClick={() => { sendLayout({ type: 'zoom' }); go('sessions') }}>{layout.zoom ? '恢复双栏' : '专注当前栏'}</button>
+            <button onClick={() => { sendLayout({ type: 'swap' }); go('sessions') }}>交换左右栏</button>
+            <button onClick={() => sendLayout({ type: 'resize', ratio: 50 })}>恢复等宽</button>
+          </>}
+          {current && <button onClick={() => openMission(current)}>显示任务全部会话</button>}
+          {rightOptions.map(t => <button key={t.id} onClick={() => selectTask(t.id, true)}>并排查看 · {t.title}</button>)}
+          <button onClick={() => go('work')}>返回工作台</button>
+        </div></>}
+      </div>}
+      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go('work')}>取消</button> :
+        <button className="s-btn primary" onClick={() => start()}><I name="plus" size={16}/>新任务</button>}
+    </div>
+  </header>
+}
+
+export default function Desk({ data, run, refresh, open, navigate, focus }) {
+  const index = useMemo(() => indexDesk(data), [data])
+  const lead = data.settings.partner_lead || 'qing'
+  const saved = useMemo(storedLayout, [])
+  const initial = data.missions.find(m => decisions.includes(m.status) || live.includes(m.status)) || data.missions[0]
+  const [layout, sendLayout] = useReducer(panes, saved, value => restoreLayout(value, index.tasks))
+  const [view, setView] = useState(() => layout.ids.length ? 'sessions' : initial ? 'summary' : 'welcome')
+  const [target, setTarget] = useState(initial?.id)
+  const [who, setWho] = useState(lead)
+  const [projectId, setProjectId] = useState(() => data.projects.find(p => p.status === 'Active')?.id || '')
+  const [drafts, setDrafts] = useState({})
+  const [assignment, setAssignment] = useState(null)
+  const [drawer, setDrawer] = useState(false)
+  const [folded, setFolded] = useState(false)
+  const [tab, setTab] = useState('sessions')
+  const [search, setSearch] = useState('')
+  const [following, setFollowing] = useState(null)
+  const [themed, setThemed] = useState(() => Boolean(images['Qing-Yan']) && localStorage.getItem('personal-os.art') !== 'off')
+  const section = Object.hasOwn(sections, view) ? view : 'work'
+  const active = index.tasks.get(layout.active)
+  const mission = view === 'sessions' ? active?.mission : index.missions.get(target)
+  const project = index.projects.get(projectId) || data.projects.find(p => p.status === 'Active')
+
+  function go(next, options = {}) {
+    setDrawer(false)
+    if (options.who) setWho(options.who)
+    if (options.project) setProjectId(options.project)
+    if (next === 'work') {
+      next = layout.ids.some(id => index.tasks.has(id)) ? 'sessions' : initial ? 'summary' : 'welcome'
+      if (next === 'summary' && !index.missions.has(target)) setTarget(initial.id)
+    }
+    if (next === 'dispatch' && !options.keep) setAssignment(null)
+    if (next === 'sessions') setTab('sessions')
+    if (next === 'handoff' && mission) { setTarget(mission.id); setTab('tasks') }
+    setView(next)
+  }
+
+  function start(options = {}) {
+    setAssignment({ ...options, lead: options.lead || (view === 'dialog' ? who : lead), project: options.project || project?.id })
+    go('dispatch', { keep: true })
+  }
+
+  function openMission(m, detail = false) {
+    setTarget(m.id)
+    setProjectId(m.project_id)
+    const ids = [m.sessions.writer, m.sessions.peer].filter(Boolean)
+    setFollowing(detail ? null : m.id)
+    if (!detail && ids.length) sendLayout({ type: 'pair', ids })
+    setTab(detail ? 'tasks' : 'sessions')
+    go(detail || !ids.length ? 'summary' : 'sessions')
+  }
+
+  function selectTask(id, alongside = false) {
+    const task = index.tasks.get(id)
+    if (!task) return
+    setFollowing(null)
+    setTarget(task.mission_id)
+    setProjectId(task.project_id)
+    sendLayout({ type: 'select', id, alongside })
+    go('sessions')
+  }
+
+  useEffect(() => {
+    if (!focus) return
+    if (index.missions.has(focus)) openMission(index.missions.get(focus), true)
+    else if (index.tasks.has(focus)) selectTask(focus)
+    else if (Object.hasOwn(people, focus)) go('dialog', { who: focus })
+  }, [focus])
+
+  useEffect(() => {
+    const current = index.missions.get(following)
+    if (!current || !['summary', 'sessions'].includes(view)) return
+    const ids = [current.sessions.writer, current.sessions.peer].filter(Boolean)
+    if (ids.length && (view === 'summary' || layout.ids.join() !== ids.join())) {
+      sendLayout({ type: 'pair', ids, active: layout.active })
+      setView('sessions')
+    }
+    if (!live.includes(current.status) || ids.length === 2) setFollowing(null)
+  }, [following, index, view])
+
+  useEffect(() => {
+    try { localStorage.setItem(storageKey, JSON.stringify({ ids: layout.ids, active: layout.active, ratio: layout.ratio })) }
+    catch { /* Ephemeral WebViews can still keep the current layout in memory. */ }
+  }, [layout])
+
+  useEffect(() => {
+    function keys(e) {
+      if (e.key === 'Escape') setDrawer(false)
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (section !== 'work') go('work')
+        setDrawer(true); setFolded(false)
+        requestAnimationFrame(() => document.getElementById('global-command')?.focus())
+      }
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  }, [section, layout.ids.length])
+
+  const context = { data, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout,
+    sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing }
+  return <DeskContext.Provider value={context}>
+    <div className="s-desk">
+      {drawer && <button className="s-shade" onClick={() => setDrawer(false)} aria-label="收起导航"/>}
+      <Rail {...{ folded, setFolded, tab, setTab, drawer, search, setSearch }} />
+      <main className="s-stage">
+        {section === 'work' && <><Toolbar key={view} />
+          {['welcome','dialog'].includes(view) && <Companion key={view === 'welcome' ? lead : who} />}
+          {view === 'dispatch' && <Dispatch />}
+          {view === 'sessions' && <Sessions />}
+          {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}
+          {view === 'handoff' && mission && <Handoff key={mission.id}/>}
+        </>}
+        {section === 'todos' && <Todos/>}
+        {section === 'projects' && <Projects/>}
+        {section === 'library' && <Library/>}
+        {section === 'settings' && <Settings/>}
+        {section === 'home' && <HomeBase/>}
+      </main>
+    </div>
+  </DeskContext.Provider>
+}

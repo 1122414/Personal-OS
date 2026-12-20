@@ -1,0 +1,223 @@
+import React, { useState } from 'react'
+import Markdown from '../Markdown'
+import { todoOrder } from '../todos'
+import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
+import { labels, people, short, time } from './layout'
+
+function Page({ title, icon, add, index, crumbs, right, children }) {
+  const { setDrawer } = useDesk()
+  return <div className={'s-columns' + (index ? '' : ' simple')}>
+    {index && <div className="s-column-list">
+      <div className="s-row s-list-title"><b>{title}</b>{add}</div>
+      <div className="s-scroll">{index}</div>
+    </div>}
+    <div className="s-column-main">
+      <header className="s-toolbar">
+        <Tool name="hide" label="显示导航" onClick={() => setDrawer(true)}/>
+        <div className="s-crumb"><I name={icon}/><span>{title}</span>{crumbs && <><I name="right" size={12}/><b>{crumbs}</b></>}</div>
+        <div className="s-actions">{right}</div>
+      </header>
+      <div className="s-scroll"><div className="s-page">{children}</div></div>
+    </div>
+  </div>
+}
+
+function Row({ label, icon, detail, count, active, onClick }) {
+  return <button className={'s-nav-row' + (active ? ' selected' : '')} onClick={onClick}>
+    {icon && <I name={icon}/>}<span>{label}{detail && <small>{detail}</small>}</span>{count != null && <small>{count}</small>}</button>
+}
+
+function Search({ value, change, label }) {
+  return <label className="s-filter"><I name="search"/><input value={value} onChange={e => change(e.target.value)} placeholder={label} aria-label={label}/></label>
+}
+
+export function Todos() {
+  const { data, open, run, navigate, lead, start, index, openMission } = useDesk()
+  const [filter, setFilter] = useState('today')
+  const [selected, setSelected] = useState(null)
+  const [title, setTitle] = useState('')
+  const [pending, setPending] = useState(false)
+  const todos = data.todos.filter(t => !t.archived_at).sort(todoOrder)
+  const today = new Set(data.today_todos.map(t => t.id))
+  const groups = { today: todos.filter(t => today.has(t.id) && !t.done_at), later: todos.filter(t => !today.has(t.id) && !t.done_at),
+    done: todos.filter(t => t.done_at).sort((a, b) => b.done_at.localeCompare(a.done_at)) }
+  const names = { today: '今天', later: '待办池', done: '已完成' }
+  const current = names[filter] || index.projects.get(filter)?.name || '未归类'
+  const list = groups[filter] || todos.filter(t => !t.done_at && (t.project_id || 'none') === filter)
+  const done = filter === 'today' ? groups.done.filter(t => t.done_at.startsWith(data.today)) : []
+  async function add(e) {
+    e.preventDefault()
+    if (!title.trim() || pending) return
+    setPending(true)
+    try {
+      const item = await run('create_todo', { title, today: filter === 'today', project_id: index.projects.get(filter)?.id })
+      if (item) setTitle(old => old === title ? '' : old)
+    } finally { setPending(false) }
+  }
+  function row(t) {
+    const linked = data.missions.find(m => m.todo_id === t.id && m.status !== 'Canceled')
+    return <div className="s-todo" key={t.id}>
+      <div className="s-line">
+        <button className={'s-ring' + (t.done_at ? ' done' : '')} aria-label={(t.done_at ? '取消完成 ' : '完成 ') + t.title} onClick={() => run('toggle_todo', { id: t.id })}>{t.done_at && <I name="check" size={15}/>}</button>
+        <button onClick={() => setSelected(selected === t.id ? null : t.id)} className={'s-todo-title' + (t.done_at ? ' done' : '')}>
+          <b>{t.title}</b>{t.project_id && <small>{index.projects.get(t.project_id)?.name}</small>}
+          {t.note && <p>{t.note}</p>}
+        </button>
+        {t.done_at ? <time>{time(t.done_at)}</time> : linked ?
+          <button className="s-link" onClick={() => openMission(linked, true)}>{labels[linked.status]}<I name="right" size={12}/></button> :
+          <button className="s-link" onClick={() => setSelected(selected === t.id ? null : t.id)}>交给{people[lead].name}准备</button>}
+        <Tool name="more" label={'编辑 ' + t.title} onClick={() => open('todo-edit', t)}/>
+      </div>
+      {selected === t.id && !t.done_at && <div className="s-tip">
+        <b>让{people[lead].name}准备</b><p>准备好材料后交给你，待办仍由你亲自完成。</p>
+        <div className="s-row"><button className="s-link" onClick={() => run('plan_todo', { id: t.id, today: !today.has(t.id) })}>
+          {today.has(t.id) ? '移回待办池' : '加入今天'}</button>
+          <button className="s-btn primary" onClick={() => start({ todo: t, project: t.project_id, goal: '为「' + t.title + '」准备材料。' + (t.note || ''),
+            constraints: '仅准备草稿，不发送、不替我确认完成。' })}>分派准备工作</button></div>
+      </div>}
+    </div>
+  }
+  return <Page title="待办" icon="todo" crumbs={current}
+    right={<button className="s-link" onClick={() => navigate('todos')}>排序与归档<I name="gear"/></button>}
+    add={<Tool label="新增待办" name="plus" onClick={() => { setFilter('today'); requestAnimationFrame(() => document.getElementById('s-new-todo')?.focus()) }}/>}
+    index={<>{Object.keys(groups).map((id, i) => <Row key={id} label={names[id]} icon={['sun','folder','todo'][i]} count={groups[id].length} active={id === filter} onClick={() => setFilter(id)}/>)}
+      <div className="s-subtitle">按项目</div>
+      {[...data.projects, { id: 'none', name: '未归类' }].map(p => <Row key={p.id} label={p.name} icon="folder" count={todos.filter(t => !t.done_at && (t.project_id || 'none') === p.id).length} active={p.id === filter} onClick={() => setFilter(p.id)}/>)}</>}>
+    <div className="s-heading"><h1>{current}</h1><span>{new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</span></div>
+    {filter !== 'done' && <form onSubmit={add} className="s-add"><Tool name="plus" label="保存待办" type="submit" disabled={pending || !title.trim()}/>
+      <input id="s-new-todo" placeholder={filter === 'today' ? '添加今天要做的事' : '记一件要做的事'} aria-label="添加待办" value={title} maxLength={200} onChange={e => setTitle(e.target.value)} /></form>}
+    {list.map(row)}
+    {filter === 'done' && !list.length && <p className="s-muted">这里会保留你亲自完成的待办。</p>}
+    {done.length > 0 && <><h3 className="s-chapter">今天已完成</h3>{done.map(row)}</>}
+  </Page>
+}
+
+export function Projects() {
+  const { data, index, project, setProjectId, open, navigate, start, openMission, selectTask } = useDesk()
+  const [query, setQuery] = useState('')
+  const projects = data.projects.filter(p => p.name.toLowerCase().includes(query.toLowerCase()))
+  const current = projects.find(p => p.id === project?.id) || projects[0]
+  const addProject = () => open('project', null, p => { setQuery(''); setProjectId(p.id) })
+  const tasks = data.missions.filter(m => m.project_id === current?.id)
+  const sessions = [...index.tasks.values()].filter(t => !t.mission && t.project_id === current?.id)
+  const records = data.decisions.filter(d => d.project_id === current?.id && d.status === 'Active')
+  return <Page title="项目" icon="folder" crumbs={current?.name}
+    right={current && <button className="s-link" onClick={() => open('project-edit', current)}>项目设置<I name="gear"/></button>}
+    add={<Tool name="plus" label="新建项目" onClick={addProject}/>}
+    index={<><Search label="查找项目" value={query} change={setQuery}/>
+      <div className="s-subtitle">已登记项目</div>
+      {projects.map(p => <Row key={p.id} active={p.id === current?.id} icon="folder" label={p.name} detail={p.description || p.stage} onClick={() => setProjectId(p.id)}/>)}
+    </>}>
+    {current ? <>
+      <div className="s-row s-heading"><h1>{current.name}</h1><button className="s-btn primary" onClick={() => start({ project: current.id })} disabled={current.status !== 'Active'}><I name="plus"/>新任务</button></div>
+      <StudioArt house className="s-project-art"/>
+      {current.description && <p className="s-text">{current.description}</p>}
+      <div className="s-row s-chapter"><h3>下次派发时沿用</h3><Tool name="plus" label="新增项目约定" onClick={() => open('decision', { project_id: current.id })}/></div>
+      {records.map(r => <button className="s-line" key={r.id} onClick={() => open('decision-edit', r)}><I name="doc"/><b>{r.title}</b><span>{r.content}</span><I name="edit" size={15}/></button>)}
+      {!records.length && <p className="s-muted">可以在这里留下项目约定。伙伴的私聊和个人偏好不会随项目发送。</p>}
+      <h3 className="s-chapter">最近的工作</h3>
+      {tasks.map(m => <button key={m.id} className="s-line" onClick={() => openMission(m, true)}><Status value={m.status}/><span>{short(m.goal, 65)}</span><small>{labels[m.status]}</small><I name="right"/></button>)}
+      {sessions.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}><I name="doc"/><span>{t.title}</span><small>{t.agent_id}</small><I name="right"/></button>)}
+      <button className="s-link s-chapter" onClick={() => navigate('projects', current.id)}><I name="library"/>查看项目资料<I name="right" size={14}/></button>
+    </> : <div className="s-empty"><h1>项目</h1><p>{query ? '没有找到匹配的项目。' : '登记工作目录，再把要做的事交给伙伴。'}</p><button className="s-btn primary" onClick={addProject}><I name="plus"/>添加项目</button></div>}
+  </Page>
+}
+
+export function Library() {
+  const { data, navigate, run } = useDesk()
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState('')
+  const [writing, setWriting] = useState(false)
+  const [content, setContent] = useState('')
+  const entries = [
+    ...data.records.filter(r => r.origin !== 'topic').map(r => ({ ...r, section: '记录', route: 'records' })),
+    ...data.learning_topics.map(t => ({ ...t, section: '学习', content: t.brief || t.goal, route: 'learning' })),
+    ...data.daily_logs.map(d => ({ ...d, title: d.date + ' 工作日报', section: '工作日报', content: d.summary, route: 'history' })),
+  ].filter(r => [r.title,r.content].join(' ').toLowerCase().includes(query.toLowerCase())).sort((a,b) => b.updated_at.localeCompare(a.updated_at))
+  const current = entries.find(e => e.id === selected) || entries[0]
+  const body = (current?.content || '').trim()
+  const article = body.split('\n')[0].trim() === current?.title ? body.slice(body.indexOf('\n') < 0 ? body.length : body.indexOf('\n') + 1) : body
+  return <Page title="资料库" icon="library" crumbs={current?.section}
+    add={<Tool name="edit" label="新建记录" onClick={() => setWriting(true)}/>}
+    right={current && <button className="s-link" onClick={() => navigate(current.route, current.id)}>查看原文<I name="external"/></button>}
+    index={<><Search label="搜索笔记、学习和日报" value={query} change={setQuery}/>
+      {[['记录','records','doc'],['学习','learning','library'],['AI 日报','intelligence','doc'],['工作日报','history','clock']].map(([name,key,icon]) =>
+        <Row key={key} icon={icon} label={name} count={<I name="right" size={13}/>} onClick={() => navigate(key)}/>)}
+      <div className="s-subtitle">最近更新</div>
+      {entries.slice(0, 50).map(item => <Row key={item.id} label={item.title} detail={item.section + ' · ' + item.updated_at.slice(0, 10)} active={current?.id === item.id} onClick={() => setSelected(item.id)}/>)}
+    </>}>
+    {current ? <><h1>{current.title}</h1><p className="s-muted">{current.section} · {current.updated_at.slice(0,10)}</p>
+      {article && <div className="s-article"><Markdown text={article}/></div>}</> :
+      <div className="s-empty"><h1>资料库</h1><p>{query ? '没有找到相关内容' : '从一条记录开始。'}</p><button className="s-btn primary" onClick={() => setWriting(true)}>新建记录</button></div>}
+    {writing && <Sheet title="新建记录" close={() => setWriting(false)}>
+      <textarea rows={9} autoFocus aria-label="记录内容" value={content} onChange={e => setContent(e.target.value)}/>
+      <div className="s-end"><button className="s-btn primary" disabled={!content.trim()} onClick={async () => {
+        const record = await run('create_record', { content })
+        if (record) { setSelected(record.id); setWriting(false); setContent(''); setQuery('') }
+      }}>保存记录</button></div></Sheet>}
+  </Page>
+}
+export function Settings() {
+  const { data, lead, run, navigate, go, themed, setThemed } = useDesk()
+  const [values, setValues] = useState({})
+  const agents = data.runtime.agents.filter(a => !a.remote)
+  const [info, setInfo] = useState('')
+  const [chosen, setChosen] = useState('partners')
+  function heading(label) {
+    return <div className="s-heading"><h1>{label}</h1></div>
+  }
+  return <Page title="设置" icon="gear" crumbs="本机工作台"
+    index={<>
+      {[['partners','私人伙伴','home'], ['channels','执行通道','split'], ['legacy','原有功能','library']].map(([key,label,icon]) =>
+        <Row key={key} active={key === chosen} label={label} icon={icon} onClick={() => setChosen(key)}/>)}
+    </>}>
+    {chosen === 'partners' && <>{heading('私人伙伴')}
+      <p className="s-muted">主要伙伴负责接下新目标。已有的工作保持原负责人。</p>
+      {Object.entries(people).map(([id, person]) => <div className="s-line" key={id}>
+        <Portrait who={id}/><b>{person.name} · {person.alias}</b><span/>
+        <button className="s-link" onClick={() => go('dialog', { who: id })}>私聊与约定</button>
+        {lead === id ? <small>主要伙伴</small> : <button className="s-btn" onClick={() => run('set_partner', { partner: id })}>设为主要伙伴</button>}</div>)}
+      {images['Qing-Yan'] && <label className="s-line"><I name="home"/><span>晴砚居 · 本地插画主题</span>
+        <input type="checkbox" checked={themed} onChange={e => { setThemed(e.target.checked); localStorage.setItem('personal-os.art', e.target.checked ? 'on' : 'off') }}/></label>}
+      <p className="s-muted">私聊通过本机 Codex 处理。对话和约定保存在本地数据库及其备份里，普通 JSON 导出不含这两类记录。</p>
+      <button className="s-link" onClick={() => setChosen('channels')}>管理执行通道<I name="right"/></button>
+    </>}
+    {chosen === 'channels' && <>{heading('执行通道')}
+      <p className="s-muted">找到命令仅代表本机可以定位它。登录状态、订阅额度和费用以对应通道为准。Personal OS 不代填密钥，也不切换计费方式。</p>
+      {agents.map(agent => <div key={agent.id} className="s-channel-item">
+        <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
+          <Status value={agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
+          <span>{agent.last_response_at ? '最近返回 ' + agent.last_response_at.slice(0,10) : agent.available ? '已找到命令 · 未验证' : '未配置'}</span><I name="down"/>
+        </button>
+        {info === agent.id && <div className="s-tip">
+          <p>{agent.id === 'glm' ? '只接受独立的 GLM Coding Plan 启动器，需兼容 Claude Code 的输出格式。不要填写密钥或默认 Claude 路径。' :
+            agent.id === 'gemini' ? '使用已登录的 Antigravity CLI（agy）。安装桌面应用并不保证命令可用。' :
+            agent.resumable ? '支持按执行回执续接。请填写本机命令名或绝对路径。' : '请填写本机命令名或绝对路径。'}</p>
+          <div className="s-row"><input value={values[agent.setting] ?? data.settings[agent.setting] ?? ''} placeholder={agent.binary} aria-label={agent.label + '命令路径'}
+            onChange={e => setValues(prev => ({ ...prev, [agent.setting]: e.target.value }))}/>
+            <button className="s-btn primary" onClick={async () => {
+              if (await run('save_settings', { [agent.setting]: values[agent.setting] ?? data.settings[agent.setting] ?? '' })) setInfo('')
+            }}>保存</button></div></div>}
+      </div>)}
+      <p className="s-muted">Multica 保留在手动通道中，默认不参与目标调度。分栏在本机完成，无需启动 Orca。</p>
+    </>}
+    {chosen === 'legacy' && <>{heading('原有功能')}
+      {[['today','原版首页'],['tasks','手动派单与会话'],['review','手动审核'],['assistant','原版助手'],['settings','数据备份、恢复和更多设置']].map(([key,label]) =>
+        <button className="s-line" key={key} onClick={() => navigate(key)}><span>{label}</span><I name="external"/></button>)}
+    </>}
+  </Page>
+}
+
+export function HomeBase() {
+  const { go } = useDesk()
+  const [guest, setGuest] = useState(false)
+  return <Page title="晴砚居" icon="home" crumbs={guest ? '访客预览' : '私人空间'}
+    right={<button className="s-link" onClick={() => setGuest(!guest)}>{guest ? '回到私人空间' : '查看访客视角'}</button>}>
+    <div className="s-house"><StudioArt house/>
+      <h1>窗边还空着，来一起看会儿海？</h1>
+      {guest ? <p className="s-muted">本地公开内容预览 · 尚未连接个人站</p> :
+        <div className="s-actions">{Object.entries(people).map(([key, p]) =>
+          <button className="s-link" key={key} onClick={() => go('dialog', { who: key })}><Portrait who={key} small/>和{p.name}聊天</button>)}</div>}
+    </div>
+  </Page>
+}

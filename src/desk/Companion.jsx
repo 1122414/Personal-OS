@@ -1,0 +1,166 @@
+import React, { useEffect, useRef, useState } from 'react'
+import Markdown from '../Markdown'
+import { people, time } from './layout'
+import { Editor, I, Portrait, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
+
+function useConversation(who) {
+  const [state, setState] = useState(null)
+  const [error, setError] = useState('')
+  const [epoch, setEpoch] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer
+    async function read() {
+      try {
+        const response = await fetch('/api/partners/' + who, { signal: controller.signal, cache: 'no-store' })
+        if (!response.ok) throw new Error()
+        const current = await response.json()
+        if (controller.signal.aborted || current.partner !== who) return
+        setState(current); setError('')
+        if (current.busy) timer = setTimeout(read, 850)
+      } catch {
+        if (!controller.signal.aborted) setError('暂时无法读取私聊，请重试')
+      }
+    }
+    read()
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [who, epoch])
+  return { state: state?.partner === who ? state : null, error, reload: () => setEpoch(n => n + 1) }
+}
+
+function Memory({ who, state, reload, close, initial }) {
+  const { run, lead } = useDesk()
+  const person = people[who]
+  const [edit, setEdit] = useState(null)
+  const [text, setText] = useState(initial)
+  const [scope, setScope] = useState(who)
+  const [confirm, setConfirm] = useState(null)
+  function reset() { setEdit(null); setText(''); setScope(who); setConfirm(null); reload() }
+  async function save(e) {
+    e.preventDefault()
+    const done = await run('remember_partner', { partner: who, scope, text, id: edit?.id, version: edit?.updated_at })
+    if (done) reset()
+  }
+  return <Sheet title={person.name + '的约定'} close={close}>
+    <div className="s-row s-person-info"><Portrait who={who}/><div><strong>{person.name} · {person.alias}</strong>
+      <p>{lead === who ? '正在主要对接你' : '可以单独聊天，也可以接手工作'}</p></div>
+      {lead !== who && <button className="s-btn" onClick={() => run('set_partner', { partner: who })}>设为主要伙伴</button>}</div>
+    <form className="s-memory-form" onSubmit={save}>
+      <textarea aria-label="约定内容" value={text} onChange={e => setText(e.target.value)} placeholder="写下一条希望下次还记得的事" rows={3} required maxLength={500}/>
+      <div className="s-row"><select aria-label="谁可以记住" value={scope} disabled={!!edit} onChange={e => setScope(e.target.value)}>
+        <option value={who}>只让{person.name}记住</option><option value="shared">晴和砚共同记住</option>
+      </select>{edit && <button type="button" className="s-link" onClick={reset}>取消修改</button>}
+        <button className="s-btn primary" disabled={!text.trim()}>{edit ? '保存修改' : '记住这条'}</button></div>
+    </form>
+    <p className="s-muted">约定只用于与相应伙伴的私聊。修改或撤回后，新一轮从新的上下文开始，历史记录仍可查看。</p>
+    {(state?.memories || []).map(m => <div className="s-line" key={m.id}>
+      <div><small>{m.scope === 'shared' ? '共同记住' : '仅' + person.name} · {m.created_at.slice(0, 10)}</small><p>{m.text}</p></div>
+      <Tool name="edit" label="编辑约定" onClick={() => { setEdit(m); setText(m.text); setScope(m.scope); setConfirm(null) }}/>
+      <button className="s-link danger" onClick={async () => {
+        if (confirm !== m.id) return setConfirm(m.id)
+        if (await run('forget_partner', { partner: who, id: m.id, version: m.updated_at })) reset()
+      }}>{confirm === m.id ? '确认撤回' : '撤回'}</button>
+    </div>)}
+    {!!state?.total && <div className="s-line">
+      <span className="s-muted">{state.total} 轮私聊，保留已确认的约定</span>
+      <button className="s-link danger" disabled={state.busy} onClick={async () => {
+        if (confirm !== 'clear') return setConfirm('clear')
+        if (await run('clear_partner', { partner: who, confirm: true })) { reset(); close() }
+      }}>{confirm === 'clear' ? '确认清空全部私聊' : '清空私聊'}</button></div>}
+  </Sheet>
+}
+
+export default function Companion() {
+  const { data, lead, who: selected, go, view, project, setProjectId, start, run, open, themed, openMission } = useDesk()
+  const who = view === 'welcome' ? lead : selected
+  const { state, error, reload } = useConversation(who)
+  const person = people[who]
+  const draft = useDraft('private:' + who)
+  const [remember, setRemember] = useState(null)
+  const [sending, setSending] = useState(false)
+  const scroll = useRef(null)
+  const follow = useRef(true)
+  const sendingRef = useRef(false)
+  const turns = state?.turns || []
+  const busy = sending || state?.busy
+  const thread = view === 'dialog' && (turns.length > 0 || sending)
+  const current = data.missions.find(item => item.lead === who && !['Accepted', 'Canceled'].includes(item.status))
+  const activeProjects = data.projects.filter(p => p.status === 'Active')
+  const hour = new Date().getHours()
+  const greeting = hour < 5 ? '夜深了' : hour < 12 ? '早' : hour < 18 ? '下午好' : '晚上好'
+  const nickname = data.settings.nickname?.trim()
+  useEffect(() => {
+    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [turns, thread])
+  async function send(text, request) {
+    if (sendingRef.current || !text || state?.busy) return false
+    sendingRef.current = true; setSending(true)
+    try {
+      const result = await run('chat_partner', { partner: who, question: text, request_id: request })
+      if (!result) return false
+      follow.current = true
+      if (view === 'welcome') go('dialog', { who })
+      reload()
+      return true
+    } finally { sendingRef.current = false; setSending(false) }
+  }
+  const memory = <button className="s-link" onClick={() => setRemember('')}><I name="library" size={15}/>约定{state?.memories.length ? ' ' + state.memories.length : ''}</button>
+  const art = <StudioArt who={who} className="s-dialog-art"/>
+  return <div className={'s-chat' + (thread ? ' thread' : '')}>
+    {error && <button className="s-error" onClick={reload}>{error} · 重新读取</button>}
+    {thread ? <>
+      <div className="s-chat-scroll" ref={scroll} onScroll={e => { const node = e.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64 }}>
+        {art}
+        <div className="s-talk">
+          {state?.total > 60 && <div className="s-muted">显示最近 60 轮私聊</div>}
+          {turns.map(turn => <div key={turn.id} className="s-exchange">
+            <div className="s-speaker"><b>我</b><time title={turn.created_at}>{time(turn.created_at)}</time></div>
+            <p className="s-text">{turn.question}</p>
+            <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{turn.model}</small>
+              <time>{time(turn.finished_at)}</time></div>
+            {turn.answer && <Markdown text={turn.answer}/>}
+            {turn.status === 'Running' && !turn.answer && <p role="status">正在想…</p>}
+            {turn.status === 'Finished' && <button className="s-link s-faint" onClick={() => setRemember(turn.question.slice(0, 500))}>留作约定</button>}
+            {['Failed','Canceled','Interrupted'].includes(turn.status) && <div className="s-row s-muted">
+              <span>{turn.error || (turn.status === 'Canceled' ? '已停止回复' : '上次回复中断')}</span>
+              <button className="s-link" onClick={() => draft.edit(turn.question)}>放回输入框</button>
+            </div>}
+          </div>)}
+        </div>
+      </div>
+      <footer className="s-chat-foot">
+        <div className="s-row s-muted"><span><I name="lock" size={14}/> 与{person.name}私聊 · 由 Codex 回复</span>
+          {current && <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
+        <Editor draft={draft} placeholder={'只发给' + person.name} onSend={send} disabled={busy}
+          stop={state?.busy ? async () => { await run('stop_partner', { partner: who, id: turns.at(-1).id }); reload() } : null} />
+      </footer></> : <div className={'s-welcome' + (!themed ? ' plain' : '')}>
+      {art}
+      <h1>{greeting}{nickname ? '，' + nickname : ''}。</h1>
+      <p>{who === 'qing' ? '窗边还给你留着位置。今天想聊什么？' : '茶刚泡好。慢慢说，我在听。'}</p>
+      <div className="s-start">
+        <textarea rows={3} placeholder={'和' + person.name + '聊聊，或交给' + person.name + '一件事…'} value={draft.text} maxLength={6000}
+          onChange={e => draft.edit(e.target.value)} onKeyDown={async e => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              if (await send(draft.text.trim(), draft.request)) draft.sent()
+            }
+          }} aria-label="想聊什么，或交给伙伴的目标"/>
+        <div className="s-row"><Tool name="plus" label="新建项目" onClick={() => open('project', null, p => setProjectId(p.id))} />
+          {activeProjects.length ? <label className="s-inline-select"><I name="folder"/><select aria-label="当前项目" value={project?.id || ''} onChange={e => setProjectId(e.target.value)}>
+            {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label> :
+            <button className="s-link" onClick={() => open('project', null, p => setProjectId(p.id))}>添加项目</button>}
+          <span className="s-spacer"/>
+          <button className="s-btn" disabled={busy && !turns.length} onClick={async () => {
+            if (!draft.text.trim() || busy) return go('dialog', { who })
+            if (await send(draft.text.trim(), draft.request)) draft.sent()
+          }}>{turns.length && !draft.text.trim() ? '继续私聊' : '先聊聊'}</button>
+          <button className="s-btn primary" onClick={() => start({ lead: who, goal: draft.text.trim(), onDispatched: draft.sent })}><I name="arrow" size={16}/>交给{person.name}</button>
+        </div>
+      </div>
+      <div className="s-row s-hint"><span><I name="lock" size={14}/> 私聊使用 Codex，委派前确认分工</span>
+        {memory}<button className="s-link" onClick={() => start({ lead: who, goal: draft.text.trim(), onDispatched: draft.sent })}>自己指定会话<I name="right" size={13}/></button>
+      </div>
+    </div>}
+    {remember !== null && <Memory {...{ who, state, reload }} initial={remember} close={() => setRemember(null)}/>}
+  </div>
+}

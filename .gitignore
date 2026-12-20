@@ -1,4 +1,5 @@
 node_modules/
+/src/private-theme/
 dist/
 build/
 __pycache__/

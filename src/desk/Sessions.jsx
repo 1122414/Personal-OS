@@ -1,0 +1,330 @@
+import React, { useEffect, useRef, useState } from 'react'
+import Markdown from '../Markdown'
+import { assignmentText, labels, live, other, people, short, styles, time } from './layout'
+import { Editor, I, Portrait, Sheet, Status, Tool, useDesk, useDraft } from './parts'
+
+function link(mission, name, proof = false) {
+  return '/api/mission_preview?' + new URLSearchParams({ id: mission.id, name, proof: proof ? '1' : '0' })
+}
+
+function Artifact({ mission, name, close }) {
+  const [value, setValue] = useState(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    let url
+    async function load() {
+      try {
+        const response = await fetch(link(mission, name), { signal: controller.signal })
+        if (!response.ok) throw new Error()
+        const blob = await response.blob()
+        const picture = blob.type.startsWith('image/')
+        const text = picture ? null : await blob.text()
+        if (controller.signal.aborted) return
+        if (picture) url = URL.createObjectURL(blob)
+        setValue({ url, text })
+      } catch {
+        if (!controller.signal.aborted) setValue({ error: true })
+      }
+    }
+    load()
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url) }
+  }, [mission.id, name, mission.evidence?.digest])
+  return <Sheet title={name} close={close} wide>
+    {!value ? '正在读取…' : value.error ? <p>文件已移除、发生变化或无法直接预览。请在副本中核对。</p> :
+      value.url ? <img className="s-preview" src={value.url} alt={name}/> : <pre className="s-pre">{value.text}</pre>}
+  </Sheet>
+}
+
+function Proof({ mission, compact = false }) {
+  const [preview, setPreview] = useState(null)
+  const [zoom, setZoom] = useState(null)
+  const evidence = mission.evidence
+  if (!evidence) return null
+  const after = evidence.checks.find(row => row.screenshot)
+  const before = mission.before?.find(row => row.screenshot)
+  const image = evidence.changes.find(name => /\.(png|jpe?g)$/i.test(name))
+  const shots = [!compact && before && ['初始页面', before], after && ['交付页面', after]].filter(Boolean)
+  return <div className="s-proof">
+    {shots.length ? <div className="s-shots">{shots.map(([label, sample]) =>
+      <button key={label} onClick={() => setZoom(sample)}>
+        <img alt={label} src={link(mission, sample.screenshot, true)}/>
+        <small>{label} · {sample.count}/20 次通过<I name="expand" size={14}/></small>
+      </button>)}</div> : image && <button className="s-result-picture" onClick={() => setPreview(image)}>
+        <img alt={image} src={link(mission, image)}/><small><I name="expand" size={14}/>放大预览</small>
+      </button>}
+    {!compact && <>
+      {evidence.checks.map((c, n) => <div className="s-line" key={n}><Status value={c.passed ? 'Finished' : 'Failed'}/>
+        <span>{c.path} · {({ changed: '文件有改动', exists: '文件存在', contains: '包含文字', absent: '不含文字', switch: '页面切换' })[c.op]} {c.value}</span>
+        <small>{c.passed ? '通过' : c.reason}</small></div>)}
+      {evidence.review && <div className="s-line"><b>复核意见</b><span>{evidence.review.reason}</span>
+        <small>{({ pass: '认可', fail: '发现反例', unknown: '未确定' })[evidence.review.verdict]}</small></div>}
+    </>}
+    {evidence.change_count > 0 && <details className="s-artifacts"><summary>查看修改 · {evidence.change_count} 个文件</summary>
+      {evidence.changes.map(name => <button key={name} onClick={() => setPreview(name)}><I name="doc" size={14}/>{name}<I name="right" size={13}/></button>)}
+      {evidence.change_count > evidence.changes.length && <p>仅列出前 200 项，其余请在副本中查看。</p>}
+    </details>}
+    {preview && <Artifact mission={mission} name={preview} close={() => setPreview(null)}/>}
+    {zoom && <Sheet wide title={zoom.environment} close={() => setZoom(null)}><img alt="切换检查截图" className="s-preview" src={link(mission, zoom.screenshot, true)}/></Sheet>}
+  </div>
+}
+
+function Run({ run, task, latest }) {
+  const speaker = people[run.lead]?.name || '我'
+  const assignment = assignmentText(task, run)
+  const waiting = run.status === 'Running'
+  const texts = (run.transcript || []).filter(t => t.type === 'text').map(t => t.text).join('\n\n')
+  const tools = (run.transcript || []).filter(t => t.type === 'tool')
+  return <article className="s-turn">
+    <div className="s-speaker"><b>{speaker}</b><small>{run.step || '交给'} · {run.agent_id}</small><time>{time(run.started_at)}</time></div>
+    <p className="s-text">{assignment}</p>
+    {task.mission && run.message && run.message !== assignment && !latest &&
+      <details className="s-tools"><summary>查看分工原文</summary><p className="s-text">{run.message}</p></details>}
+    <div className="s-speaker"><b>{run.agent_id}</b><small>{waiting && !run.process_started_at ? '等待进程回执' : labels[run.status]}</small>
+      <time>{time(run.finished_at)}</time></div>
+    {tools.length > 0 && <details className="s-tools"><summary>{tools.length} 项操作 · {short(tools.at(-1).text, 40)}</summary>
+      {tools.map((item, i) => <p key={i}>{item.text}</p>)}</details>}
+    {run.result || texts ? <Markdown text={run.result || texts} /> : waiting && <p className="s-muted">{run.process_started_at ? '进程已启动，等待回复…' : '正在连接执行通道…'}</p>}
+    {run.error && <p className="s-error">{run.error}</p>}
+    {latest && task.mission && run.role === 'writer' && <Proof mission={task.mission} compact/>}
+  </article>
+}
+
+function Control({ mission, compact = false }) {
+  const { run, openMission } = useDesk()
+  const [confirm, setConfirm] = useState(null)
+  const active = live.includes(mission.status)
+  const fields = { id: mission.id, version: mission.version }
+  const control = action => run('control_mission', { ...fields, action })
+  const ready = ['Ready', 'NeedsReview'].includes(mission.status)
+  if (compact && ready) return <button className="s-link" onClick={() => openMission(mission, true)}>查看成果<I name="right" size={14}/></button>
+  return <div className="s-actions">
+    {(active || mission.paused) && <button className="s-link" onClick={() => control(mission.paused ? 'resume' : 'pause')}>{mission.paused ? '继续' : '暂停'}</button>}
+    {!['Accepted', 'Canceled'].includes(mission.status) && !compact && <button className="s-link danger" onClick={() => setConfirm('cancel')}>取消任务</button>}
+    {ready && <button className="s-btn primary" onClick={() => setConfirm('accept')}>验收成果</button>}
+    {confirm && <Sheet title={confirm === 'cancel' ? '停止这项目标？' : '确认接受这一版？'} close={() => setConfirm(null)}>
+      <p>{confirm === 'cancel' ? '停止关联的运行，保留副本和已有记录。' :
+        mission.status === 'NeedsReview' ? '自动检查不足以证明目标达成。请亲自核对文件和会话后决定。' : '本次检查已通过。确认后保留独立副本，不会自动合并或发布。'}</p>
+      <div className="s-end"><button className="s-btn" onClick={() => setConfirm(null)}>返回</button>
+        <button className="s-btn primary" onClick={async () => {
+          const result = confirm === 'cancel' ? await control('cancel') :
+            await run('accept_mission', { ...fields, digest: mission.evidence?.digest, manual_review: mission.status === 'NeedsReview' })
+          if (result) setConfirm(null)
+        }}>{confirm === 'cancel' ? '确认停止' : '我已核对，接受成果'}</button>
+      </div>
+    </Sheet>}
+  </div>
+}
+
+function follow(run, mission, target, text, requestId) {
+  return run('continue_mission', { id: mission.id, version: mission.version, text, target, request_id: requestId })
+}
+
+function Pane({ task, single }) {
+  const { layout, sendLayout, run, go, data, setFollowing, navigate } = useDesk()
+  const active = layout.active === task.id
+  const mission = task.mission
+  const [info, setInfo] = useState(false)
+  const draft = useDraft('session:' + task.id)
+  const scroll = useRef(null)
+  const end = useRef(true)
+  const [latest, ...earlier] = task.runs
+  const writerId = mission?.sessions.writer
+  const writerDraft = useDraft('session:' + writerId)
+  const canForward = task.role === 'peer' && writerId && latest?.status === 'Finished' && latest.result &&
+    ['Ready','NeedsReview','Blocked'].includes(mission?.status) && mission.strategy !== 'review'
+  const quote = [writerDraft.text.trim(), '请参考协作会话的这条回复，然后按原目标处理。\n' + (latest?.result || '')].filter(Boolean).join('\n\n')
+  function forward() {
+    if (!canForward || quote.length > 4000) return
+    writerDraft.edit(quote)
+    setFollowing(null)
+    sendLayout({ type: 'pair', ids: layout.ids.includes(writerId) ? layout.ids : [writerId, task.id], active: writerId })
+    requestAnimationFrame(() => document.querySelector('.s-pane.active textarea')?.focus())
+  }
+  const label = task.agent_id || '会话'
+  const blocked = mission ? !['Ready','NeedsReview','WaitingInput','WaitingQuota','Blocked'].includes(mission.status)
+    : !['Review','Blocked'].includes(task.status)
+  const start = () => {
+    if (!active) sendLayout({ type: 'select', id: task.id })
+  }
+  useEffect(() => {
+    const node = scroll.current
+    if (end.current && node) node.scrollTop = node.scrollHeight
+  }, [latest?.updated_at, mission?.evidence?.digest, active, layout.zoom])
+  useEffect(() => {
+    const node = scroll.current
+    if (!node) return
+    const align = () => { if (end.current) node.scrollTop = node.scrollHeight }
+    node.addEventListener('load', align, true)
+    return () => node.removeEventListener('load', align, true)
+  }, [])
+  const compact = single || layout.zoom
+  function close() {
+    setFollowing(null)
+    sendLayout({ type: 'close', id: task.id })
+    if (single) go('welcome')
+  }
+  return <section aria-label={label + '会话'} className={'s-pane' + (active ? ' active' : '') + (compact ? ' focused' : '')}
+    onPointerDown={start} onFocus={start}>
+    <div className="s-pane-head"><b>{label}</b><span title={task.title}>{task.title}</span>
+      {!single && <Tool name="expand" label={layout.zoom ? '恢复双栏' : '专注本栏'} onClick={() => sendLayout({ type: 'zoom', id: task.id })}/>}
+      <Tool name="more" label="会话信息" onClick={() => setInfo(true)}/>
+    </div>
+    <div className="s-pane-log" ref={scroll} onScroll={e => { const n = e.currentTarget; end.current = n.scrollHeight - n.scrollTop - n.clientHeight < 80 }}>
+      <div>
+        {earlier.length > 0 && <details className="s-earlier" key={latest.id}>
+          <summary>前 {earlier.length} 轮会话</summary>
+          {earlier.reverse().map(r => <Run key={r.id} run={r} task={task}/>)}
+        </details>}
+        {latest ? <Run run={latest} task={task} latest/> :
+          <div className="s-turn"><h3>{task.title}</h3><p>{task.description}</p><small>尚未派发</small></div>}
+        {canForward && (quote.length <= 4000 ?
+          <button className="s-link s-quote" onClick={forward}><I name="split" size={15}/>引用到主会话草稿</button> :
+          <small className="s-quote">超出草稿长度，可手动选取部分文字。</small>)}
+      </div>
+    </div>
+    <footer className="s-pane-footer">
+      <div className="s-row s-muted"><span><I name="lock" size={14}/>{mission ? (task.role === 'writer' ? '项目副本' : '独立分析副本') : '原工作目录'} · {labels[mission?.status || task.status]}</span>
+        {mission ? <Control compact mission={mission}/> : <button className="s-link" onClick={() => navigate('tasks', task.id)}>原任务<I name="right" size={13}/></button>}
+      </div>
+      {(!blocked || live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
+        <Editor draft={draft} placeholder={'只发给 ' + label} disabled={blocked}
+          onSend={async (text, key) => {
+            const sent = await (mission ? follow(run, mission, task.role, text, key) : run('send_agent_message', { task_id: task.id, text }))
+            if (sent) end.current = true
+            return !!sent
+          }}/>}
+    </footer>
+    {info && <Sheet title="会话信息" close={() => setInfo(false)}>
+      <h3>{label} · {task.title}</h3>
+      <p>{task.model || '通道默认模型'} · {task.runs.length} 轮</p>
+      <p className="s-muted">本地会话 {task.id}</p>
+      {latest?.external_id && <p className="s-muted">原生会话 {latest.external_id}</p>}
+      <p className="s-muted s-source">{latest?.workspace_path || data.projects.find(p => p.id === task.project_id)?.workspace_path}</p>
+      {latest?.message && <details><summary>本轮分工原文</summary><p className="s-text">{latest.message}</p></details>}
+      {!!latest?.log_tail?.length && <details><summary>最近执行日志</summary><pre className="s-pre">{latest.log_tail.join('\n')}</pre></details>}
+      <div className="s-end"><button className="s-btn" onClick={close}>关闭此栏，保留执行</button></div>
+    </Sheet>}
+  </section>
+}
+
+function Divider() {
+  const { layout, sendLayout, setFollowing } = useDesk()
+  return <div className="s-divider" role="separator" tabIndex={0} aria-label="调整左右栏宽" aria-orientation="vertical"
+    aria-valuenow={Math.round(layout.ratio)} aria-valuemin="32" aria-valuemax="68"
+    onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); setFollowing(null) }}
+    onPointerMove={e => {
+      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+      const { left, width } = e.currentTarget.parentElement.getBoundingClientRect()
+      sendLayout({ type: 'resize', ratio: (e.clientX - left) * 100 / width })
+    }}
+    onDoubleClick={() => sendLayout({ type: 'resize', ratio: 50 })}
+    onKeyDown={e => {
+      if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault()
+        sendLayout({ type: 'resize', ratio: layout.ratio + (e.key === 'ArrowLeft' ? -3 : 3) })
+      }
+    }}/>
+}
+
+export function Sessions() {
+  const { index, layout, selectTask, start } = useDesk()
+  const visible = layout.ids.map(id => index.tasks.get(id)).filter(Boolean)
+  if (!visible.length) return <div className="s-empty"><p>选择一个会话，或交给伙伴一件事。</p><button className="s-btn primary" onClick={() => start()}>分派新任务</button></div>
+  return <>
+    {visible.length === 2 && <div className="s-compact-tabs">{visible.map(t =>
+      <button key={t.id} aria-pressed={t.id === layout.active} onClick={() => selectTask(t.id)}>{t.agent_id} · {t.title}</button>)}</div>}
+    <div className={'s-panes' + (visible.length === 1 || layout.zoom ? ' solo' : '')} style={{ '--left': layout.ratio + '%' }}>
+      {visible.map(task => <Pane key={task.id} task={task} single={visible.length === 1}/>)}
+      {visible.length === 2 && !layout.zoom && <Divider/>}
+    </div>
+  </>
+}
+function Location({ mission }) {
+  const [copied, setCopied] = useState('')
+  const finder = window.webkit?.messageHandlers?.revealMission
+  if (!mission.base_sha) return null
+  async function reveal() {
+    if (finder) { finder.postMessage(mission.id); return }
+    try { await navigator.clipboard.writeText(mission.work_path); setCopied('已复制') }
+    catch { setCopied('请选中路径复制') }
+  }
+  return <div className="s-line"><I name="folder"/><div><b>交付副本</b><p className="s-path">{mission.work_path}</p></div>
+    <button className="s-link" onClick={reveal}>{finder ? '在访达显示' : copied || '复制路径'}<I name={finder ? 'external' : 'copy'}/></button></div>
+}
+
+export function Overview() {
+  const { mission: m, index, openMission, selectTask, run, go, navigate } = useDesk()
+  const draft = useDraft('mission:' + m.id)
+  const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
+  const lead = people[m.lead].name
+  const editable = ['Blocked','WaitingInput','WaitingQuota','Ready','NeedsReview'].includes(m.status) && m.base_sha
+  return <div className="s-overview s-scroll">
+    <div className="s-page">
+      <div className="s-row s-title"><div><h1>{short(m.goal, 50)}</h1>
+        <p><Status value={m.status}/>{labels[m.status]} · {m.note}</p></div><Control mission={m}/></div>
+      <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
+        <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
+        {!['Accepted','Canceled'].includes(m.status) && <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}</div>
+      {m.reason && <p className="s-muted">{m.reason}</p>}
+      {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
+      {m.evidence && <><h3 className="s-chapter">验收证据</h3><Proof mission={m}/>
+        <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)} · 第 {m.revision} 版</p></>}
+      <Location mission={m}/>
+      <div className="s-row s-chapter"><h3>参与会话</h3>
+        {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
+      {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
+        <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b><span>{t.role === 'writer' ? '主会话' : '协作会话'} · {t.runs[0]?.step}</span>
+        <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
+      {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
+      <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>
+        {m.constraints && <p className="s-text">{m.constraints}</p>}
+        {m.peer_assignment && <p className="s-text">协作分工 · {m.peer_assignment}</p>}
+        {m.decisions.map((d, i) => <p key={i}>{d.title} · {d.content}</p>)}
+        {m.references?.map(r => <p key={r.id}>引用 · {r.title}</p>)}
+        {m.messages?.map(msg => <p key={msg.revision}>第 {msg.revision} 版 · {msg.text}</p>)}
+        {m.handoffs.map(h => <p key={h.at}>{time(h.at)} · {people[h.from].name}交给{people[h.to].name} · {h.note}</p>)}
+        {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
+        <p className="s-muted s-source">{m.project_name} · {m.source} · {m.base_sha?.slice(0, 12) || '未建立基线'}</p>
+        {m.todo_id && <button className="s-link" onClick={() => go('todos')}>查看原待办</button>}
+        {!m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
+      </details>
+    </div>
+    {editable && <footer className="s-fixed"><div><Editor draft={draft} placeholder={'和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
+      const next = await follow(run, m, m.status === 'WaitingInput' ? m.waiting_role : 'goal', text, key)
+      if (next) openMission(next)
+      return !!next
+    }}/></div></footer>}
+  </div>
+}
+
+export function Handoff() {
+  const { mission: m, openMission, run, index } = useDesk()
+  const next = other(m.lead)
+  const [version] = useState(m.version)
+  const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
+  const [busy, setBusy] = useState(false)
+  async function transfer() {
+    setBusy(true)
+    try {
+      const result = await run('handoff_mission', { id: m.id, version, lead: next })
+      if (result) openMission(result)
+    } finally { setBusy(false) }
+  }
+  return <div className="s-overview s-scroll"><div className="s-page">
+    <div className="s-title"><h1>把这件事交给{people[next].name}</h1>
+      <p>只更换这件事的负责人。现有会话与副本都会保留。</p></div>
+    <div className="s-transfer"><Portrait who={m.lead}/><b>{people[m.lead].name}</b>
+      <I name="arrow" size={23}/><Portrait who={next}/><b>{people[next].name}</b>
+      <span className="s-spacer"/><I name="folder"/><span>{m.project_name}</span></div>
+    <h3 className="s-chapter">{people[next].name}能接到的内容</h3>
+    <div className="s-line"><I name="doc"/><b>目标与约定</b><span>{m.goal}{m.constraints && ' · ' + m.constraints}</span></div>
+    <div className="s-line"><I name="desk"/><b>当前进展</b><span>{m.note}</span></div>
+    <div className="s-line"><I name="clock"/><b>参与会话</b><span>{tasks.map(t => t.agent_id + ' · ' + t.runs.length + ' 轮').join('，') || '暂无会话'}</span></div>
+    <div className="s-line"><I name="lock"/><b>保留边界</b><span>不转交你和{people[m.lead].name}的私聊，不增加任何通道权限。</span></div>
+  </div>
+    <footer className="s-fixed"><div className="s-end">
+      <button className="s-btn" onClick={() => openMission(m, true)}>先不转交</button>
+      <button className="s-btn primary" disabled={busy || version !== m.version} onClick={transfer}>交给{people[next].name}跟进</button>
+    </div></footer>
+  </div>
+}

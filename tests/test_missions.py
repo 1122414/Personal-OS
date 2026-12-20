@@ -151,6 +151,31 @@ class MissionTests(unittest.TestCase):
         self.assertIn("只告诉右边", self.peer.invocations[-1][1])
         self.assertEqual(latest["sessions"], m["sessions"])
 
+    def test_project_references_are_explicit_frozen_bounded_and_never_include_other_sessions(self):
+        known = self.store.put("task", {"title": "旧会话", "project_id": self.project["id"], "status": "Review",
+                                        "result": "可用结果" + "文" * 4000 + "结尾", "description": "不分享的消息"})
+        unpicked = self.store.put("task", {**known, "id": "other", "result": "没有选中的结果"})
+        foreign = self.store.put("task", {**known, "id": "foreign", "project_id": "different"})
+        archived = self.store.put("task", {**known, "id": "hidden", "archived_at": "2026-01-02"})
+        for refs in ([foreign["id"]], [archived["id"]], [known["id"]] * 4, False, [unpicked["id"], None]):
+            with self.assertRaises(ValueError):
+                self.create(reference_ids=refs)
+        with self.assertRaises(ValueError):
+            self.create(peer_assignment="未选择并行协作")
+        m = self.create(reference_ids=[known["id"], known["id"]], mode="pair", peer_runtime=self.peer.id,
+                        peer_assignment="再给一句开场白")
+        self.store.put("task", {**known, "result": "稍后改动的结果"})
+        final = self.wait(m["id"])
+        self.assertEqual(final["status"], "Ready", final["note"])
+        self.assertEqual(len(final["references"]), 1)
+        self.assertEqual(len(final["references"][0]["result"]), 4000)
+        self.assertIn("再给一句开场白", self.peer.invocations[0][1])
+        self.assertNotIn("再给一句开场白", self.writer.invocations[0][1])
+        for _, prompt, _ in self.writer.invocations + self.peer.invocations:
+            self.assertIn("可用结果", prompt)
+            for private in ("不分享的消息", "稍后改动的结果", "没有选中的结果", "结尾"):
+                self.assertNotIn(private, prompt)
+
     def test_handoff_during_run_retains_session_and_next_dispatch_takes_new_owner(self):
         self.writer.scenario = "slow"
         first = self.create(mode="review", peer_runtime=self.peer.id)

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import Desk from './desk/Desk'
 import useWorkspaceData from './useWorkspaceData.js'
 import { Button, Field, Icon, Modal, NAV } from './ui.jsx'
 import Home from './pages/Home.jsx'
@@ -23,10 +24,11 @@ function themeByTime() {
 
 function initialPage() {
   const key = window.location.hash.slice(1).split('/')[0]
-  return key in pageTitles ? key : 'today'
+  return Object.hasOwn(pageTitles, key) ? key : 'desk'
 }
 
 const pageTitles = {
+  desk: '工作台',
   today: '早上好', assistant: '助手', records: '记录', todos: '待办', learning: '学习', tasks: 'Agent 任务', projects: '项目', intelligence: 'AI 日报',
   review: '审核', history: '工作日报', settings: '设置',
 }
@@ -100,7 +102,7 @@ function FormModal({ modal, data, run, close }) {
     }
     const result = await run(operation, payload)
     if (result && dispatch) await run('start_agent', { task_id: result.id, runtime: result.runtime })
-    if (result) close()
+    if (result) { modal.onSaved?.(result); close() }
   }
 
   return <Modal title={names[kind] || kind} onClose={close}><form onSubmit={submit} className="form-grid">
@@ -139,7 +141,14 @@ export default function App() {
   const [modal, setModal] = useState(null)
   const [search, setSearch] = useState('')
   const [notice, setNotice] = useState(null)
-  const { data, pending, loading, refresh, mutate } = useWorkspaceData(setNotice)
+  const { data: snapshot, pending, loading, refresh, mutate } = useWorkspaceData(setNotice)
+  const data = useMemo(() => {
+    if (!snapshot || page === 'desk') return snapshot
+    const managed = new Set(snapshot.tasks.filter(t => t.mission_id).map(t => t.id))
+    return { ...snapshot, tasks: snapshot.tasks.filter(t => !managed.has(t.id)),
+      agent_runs: snapshot.agent_runs.filter(r => !r.mission_id),
+      artifacts: snapshot.artifacts.filter(a => !managed.has(a.task_id)) }
+  }, [snapshot, page])
   const [previewTransparency, setPreviewTransparency] = useState(null)
   const content = useRef(null)
   useEffect(() => { content.current?.scrollTo(0, 0) }, [page, focus])
@@ -156,7 +165,7 @@ export default function App() {
   const nickname = settings.nickname?.trim()
 
   function navigate(next, id = null) { setPage(next); setFocus(id?.split('/')[0] || null); window.location.hash = id ? `${next}/${id}` : next; setSearch('') }
-  function open(kind, value) { setModal({ kind, value }); setSearch('') }
+  function open(kind, value, onSaved) { setModal({ kind, value, onSaved }); setSearch('') }
   async function run(name, payload, { quiet = false } = {}) {
     try {
       const response = await mutate(name, payload)
@@ -166,6 +175,8 @@ export default function App() {
       if (response.refreshError) warnings.push('操作已完成，但界面刷新失败；请稍后刷新，无需重复提交。')
       if (warnings.length) {
         setNotice({ error: warnings.join('；') })
+      } else if (!quiet && page === 'desk') {
+        setNotice(null)
       } else if (!quiet) {
         setNotice({ message: response.result?.message || (name === 'refresh_channel' ? (response.result.reason || `已新增 ${response.result.added} 条`) : '已保存') })
       }
@@ -189,9 +200,18 @@ export default function App() {
     ...data.projects.filter(item => item.name.toLowerCase().includes(search.toLowerCase())).slice(0, 3).map(item => ({ ...item, page: 'projects', title: item.name, label: '项目' })),
   ], [search, data])
 
+  if (page === 'desk') return <div className="app-shell theme-morning studio-shell">
+    {loading ? <div className="s-empty">正在读取工作台…</div> : data ?
+      <Desk {...{ data, run, open, navigate, refresh, focus }} /> :
+      <div className="s-empty"><p>暂时无法连接本机服务</p><Button onClick={() => refresh().catch(e => setNotice({ error: e.message }))}>重新连接</Button></div>}
+    {modal && data && <FormModal modal={modal} data={data} run={run} close={() => setModal(null)} />}
+    {notice && <div className={'toast s-notice' + (notice.error ? ' error' : '')} role="status">{notice.error || notice.message}<button onClick={() => setNotice(null)} aria-label="关闭通知">×</button></div>}
+    {data && !modal && <TodoReminder data={data} run={run} navigate={navigate}/>}
+  </div>
+
   const transparency = previewTransparency ?? settings.theme_transparency ?? 8
   return <div className={`app-shell theme-${theme} ${page === 'today' ? 'workspace-home' : ''} ${page === 'learning' && focus ? 'workspace-topic' : ''}`} style={{ '--surface-alpha': (100 - transparency) / 100 }}>
-    <aside className="sidebar"><div className="brand"><div className="brand-mark">♆</div><div><strong>Personal OS</strong><small>ABYSS CALLS · BUT ALSO HEALS</small></div></div><nav aria-label="主导航">{NAV.map(([key, label, english]) => <button key={key} aria-label={label} className={`nav-item ${page === key ? 'active' : ''} ${key === 'settings' ? 'settings-nav' : ''}`} onClick={() => navigate(key)}><span className="nav-icon"><Icon name={key} /></span><span>{label}<small>{english}</small></span></button>)}</nav><div className="sidebar-quote"><span>✧</span><p>在混沌中，仍然前行。</p><small>PERSONAL OS · A MORE FOCUSED YOU</small></div></aside>
+    <aside className="sidebar"><div className="brand"><div className="brand-mark">♆</div><div><strong>Personal OS</strong><small>ABYSS CALLS · BUT ALSO HEALS</small></div></div><nav aria-label="主导航"><button className="nav-item" onClick={() => navigate('desk')}><span className="nav-icon"><Icon name="today"/></span><span>工作台<small>Workspace</small></span></button>{NAV.map(([key, label, english]) => <button key={key} aria-label={label} className={`nav-item ${page === key ? 'active' : ''} ${key === 'settings' ? 'settings-nav' : ''}`} onClick={() => navigate(key)}><span className="nav-icon"><Icon name={key} /></span><span>{label}<small>{english}</small></span></button>)}</nav><div className="sidebar-quote"><span>✧</span><p>在混沌中，仍然前行。</p><small>PERSONAL OS · A MORE FOCUSED YOU</small></div></aside>
     <div className="main-area"><header className="topbar"><div className="command-wrap"><label className="command-bar"><span>⌕</span><input id="global-command" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); if (matches[0]) navigate(matches[0].page, matches[0].id); else addTodo() } }} placeholder="搜索记录、待办、任务…" /><kbd>⌘ K</kbd></label>{search && <div className="search-popover">{matches.map(item => <button key={item.id} onClick={() => navigate(item.page, item.id)}><small>{item.label}</small>{item.title}</button>)}<button onClick={addTodo}><small>新建</small>加入待办：{search}</button></div>}</div><div className="topbar-right"><span className="topbar-theme">{theme === 'morning' ? '☼' : theme === 'afternoon' ? '✦' : '☾'}</span><button className="avatar" onClick={() => navigate('settings')} aria-label="打开设置">✧</button><span className="topbar-name">{nickname || 'Personal OS'}</span></div></header>
       <div className="hero"><div className="hero-copy"><span className="hero-kicker">{page === 'today' ? '' : page.toUpperCase()}</span><div className="hero-line"><h1>{page === 'today' ? <>{greeting()}{nickname ? `，${nickname}` : ''}。</> : pageTitles[page]}</h1>{page === 'today' && data && <StateChip data={data} run={run} />}</div><p>{page === 'today' ? '先记下来，再继续一件重要的事。' : '让每一步工作都有来处，也有归处。'}</p></div></div>
       <main className="content" ref={content}>{loading ? <div className="loading">正在读取工作空间…</div> : !data ? <div className="loading">无法连接本地服务。请启动 Python API。</div> : <>

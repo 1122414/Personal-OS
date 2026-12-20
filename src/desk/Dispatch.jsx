@@ -1,0 +1,134 @@
+import React, { useRef, useState } from 'react'
+import { people, requestId } from './layout'
+import { I, StudioArt, Tool, useDesk } from './parts'
+
+const options = [
+  ['single', '独立完成', '只派一个会话，完成后核对文件条件。'],
+  ['auto', '由负责人安排', '由 Codex 判断是否需要第二个会话，最多使用下面两条通道。'],
+  ['pair', '并行协作', '两个会话各用一份副本，主会话整合另一个会话的建议。'],
+  ['review', '独立复核', '主会话交付后，另一会话独立复核。发现反例则交回返修。'],
+]
+const initialSteps = () => [{ click: '', target: '', text: '' }, { click: '', target: '', text: '' }]
+
+function Channel({ label, value, agents, update, model, changeModel }) {
+  const selected = agents.find(a => a.id === value)
+  return <div className="s-channel">
+    <label>{label}<select aria-label={label} value={value} onChange={e => { update(e.target.value); changeModel('') }} required>
+      <option value="" disabled>选择执行通道</option>{agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>{a.label}{!a.available && ' · 未配置'}</option>)}
+    </select></label>
+    {selected?.model_select && <input placeholder="使用通道默认模型" value={model} maxLength={100} aria-label={label + '模型'} onChange={e => changeModel(e.target.value)}/>}
+    <small>{selected?.last_response_at ? '有运行回执 · ' + selected.last_response_at.slice(0, 10) : '登录和额度未验证'}</small>
+  </div>
+}
+
+function CheckRow({ check, set, remove }) {
+  const update = (key, value) => set({ ...check, [key]: value })
+  return <div className="s-check">
+    <div className="s-row">
+      <select aria-label="验收方式" value={check.op} onChange={e => set({ ...check, op: e.target.value, steps: initialSteps() })}>
+        <option value="exists">存在文件</option><option value="changed">文件有改动</option>
+        <option value="contains">包含文字</option><option value="absent">不含文字</option>
+        <option value="switch">页面切换 20 次</option>
+      </select>
+      <input required aria-label="副本内的相对路径" placeholder={check.op === 'switch' ? 'index.html' : '副本内的相对路径'} value={check.path} onChange={e => update('path', e.target.value)}/>
+      {['contains','absent'].includes(check.op) && <input required placeholder="检查文字" aria-label="检查文字" value={check.value} onChange={e => update('value', e.target.value)}/>}
+      <Tool name="close" label="移除验收条件" onClick={remove}/>
+    </div>
+    {check.op === 'switch' && <>
+      <p className="s-muted">在独立 WebKit 中运行自包含的 HTML，内联脚本可执行。按下列顺序循环，点击后检查可见文字。</p>
+      {check.steps.map((step, i) => <div className="s-row" key={i}>
+        {i + 1}{[['click','按钮选择器'],['target','内容选择器'],['text','预期文字']].map(([name, placeholder]) =>
+          <input key={name} required maxLength={180} placeholder={placeholder} aria-label={placeholder + (i + 1)} value={step[name]}
+            onChange={e => update('steps', check.steps.map((s, j) => i === j ? { ...s, [name]: e.target.value } : s))}/>)}
+      </div>)}
+    </>}
+  </div>
+}
+
+export default function Dispatch() {
+  const { data, assignment: args, project, lead, open, run, openMission, go } = useDesk()
+  const agents = data.runtime.agents.filter(a => !a.remote)
+  const projects = data.projects.filter(p => p.status === 'Active')
+  const [id, setId] = useState(args?.project || project?.id || '')
+  const [who, setWho] = useState(args?.lead || lead)
+  const [goal, setGoal] = useState(args?.goal || '')
+  const [constraints, setConstraints] = useState(args?.constraints || '')
+  const [mode, setMode] = useState('single')
+  const [runtime, setRuntime] = useState(agents.find(a => a.available)?.id || '')
+  const [model, setModel] = useState('')
+  const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
+  const [peerModel, setPeerModel] = useState('')
+  const [peerAssignment, setPeerAssignment] = useState('')
+  const [checks, setChecks] = useState([])
+  const [refs, setRefs] = useState([])
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const request = useRef({})
+  const current = projects.find(p => p.id === id) || (!id ? projects[0] : null)
+  function newProject() {
+    open('project', null, p => { setId(p.id); setRefs([]) })
+  }
+  const prior = data.tasks.filter(t => t.project_id === current?.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
+  const ready = current?.workspace_path && goal.trim() && runtime && (mode === 'single' || peer)
+  async function submit(e) {
+    e.preventDefault()
+    if (!ready || inFlight.current) return
+    const payload = { lead: who, goal: goal.trim(), project_id: current.id, mode, runtime, model, checks, constraints,
+      todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer, peer_model: peerModel }) }
+    const body = JSON.stringify(payload)
+    if (request.current.body !== body) request.current = { id: requestId(), body }
+    inFlight.current = true; setBusy(true)
+    try {
+      const result = await run('create_mission', { ...payload, request_id: request.current.id })
+      if (result) { args?.onDispatched?.(); openMission(result) }
+    } finally { inFlight.current = false; setBusy(false) }
+  }
+  return <form className="s-dispatch s-scroll" onSubmit={submit}>
+    <div className="s-page">
+      <div className="s-row s-title"><div><h1>分派新任务</h1><p>{people[who].name}跟进这件事，你只需要看结果和必要的决定。</p></div>
+        <StudioArt who={who}/></div>
+      <div className="s-start">
+        <textarea aria-label="任务目标" value={goal} placeholder="这次想达成什么？" onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required/>
+        <div className="s-row">
+          <label className="s-inline-select"><I name="folder"/><select aria-label="所属项目" value={current?.id || ''} onChange={e => { setId(e.target.value); setRefs([]) }} required>
+            <option value="" disabled>选择项目</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></label>
+          <Tool name="plus" label="新建项目" onClick={newProject} />
+          <span className="s-spacer"/>
+          <select value={who} aria-label="本次负责人" onChange={e => setWho(e.target.value)}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
+        </div>
+      </div>
+      {!current?.workspace_path ?
+        <p className="s-tip"><button type="button" className="s-link" onClick={() => current ? open('project-edit', current) : newProject()}>
+          {current ? '填写项目工作目录' : '新建一个项目'}</button>，选择干净的 Git 仓库根目录或空目录。</p> :
+        <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
+      {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
+      <div className="s-row s-chapter"><h3>会话分工</h3>
+        <select aria-label="协作方式" value={mode} onChange={e => setMode(e.target.value)}>{options.map(([key, label]) =>
+          <option key={key} value={key} disabled={key === 'auto' && !data.runtime.codex_available}>{label}</option>)}</select></div>
+      <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
+      <Channel agents={agents} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>
+      {mode !== 'single' && <Channel agents={agents} label="协作会话" value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
+      {!runtime && <button type="button" className="s-link" onClick={() => go('settings')}>设置本地订阅通道</button>}
+      {mode === 'pair' && <label className="s-job">交给协作会话的事
+        <textarea rows={2} maxLength={1200} aria-label="协作分工" value={peerAssignment} onChange={e => setPeerAssignment(e.target.value)}
+          placeholder="可以指定一项独立任务，例如只读检查，列出遗漏的使用场景。留空则由它独立给出建议。"/>
+      </label>}
+      <div className="s-row s-chapter"><h3>要求与验收</h3>
+        <button className="s-link" type="button" disabled={checks.length >= 8} onClick={() => setChecks(old => [...old, { op: 'exists', path: '', value: '' }])}>
+          <I name="plus" size={15}/>添加检查</button></div>
+      <textarea rows={2} maxLength={3000} aria-label="补充要求" value={constraints} onChange={e => setConstraints(e.target.value)} placeholder="哪些要保留？什么情况需要先问你？"/>
+      {checks.map((c, i) => <CheckRow key={i} check={c} set={check => setChecks(checks.map((old, j) => i === j ? check : old))}
+        remove={() => setChecks(checks.filter((_, j) => i !== j))}/>)}
+      {!checks.length && <p className="s-muted">未指定可执行检查，交付后由你判断。不会自动标为通过。</p>}
+      {prior.length > 0 && <details className="s-prior"><summary>从已有会话引用结果{refs.length > 0 && ' · 已选 ' + refs.length}</summary>
+        <p className="s-muted">只发送选中会话的最近结果，每份最多 4000 字、最多 3 份。不会接管原会话。</p>
+        {prior.map(t => <label key={t.id}><input type="checkbox" checked={refs.includes(t.id)} disabled={!refs.includes(t.id) && refs.length >= 3}
+          onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
+          <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
+      <p className="s-muted">选定通道将收到目标、项目约定和引用结果，并可读取副本。自动分工会将目标与条件交给 Codex。按各通道当前登录配置运行，额度未知。</p>
+    </div>
+    <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
+      <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : '派给两个会话'}</button></div></footer>
+  </form>
+}
