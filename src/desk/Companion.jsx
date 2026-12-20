@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
-import { people, time } from './layout'
+import { labels, people, routeLabel, short, time } from './layout'
 import { Editor, I, Portrait, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
 
 function useConversation(who) {
@@ -53,6 +53,14 @@ function Memory({ who, state, reload, close, initial }) {
         <button className="s-btn primary" disabled={!text.trim()}>{edit ? '保存修改' : '记住这条'}</button></div>
     </form>
     <p className="s-muted">约定只用于与相应伙伴的私聊。修改或撤回后，新一轮从新的上下文开始，历史记录仍可查看。</p>
+    {state?.turns.some(t => t.mission_id) && <details className="s-prior">
+      <summary>查看这位伙伴最近参与的任务讨论</summary>
+      {state.turns.filter(t => t.mission_id).slice().reverse().map(t => <div className="s-exchange" key={t.id}>
+        <p><b>{t.subject} · 第 {t.revision} 版</b></p>
+        <p className="s-text">{t.question}</p>
+        <Markdown text={t.answer || '未完成回复'}/>
+      </div>)}
+    </details>}
     {(state?.memories || []).map(m => <div className="s-line" key={m.id}>
       <div><small>{m.scope === 'shared' ? '共同记住' : '仅' + person.name} · {m.created_at.slice(0, 10)}</small><p>{m.text}</p></div>
       <Tool name="edit" label="编辑约定" onClick={() => { setEdit(m); setText(m.text); setScope(m.scope); setConfirm(null) }}/>
@@ -71,19 +79,24 @@ function Memory({ who, state, reload, close, initial }) {
 }
 
 export default function Companion() {
-  const { data, lead, who: selected, go, view, project, setProjectId, start, run, open, themed, openMission } = useDesk()
+  const { data, lead, who: selected, go, view, project, setProjectId, start, run, open, themed, openMission, discussion, index } = useDesk()
   const who = view === 'welcome' ? lead : selected
   const { state, error, reload } = useConversation(who)
   const person = people[who]
-  const draft = useDraft('private:' + who)
+  const subject = index.missions.get(discussion)
+  const invalid = !!discussion && subject?.lead !== who
+  const draft = useDraft('private:' + who + (discussion ? ':' + discussion : ''))
+  const profile = project?.status === 'Active' && project.dispatch_profile
+  const route = routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
   const scroll = useRef(null)
   const follow = useRef(true)
   const sendingRef = useRef(false)
-  const turns = state?.turns || []
+  const turns = (state?.turns || []).filter(t => (t.mission_id || null) === discussion)
+  const answering = state?.turns.find(t => t.status === 'Running')
   const busy = sending || state?.busy
-  const thread = view === 'dialog' && (turns.length > 0 || sending)
+  const thread = view === 'dialog' && (!!discussion || turns.length > 0 || busy)
   const current = data.missions.find(item => item.lead === who && !['Accepted', 'Canceled'].includes(item.status))
   const activeProjects = data.projects.filter(p => p.status === 'Active')
   const hour = new Date().getHours()
@@ -92,11 +105,23 @@ export default function Companion() {
   useEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [turns, thread])
-  async function send(text, request) {
-    if (sendingRef.current || !text || state?.busy) return false
+  const prepare = () => start({ lead: who, goal: draft.text.trim(), onDispatched: draft.sent })
+  async function delegate() {
+    if (!profile || !draft.text.trim()) return prepare()
+    if (sendingRef.current) return
     sendingRef.current = true; setSending(true)
     try {
-      const result = await run('chat_partner', { partner: who, question: text, request_id: request })
+      const result = await run('create_mission', { project_id: project.id, profile_version: profile.version,
+        goal: draft.text.trim(), lead: who, request_id: draft.request })
+      if (result) { draft.sent(); openMission(result) }
+    } finally { sendingRef.current = false; setSending(false) }
+  }
+  async function send(text, request) {
+    if (sendingRef.current || !text || state?.busy || invalid) return false
+    sendingRef.current = true; setSending(true)
+    try {
+      const result = await run('chat_partner', { partner: who, question: text, request_id: request,
+        ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } : {}) })
       if (!result) return false
       follow.current = true
       if (view === 'welcome') go('dialog', { who })
@@ -112,9 +137,16 @@ export default function Companion() {
       <div className="s-chat-scroll" ref={scroll} onScroll={e => { const node = e.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64 }}>
         {art}
         <div className="s-talk">
-          {state?.total > 60 && <div className="s-muted">显示最近 60 轮私聊</div>}
+          {state?.total > 60 && <div className="s-muted">从最近 60 轮中显示当前话题</div>}
+          {discussion && !turns.length && subject && <div className="s-talk-context">
+            <h2>{short(subject.goal, 50)}</h2>
+            <p className="s-muted">{subject.project_name} · 第 {subject.revision} 版 · {labels[subject.status]}</p>
+            <p>{subject.note}</p>
+          </div>}
+          {answering && (answering.mission_id || null) !== discussion && <p className="s-muted">{person.name}正在回复另一个话题。</p>}
           {turns.map(turn => <div key={turn.id} className="s-exchange">
             <div className="s-speaker"><b>我</b><time title={turn.created_at}>{time(turn.created_at)}</time></div>
+            {turn.subject && <small><I name="folder" size={14}/>{short(turn.subject, 38)} · 第 {turn.revision} 版</small>}
             <p className="s-text">{turn.question}</p>
             <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{turn.model}</small>
               <time>{time(turn.finished_at)}</time></div>
@@ -129,10 +161,17 @@ export default function Companion() {
         </div>
       </div>
       <footer className="s-chat-foot">
+        {discussion && <div className="s-subject">
+          <div className="s-row"><b>{invalid ? '任务已转交或移除' : short(subject.goal, 36) + ' · ' + labels[subject.status]}</b>
+            <Tool name="close" label="结束任务讨论" onClick={() => go('dialog', { who })}/></div>
+          {!invalid && <small>发送时向 Codex 提供目标、要求、进度、检查结论和最多 1600 字的结果。私聊不会改动任务。</small>}
+        </div>}
         <div className="s-row s-muted"><span><I name="lock" size={14}/> 与{person.name}私聊 · 由 Codex 回复</span>
-          {current && <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
-        <Editor draft={draft} placeholder={'只发给' + person.name} onSend={send} disabled={busy}
-          stop={state?.busy ? async () => { await run('stop_partner', { partner: who, id: turns.at(-1).id }); reload() } : null} />
+          {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : draft.text.trim() ?
+            <button className="s-link" onClick={prepare}>用这句话准备派发</button> : current &&
+              <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
+        <Editor draft={draft} placeholder={'只发给' + person.name} onSend={send} disabled={busy || invalid}
+          stop={answering && (answering.mission_id || null) === discussion ? async () => { await run('stop_partner', { partner: who, id: answering.id }); reload() } : null} />
       </footer></> : <div className={'s-welcome' + (!themed ? ' plain' : '')}>
       {art}
       <h1>{greeting}{nickname ? '，' + nickname : ''}。</h1>
@@ -154,11 +193,11 @@ export default function Companion() {
             if (!draft.text.trim() || busy) return go('dialog', { who })
             if (await send(draft.text.trim(), draft.request)) draft.sent()
           }}>{turns.length && !draft.text.trim() ? '继续私聊' : '先聊聊'}</button>
-          <button className="s-btn primary" onClick={() => start({ lead: who, goal: draft.text.trim(), onDispatched: draft.sent })}><I name="arrow" size={16}/>交给{person.name}</button>
+          <button className="s-btn primary" disabled={sending} onClick={delegate}><I name="arrow" size={16}/>{profile && draft.text.trim() ? '直接交给' : '交给'}{person.name}</button>
         </div>
       </div>
-      <div className="s-row s-hint"><span><I name="lock" size={14}/> 私聊使用 Codex，委派前确认分工</span>
-        {memory}<button className="s-link" onClick={() => start({ lead: who, goal: draft.text.trim(), onDispatched: draft.sent })}>自己指定会话<I name="right" size={13}/></button>
+      <div className="s-row s-hint"><span><I name="lock" size={14}/>{route || '私聊使用 Codex，委派前确认分工'}</span>
+        {memory}<button className="s-link" onClick={prepare}>自己指定会话<I name="right" size={13}/></button>
       </div>
     </div>}
     {remember !== null && <Memory {...{ who, state, reload }} initial={remember} close={() => setRemember(null)}/>}

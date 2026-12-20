@@ -3,7 +3,7 @@ import Markdown from '../Markdown'
 import { todoOrder } from '../todos'
 import LocalCommands from './LocalCommands'
 import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
-import { labels, people, short, time } from './layout'
+import { labels, people, routeLabel, short, time } from './layout'
 
 function Page({ title, icon, add, index, crumbs, right, children }) {
   const { setDrawer } = useDesk()
@@ -94,7 +94,7 @@ export function Todos() {
 }
 
 export function Projects() {
-  const { data, index, project, setProjectId, open, navigate, start, openMission, selectTask } = useDesk()
+  const { data, index, project, setProjectId, open, navigate, start, openMission, selectTask, run } = useDesk()
   const [query, setQuery] = useState('')
   const projects = data.projects.filter(p => p.name.toLowerCase().includes(query.toLowerCase()))
   const current = projects.find(p => p.id === project?.id) || projects[0]
@@ -113,6 +113,8 @@ export function Projects() {
       <div className="s-row s-heading"><h1>{current.name}</h1><button className="s-btn primary" onClick={() => start({ project: current.id })} disabled={current.status !== 'Active'}><I name="plus"/>新任务</button></div>
       <StudioArt house className="s-project-art"/>
       {current.description && <p className="s-text">{current.description}</p>}
+      {current.dispatch_profile && <div className="s-line"><I name="split"/><span>常用分工 · {routeLabel(current.dispatch_profile, data.runtime.agents)}</span>
+        <button className="s-link" onClick={() => run('clear_dispatch_profile', { id: current.id, version: current.dispatch_profile.version })}>取消直接派发</button></div>}
       <div className="s-row s-chapter"><h3>下次派发时沿用</h3><Tool name="plus" label="新增项目约定" onClick={() => open('decision', { project_id: current.id })}/></div>
       {records.map(r => <button className="s-line" key={r.id} onClick={() => open('decision-edit', r)}><I name="doc"/><b>{r.title}</b><span>{r.content}</span><I name="edit" size={15}/></button>)}
       {!records.length && <p className="s-muted">可以在这里留下项目约定。伙伴的私聊和个人偏好不会随项目发送。</p>}

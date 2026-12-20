@@ -31,8 +31,8 @@ class PartnerTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def send(self, who, question, key="request-1"):
-        result = self.store.action("chat_partner", {"partner": who, "question": question, "request_id": key})
+    def send(self, who, question, key="request-1", **extra):
+        result = self.store.action("chat_partner", {"partner": who, "question": question, "request_id": key, **extra})
         for _ in range(200):
             if not self.store.partner_view(who)["busy"]:
                 break
@@ -130,6 +130,33 @@ class PartnerTests(unittest.TestCase):
                 raise RuntimeError()
         self.assertEqual([i["text"] for i in self.store.all("partner_memory")], ["星期三"])
         self.assertFalse(any(e["type"] == "ShouldRollback" for e in self.store.events()))
+
+    def test_work_discussions_only_use_selected_summary_and_current_owner(self):
+        item = self.store.put("mission", {"goal": "只讨论访客区", "lead": "qing", "status": "Accepted",
+                                          "revision": 4, "result": "我的结论" + "文" * 1600 + "结尾",
+                                          "work_path": "私密路径", "references": ["旧的会话"], "decisions": ["隐藏约定"]})
+        ref = {"mission_id": item["id"], "observed_at": item["updated_at"]}
+        self.send("qing", "私人的话", "private-a")
+        self.send("qing", "刚才的结论合理吗", "with-goal", **ref)
+        context = self.prompts[-1][1]
+        for value in ("只讨论访客区", "我的结论"):
+            self.assertIn(value, context)
+        for value in ("私人的话", "私密路径", "旧的会话", "隐藏约定", "结尾"):
+            self.assertNotIn(value, context)
+        self.send("qing", "聊点别的", "private-b")
+        self.assertNotIn("刚才的结论合理吗", self.prompts[-1][1])
+        self.assertIn("私人的话", self.prompts[-1][1])
+        with self.assertRaises(ValueError):
+            self.send("yan", "越界", "bad-owner", **ref)
+        changed = self.store.put("mission", {**item, "lead": "yan"})
+        with self.assertRaises(ValueError):
+            self.send("qing", "过期", "bad-stamp", **ref)
+        with self.assertRaises(ValueError):
+            self.send("yan", "过期", "bad-stamp", **ref)
+        self.send("yan", "重新核对", "new-owner", mission_id=item["id"], observed_at=changed["updated_at"])
+        self.assertNotIn("刚才的结论合理吗", self.prompts[-1][1])
+        self.assertEqual(self.store.get("mission", item["id"]), changed)
+        self.assertFalse(self.store.all("agent_run"))
 
     def test_codex_discussion_is_ephemeral_and_read_only(self):
         with patch("server.partners.CodexLearningSession") as session:

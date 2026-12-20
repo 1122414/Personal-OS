@@ -59,6 +59,7 @@ export default function Dispatch() {
   const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
   const [peerModel, setPeerModel] = useState('')
   const [peerAssignment, setPeerAssignment] = useState('')
+  const [remember, setRemember] = useState(false)
   const [checks, setChecks] = useState([])
   const [refs, setRefs] = useState([])
   const [busy, setBusy] = useState(false)
@@ -66,14 +67,14 @@ export default function Dispatch() {
   const request = useRef({})
   const current = projects.find(p => p.id === id) || (!id ? projects[0] : null)
   function newProject() {
-    open('project', null, p => { setId(p.id); setRefs([]) })
+    open('project', null, p => { setId(p.id); setRefs([]); setRemember(false) })
   }
   const prior = data.tasks.filter(t => t.project_id === current?.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
   const ready = current?.workspace_path && goal.trim() && runtime && (mode === 'single' || peer)
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
-    const payload = { lead: who, goal: goal.trim(), project_id: current.id, mode, runtime, model, checks, constraints,
+    const payload = { remember_routes: remember, lead: who, goal: goal.trim(), project_id: current.id, mode, runtime, model, checks, constraints,
       todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer, peer_model: peerModel }) }
     const body = JSON.stringify(payload)
     if (request.current.body !== body) request.current = { id: requestId(), body }
@@ -90,7 +91,7 @@ export default function Dispatch() {
       <div className="s-start">
         <textarea aria-label="任务目标" value={goal} placeholder="这次想达成什么？" onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required/>
         <div className="s-row">
-          <label className="s-inline-select"><I name="folder"/><select aria-label="所属项目" value={current?.id || ''} onChange={e => { setId(e.target.value); setRefs([]) }} required>
+          <label className="s-inline-select"><I name="folder"/><select aria-label="所属项目" value={current?.id || ''} onChange={e => { setId(e.target.value); setRefs([]); setRemember(false) }} required>
             <option value="" disabled>选择项目</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select></label>
           <Tool name="plus" label="新建项目" onClick={newProject} />
@@ -126,6 +127,9 @@ export default function Dispatch() {
         {prior.map(t => <label key={t.id}><input type="checkbox" checked={refs.includes(t.id)} disabled={!refs.includes(t.id) && refs.length >= 3}
           onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
           <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
+      <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
+        <span>记住{current ? '「' + current.name + '」' : '本项目'}的分工，下次可直接交给伙伴
+          <small>仅记住通道、模型和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>
       <p className="s-muted">选定通道将收到目标、项目约定和引用结果，并可读取副本。自动分工会将目标与条件交给 Codex。按各通道当前登录配置运行，额度未知。</p>
     </div>
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>

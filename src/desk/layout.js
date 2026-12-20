@@ -83,3 +83,9 @@ export function assignmentText(task, run) {
   if (run.step === '独立复核') return '根据原目标和验收条件，独立检查这一版交付。'
   return goal.peer_assignment || '从另一个角度检查目标，指出容易遗漏的约束。'
 }
+export function routeLabel(profile, agents) {
+  if (!profile?.selection) return ''
+  const { runtime, peer_runtime, mode, model, peer_model } = profile.selection
+  const label = (id, name) => [agents.find(a => a.id === id)?.label || id, name].filter(Boolean).join(' ')
+  return [styles[mode], label(runtime, model), peer_runtime && label(peer_runtime, peer_model)].filter(Boolean).join(' · ')
+}

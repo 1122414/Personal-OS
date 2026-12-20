@@ -19,7 +19,8 @@ from .partners import PERSONAS, ask_codex, partner_id, request_key
 from .runtime import RUNTIMES, command_stamp, model_name
 
 MISSION_KINDS = ("mission", "mission_base", "mission_receipt")
-MISSION_ACTIONS = ("create_mission", "handoff_mission", "control_mission", "continue_mission", "accept_mission")
+MISSION_ACTIONS = ("create_mission", "handoff_mission", "control_mission", "continue_mission", "accept_mission",
+                   "clear_dispatch_profile")
 ACTIVE = {"Preparing", "Planning", "Running", "Verifying", "Paused"}
 FINISHED = {"Canceled", "Accepted"}
 MAX_ATTEMPTS = 2
@@ -156,6 +157,15 @@ class MissionMixin:
     def _request_digest(self, p):
         return fingerprint({k: v for k, v in p.items() if k != "request_id"})
 
+    def clear_dispatch_profile(self, p):
+        project = self._existing("project", p)
+        profile = project.get("dispatch_profile")
+        if not profile or p.get("version") != profile["version"]:
+            raise ValueError("常用分工已变更，请刷新")
+        project.pop("dispatch_profile")
+        self.put("project", project)
+        return {"cleared": True}
+
     def create_mission(self, p):
         key = request_key("mission", p.get("request_id"))
         existing = self.get("mission", key)
@@ -177,14 +187,28 @@ class MissionMixin:
             raise ValueError("工作目录与本地数据重叠")
         if self._workspace_busy(source):
             raise ValueError("原目录有任务在运行，请等待结束后再复制")
-        mode = p.get("mode", "single")
+        quick = p.get("profile_version")
+        profile = project.get("dispatch_profile")
+        if quick is not None:
+            if (not profile or quick != profile["version"] or profile["source"] != str(source)
+                    or set(p) - {"project_id", "request_id", "goal", "lead", "profile_version"}):
+                raise ValueError("常用分工或项目已变更，请重新指定")
+            selection = profile["selection"]
+        else:
+            selection = p
+        mode = selection.get("mode", "single")
         if mode not in ("auto", "single", "pair", "review"):
             raise ValueError("未识别的协作方式")
-        routes = {"writer": local_route(p.get("runtime", "codex"), p.get("model"), settings)}
+        routes = {"writer": local_route(selection.get("runtime", "codex"), selection.get("model"), settings)}
         if mode != "single":
-            routes["peer"] = local_route(p.get("peer_runtime"), p.get("peer_model"), settings)
-        if mode == "auto" and not self.codex_command():
+            routes["peer"] = local_route(selection.get("peer_runtime"), selection.get("peer_model"), settings)
+        planner = self.codex_command() if mode == "auto" else None
+        if mode == "auto" and not planner:
             raise ValueError("自动分工需要本机 Codex，也可以直接指定分工")
+        planner_stamp = command_stamp(planner)
+        route_signature = fingerprint({"routes": routes, "planner": planner_stamp})
+        if quick is not None and route_signature != profile["signature"]:
+            raise ValueError("通道或版本已更换，请重新指定分工")
         todo_id = p.get("todo_id") or None
         if todo_id:
             todo = self._existing("todo", {"id": todo_id})
@@ -218,7 +242,17 @@ class MissionMixin:
                    "checks": checks, "status": "Preparing", "version": 1, "revision": 1,
                    "strategy": mode, "reason": "", "peer_assignment": assignment, "sessions": {}, "handoffs": [],
                    "paused": False, "calls": 0, "repairs": 0, "evidence": None, "result": "", "base_sha": None,
+                   "planner_stamp": planner_stamp, "profile_version": quick,
                    "policy": "local-v1", "work_path": str(self._candidate({"id": key}))}
+        if p.get("remember_routes") is True:
+            choice = {"mode": mode, "runtime": routes["writer"]["runtime"], "model": routes["writer"]["model"]}
+            if "peer" in routes:
+                choice.update(peer_runtime=routes["peer"]["runtime"], peer_model=routes["peer"]["model"])
+            # Only the declared channel choices are reusable. Never save a draft, check or past output here.
+            profile = {"version": identifier(), "source": str(source), "signature": route_signature, "selection": choice}
+            with self.atomic():
+                self.put("project", {**project, "dispatch_profile": profile})
+                return self._start_mission(mission, "", "goal")
         return self._start_mission(mission, "", "goal")
 
     def _start_mission(self, item, message, target):
@@ -441,10 +475,13 @@ class MissionMixin:
         current = self._step(key, cancel, lambda item: item)
         if current["strategy"] != "auto":
             return current
+        planner = self.codex_command()
+        if not planner or current.get("planner_stamp") != command_stamp(planner):
+            raise ValueError("统筹通道已变更，未将目标转发给新通道")
         mission = self._step(key, cancel, lambda m: self._mission_change(
             m, "正在判断是否需要协作", status="Planning", calls=m["calls"] + 1))
         try:
-            response = plan_mission(mission, self.codex_command(), cancel)
+            response = plan_mission(mission, planner, cancel)
         except (OSError, ValueError, RuntimeError):
             raise ValueError("分工失败或返回了无效计划，请检查 Codex 后重试") from None
 

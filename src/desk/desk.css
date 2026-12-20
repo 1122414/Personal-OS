@@ -214,6 +214,16 @@
 .s-check{margin:14px 0 0;padding:16px;background:var(--hint);border-radius:8px}
 .s-check input,.s-channel-item input{flex:1;min-width:0}
 .s-check .s-row+.s-row{margin-top:10px}
+.s-remember{display:flex;align-items:flex-start;gap:9px;margin:24px 0 14px;cursor:pointer}
+.s-remember input{flex:none;margin-top:4px}
+.s-desk .s-remember small{display:block;margin-top:5px}
+.s-talk-context{margin:35px auto 18px;overflow-wrap:anywhere}
+.s-talk-context p{margin-top:14px;font-size:16px}
+.s-subject{background:var(--surface-soft);border-radius:9px;padding:11px 15px 15px;overflow-wrap:anywhere;max-height:24vh;overflow:auto}
+.s-subject .s-row{border:0!important;padding:0!important;min-height:0!important}
+.s-subject small{margin-top:5px}
+.s-overview .s-speaker button+button{margin-left:9px}
+.s-hint>span{overflow-wrap:anywhere}
 .s-desk .s-job{display:block;margin:14px 0;font-size:14px}
 .s-desk .s-job textarea{margin-top:7px}
 .s-desk .s-prior{border-top:1px solid var(--border);margin:22px 0 0;padding:16px 0}

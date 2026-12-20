@@ -406,9 +406,12 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
 
     def update_project(self, p: dict[str, Any]) -> dict[str, Any]:
         item = self._existing("project", p)
+        previous_path = item.get("workspace_path")
         for field in ("name", "description", "status", "stage", "pulse", "workspace_path"):
             if field in p:
                 item[field] = str(p[field]).strip()
+        if previous_path != item.get("workspace_path"):
+            item.pop("dispatch_profile", None)
         if item["status"] not in ("Active", "Paused", "Completed"):
             raise ValueError("项目状态无效")
         item["name"] = required_text(item["name"], "项目名称", 120)

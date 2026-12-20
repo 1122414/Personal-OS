@@ -176,6 +176,37 @@ class MissionTests(unittest.TestCase):
             for private in ("不分享的消息", "稍后改动的结果", "没有选中的结果", "结尾"):
                 self.assertNotIn(private, prompt)
 
+    def test_direct_dispatch_reuses_only_selected_channels_no_prior_private_data_or_checks(self):
+        first = self.wait(self.create(mode="pair", peer_runtime=self.peer.id, remember_routes=True,
+                                      constraints="本轮限定", peer_assignment="单次协作分工")["id"])
+        self.assertEqual(first["status"], "Ready")
+        project = self.store.get("project", self.project["id"])
+        profile = project["dispatch_profile"]
+        self.assertEqual(set(profile), {"version", "source", "selection", "signature"})
+        quick = {"profile_version": profile["version"], "goal": "新的目标", "project_id": project["id"],
+                 "lead": "yan", "request_id": "visit-quick"}
+        with self.assertRaises(ValueError):
+            self.store.action("create_mission", {**quick, "model": "new"})
+        with patch("server.missions.command_stamp", return_value="changed"), self.assertRaisesRegex(ValueError, "更换"):
+            self.store.action("create_mission", quick)
+        item = self.store.action("create_mission", quick)
+        self.assertEqual(self.store.action("create_mission", quick)["id"], item["id"])
+        m = self.wait(item["id"])
+        self.assertEqual((m["lead"], m["mode"], m["status"]), ("yan", "pair", "NeedsReview"))
+        self.assertEqual((m["constraints"], m["checks"], m["peer_assignment"], m["references"]), ("", [], "", []))
+        self.assertNotIn("本轮限定", self.writer.invocations[-1][1])
+        self.assertNotIn("单次协作分工", self.peer.invocations[-1][1])
+        with self.assertRaises(ValueError):
+            self.store.action("clear_dispatch_profile", {"id": project["id"], "version": "stale"})
+        self.store.action("clear_dispatch_profile", {"id": project["id"], "version": profile["version"]})
+        with self.assertRaises(ValueError):
+            self.store.action("create_mission", {**quick, "request_id": "visit-again"})
+
+    def test_new_workspace_does_not_inherit_route_preferences(self):
+        self.wait(self.create(remember_routes=True)["id"])
+        updated = self.store.action("update_project", {"id": self.project["id"], "workspace_path": ""})
+        self.assertNotIn("dispatch_profile", updated)
+
     def test_handoff_during_run_retains_session_and_next_dispatch_takes_new_owner(self):
         self.writer.scenario = "slow"
         first = self.create(mode="review", peer_runtime=self.peer.id)

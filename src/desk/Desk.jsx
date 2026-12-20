@@ -24,7 +24,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
   const today = data.today_todos.filter(item => !item.done_at)
   const waiting = data.missions.filter(m => decisions.includes(m.status)).length
   return <aside className={'s-rail' + (folded ? ' folded' : '') + (drawer ? ' shown' : '')}>
-    <div className="s-row s-brand"><span>Personal OS</span><Tool name="hide" label={folded ? '展开侧栏' : '收起侧栏'} onClick={() => setFolded(!folded)} /></div>
+    <div className="s-row s-brand"><span><button title="回到主输入框" onClick={() => go('welcome')}>Personal OS</button></span><Tool name="hide" label={folded ? '展开侧栏' : '收起侧栏'} onClick={() => setFolded(!folded)} /></div>
     <div className="s-people">{Object.entries(people).map(([key, person]) =>
       <button key={key} title={'和' + person.name + '私聊'} aria-label={'和' + person.name + '私聊'} className={(who === key && view === 'dialog') ? 'talking' : ''}
         onClick={() => go('dialog', { who: key })}><Portrait who={key} />
@@ -126,6 +126,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const [view, setView] = useState(() => layout.ids.length ? 'sessions' : initial ? 'summary' : 'welcome')
   const [target, setTarget] = useState(initial?.id)
   const [who, setWho] = useState(lead)
+  const [discussion, setDiscussion] = useState(null)
   const [projectId, setProjectId] = useState(() => data.projects.find(p => p.status === 'Active')?.id || '')
   const [drafts, setDrafts] = useState({})
   const [assignment, setAssignment] = useState(null)
@@ -143,6 +144,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   function go(next, options = {}) {
     setDrawer(false)
     if (options.who) setWho(options.who)
+    setDiscussion(next === 'dialog' ? options.discuss || null : null)
     if (options.project) setProjectId(options.project)
     if (next === 'work') {
       next = layout.ids.some(id => index.tasks.has(id)) ? 'sessions' : initial ? 'summary' : 'welcome'
@@ -226,7 +228,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     return () => window.removeEventListener('keydown', keys)
   }, [section, layout.ids.length])
 
-  const context = { data, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout,
+  const context = { data, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout, discussion,
     sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing }
   return <DeskContext.Provider value={context}>
     <div className="s-desk">

@@ -264,6 +264,7 @@ export function Overview() {
         <p><Status value={m.status}/>{labels[m.status]} · {m.note}</p></div><Control mission={m}/></div>
       <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
         <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
+        <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button>
         {!['Accepted','Canceled'].includes(m.status) && <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}</div>
       {m.reason && <p className="s-muted">{m.reason}</p>}
       {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
