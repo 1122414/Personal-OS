@@ -6,3 +6,7 @@
 - Handling: distinguish generic product workflow from configurable nickname, character, artwork, and palette. Preserve supplied originals, but derive generated inner-page navigation from the product scope. Map themes by visual appearance, not greetings embedded in reference images.
 - Limits: this clarification does not itself specify a full theme marketplace, avatar system, or additional V0.1 implementation work.
 - Evidence: [asset index](../../reference-assets/README.md), [UI document](../../Personal-OSUI设计文档.md). User clarification confirmed once; this record is a design interpretation, not a software verification result.
+
+## 2026-12-20 · The same character can greet a visitor and lead a private conversation
+
+The user wants both characters to be present and to choose who takes the lead. The [visitor and owner layouts](../../reference-assets/2026-12-20-qing-yan/interfaces/07-mobile.jpg) show Qing in both contexts. Check which actions and information are visible when the speaker stays the same. The account determines access. The time of day, the artwork and the choice of speaker carry no authority. Reviewed once in static layouts. Runtime authorization and user preference remain unverified.
