@@ -168,7 +168,7 @@ export default function Companion() {
         {discussion && <div className="s-subject">
           <div className="s-row"><b>{invalid ? '任务已转交或移除' : short(subject.goal, 36) + ' · ' + labels[subject.status]}</b>
             <Tool name="close" label="结束任务讨论" onClick={() => go('dialog', { who })}/></div>
-          {!invalid && <small>发送时向 Codex 提供目标、要求、进度、检查结论和最多 1600 字的结果。私聊不会改动任务。</small>}
+          {!invalid && <small>发送时向 Codex 提供目标、要求、进度、检查结论，以及各不超过 1600 字的任务补充和结果。私聊不会改动任务。</small>}
         </div>}
         <div className="s-row s-muted"><span><I name="lock" size={14}/> 与{person.name}私聊 · 由 Codex 回复</span>
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : draft.text.trim() ?

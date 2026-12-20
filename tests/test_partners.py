@@ -133,15 +133,17 @@ class PartnerTests(unittest.TestCase):
 
     def test_work_discussions_only_use_selected_summary_and_current_owner(self):
         item = self.store.put("mission", {"goal": "只讨论访客区", "lead": "qing", "status": "Accepted",
+                                          "messages": [{"target": "goal", "text": "这次改用蓝色"},
+                                                       {"target": "peer", "text": "只发给协作者"}],
                                           "revision": 4, "result": "我的结论" + "文" * 1600 + "结尾",
                                           "work_path": "私密路径", "references": ["旧的会话"], "decisions": ["隐藏约定"]})
         ref = {"mission_id": item["id"], "observed_at": item["updated_at"]}
         self.send("qing", "私人的话", "private-a")
         self.send("qing", "刚才的结论合理吗", "with-goal", **ref)
         context = self.prompts[-1][1]
-        for value in ("只讨论访客区", "我的结论"):
+        for value in ("只讨论访客区", "我的结论", "这次改用蓝色"):
             self.assertIn(value, context)
-        for value in ("私人的话", "私密路径", "旧的会话", "隐藏约定", "结尾"):
+        for value in ("私人的话", "私密路径", "旧的会话", "隐藏约定", "结尾", "只发给协作者"):
             self.assertNotIn(value, context)
         self.send("qing", "聊点别的", "private-b")
         self.assertNotIn("刚才的结论合理吗", self.prompts[-1][1])

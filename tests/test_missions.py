@@ -31,7 +31,9 @@ result = "声称已完成"
 if role == "peer":
     if scenario == "peer-writes":
         Path("bad.txt").write_text("意外变更")
-    if scenario == "review":
+    if scenario == "peer-asks" and "沿用海松绿" not in prompt:
+        result = "用哪一种绿色？\\n【需要你回复】"
+    elif scenario == "review":
         result = json.dumps({"verdict":"pass","reason":"磁盘上的内容正确"})
     elif scenario == "negative":
         result = json.dumps({"verdict":"fail","reason":"缺少交付材料"})
@@ -187,6 +189,60 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(len(self.peer.invocations), 2)
         self.assertIn("只告诉右边", self.peer.invocations[-1][1])
         self.assertEqual(latest["sessions"], m["sessions"])
+
+    def test_shared_updates_reach_new_reviewers_but_private_pane_messages_do_not(self):
+        self.peer.scenario = "review"
+        m = self.wait(self.create(mode="review", peer_runtime=self.peer.id)["id"])
+        for index, (target, text) in enumerate([("writer", "只给主会话的思路"),
+                                                ("goal", "整体保持海松绿"), ("goal", "保留原来的字形")]):
+            self.change("continue", m, target=target, text=text, request_id=f"new-check-{index}")
+            m = self.wait(m["id"])
+        self.assertEqual(m["status"], "Ready", m["note"])
+        self.assertEqual(len(self.peer.invocations), 3)
+        for _, prompt, _ in [self.peer.invocations[-1], self.writer.invocations[-1]]:
+            self.assertIn("整体保持海松绿", prompt)
+            self.assertIn("保留原来的字形", prompt)
+        self.assertNotIn("只给主会话的思路", self.peer.invocations[-1][1])
+
+    def test_private_peer_reply_keeps_the_delivery(self):
+        m = self.wait(self.create(mode="pair", peer_runtime=self.peer.id)["id"])
+        self.change("continue", m, target="peer", text="再解释一下", request_id="peer-only-1")
+        newer = self.wait(m["id"])
+        self.assertEqual(newer["result"], m["result"])
+        self.assertEqual(newer["evidence"]["run_id"], m["evidence"]["run_id"])
+        self.assertEqual(newer["evidence"]["digest"], m["evidence"]["digest"])
+        self.assertEqual(self.store.get("task", m["sessions"]["peer"])["result"], "建议保留窗外的海")
+
+        (Path(newer["work_path"]) / "new.txt").write_text("另一个版本")
+        self.change("continue", newer, target="peer", text="再谈谈", request_id="peer-only-3")
+        changed = self.wait(m["id"])
+        self.assertEqual(changed["status"], "Blocked")
+        self.assertIn("已变化", changed["note"])
+        self.assertEqual(len(self.peer.invocations), 2)
+
+    def test_reply_from_the_overview_reaches_a_peer_question_and_returns_to_writer(self):
+        self.peer.scenario = "peer-asks"
+        m = self.wait(self.create(mode="pair", peer_runtime=self.peer.id)["id"])
+        self.assertEqual((m["status"], m["waiting_role"]), ("WaitingInput", "peer"))
+        self.change("continue", m, target="goal", text="沿用海松绿", request_id="all-roles")
+        newer = self.wait(m["id"])
+        self.assertEqual(newer["status"], "Ready", newer["note"])
+        self.assertIn("沿用海松绿", self.peer.invocations[-1][1])
+        self.assertIn("沿用海松绿", self.writer.invocations[-1][1])
+        self.assertIn("保留窗外的海", self.writer.invocations[-1][1])
+        self.assertEqual(newer["result"], "声称已完成")
+
+    def test_peer_cannot_clear_a_writer_failure(self):
+        m = self.wait(self.create(mode="pair", peer_runtime=self.peer.id)["id"])
+        self.writer.scenario = "no-reply"
+        self.change("continue", m, target="goal", text="换个颜色", request_id="new-color-2")
+        failed = self.wait(m["id"])
+        self.assertEqual(failed["status"], "Blocked")
+        calls = len(self.peer.invocations)
+        with self.assertRaisesRegex(ValueError, "任务详情"):
+            self.change("continue", failed, target="peer", text="有建议吗", request_id="peer-only-2")
+        self.assertEqual(len(self.peer.invocations), calls)
+        self.assertEqual(self.store.get("mission", m["id"])["status"], "Blocked")
 
     def test_project_references_are_explicit_frozen_bounded_and_never_include_other_sessions(self):
         known = self.store.put("task", {"title": "旧会话", "project_id": self.project["id"], "status": "Review",

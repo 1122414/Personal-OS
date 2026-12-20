@@ -246,6 +246,7 @@
 .s-fixed{position:sticky;bottom:0;background:var(--paper);border-top:1px solid var(--line);flex:none}
 .s-fixed>div{padding:17px var(--pad);max-width:956px;margin:0 auto}
 .s-fixed .s-muted{margin:0}
+.s-fixed .s-audience{font-size:13px;margin-bottom:8px}
 .s-desk .s-transfer{padding:30px 0 40px;border-bottom:1px solid var(--line);gap:20px}
 .s-transfer b{font:700 23px var(--font-display)}
 .s-outcome{margin:14px 0 28px}
@@ -265,6 +266,7 @@
 .s-pane.active .s-pane-head:after{content:'';position:absolute;left:var(--pane-pad);right:var(--pane-pad);bottom:-1px;height:2px;background:#7eaaaa}
 .s-pane.active .s-pane-head b{color:var(--accent)}
 .s-pane-log{flex:1;padding:0 var(--pane-pad)}
+.s-draft-note{display:block;color:var(--muted);font-size:13px;margin:0 0 10px}
 .s-pane-footer{flex:none;padding:0 var(--pane-pad) 27px;max-width:calc(770px + 2 * var(--pane-pad))}
 .s-pane-footer .s-row{min-height:51px;margin-bottom:14px;border-top:1px solid var(--line);flex-wrap:wrap;gap:4px;padding:7px 0}
 .s-turn{overflow-wrap:anywhere;padding:0 0 24px}

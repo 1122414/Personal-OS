@@ -97,6 +97,11 @@ function Control({ mission, compact = false }) {
   const fields = { id: mission.id, version: mission.version }
   const control = action => run('control_mission', { ...fields, action })
   const ready = ['Ready', 'NeedsReview'].includes(mission.status)
+  if (compact && !mission.trial && ['WaitingInput', 'WaitingQuota', 'Blocked'].includes(mission.status)) {
+    return <button className="s-link" onClick={() => openMission(mission, true)}>
+      {mission.status === 'WaitingInput' ? '回复任务' : '查看原因'}<I name="right" size={14}/>
+    </button>
+  }
   if (compact && ready) return <button className="s-link" onClick={() => openMission(mission, true)}>查看成果<I name="right" size={14}/></button>
   return <div className="s-actions">
     {(active || mission.paused) && <button className="s-link" onClick={() => control(mission.paused ? 'resume' : 'pause')}>{mission.paused ? '继续' : '暂停'}</button>}
@@ -142,7 +147,8 @@ function Pane({ task, single }) {
     requestAnimationFrame(() => document.querySelector('.s-pane.active textarea')?.focus())
   }
   const label = task.agent_id || '会话'
-  const blocked = mission ? !!mission.trial || !['Ready','NeedsReview','WaitingInput','WaitingQuota','Blocked'].includes(mission.status)
+  const canReply = task.role === 'peer' ? ['Ready','NeedsReview'] : ['Ready','NeedsReview','WaitingInput','WaitingQuota','Blocked']
+  const blocked = mission ? !!mission.trial || !canReply.includes(mission.status)
     : !['Review','Blocked'].includes(task.status)
   const start = () => {
     if (!active) sendLayout({ type: 'select', id: task.id })
@@ -187,6 +193,8 @@ function Pane({ task, single }) {
       <div className="s-row s-muted"><span><I name="lock" size={14}/>{mission ? (task.role === 'writer' ? '项目副本' : '独立分析副本') : '原工作目录'} · {labels[mission?.status || task.status]}</span>
         {mission ? <Control compact mission={mission}/> : <button className="s-link" onClick={() => navigate('tasks', task.id)}>原任务<I name="right" size={13}/></button>}
       </div>
+      {blocked && draft.text.trim() && (live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
+        <small role="status" className="s-draft-note">草稿还没发出。等本轮结束，再按回车发送。</small>}
       {(!blocked || live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <Editor draft={draft} placeholder={'只发给 ' + label} disabled={blocked}
           onSend={async (text, key) => {
@@ -286,7 +294,7 @@ export function Overview() {
         {m.peer_assignment && <p className="s-text">协作分工 · {m.peer_assignment}</p>}
         {m.decisions.map((d, i) => <p key={i}>{d.title} · {d.content}</p>)}
         {m.references?.map(r => <p key={r.id}>引用 · {r.title}</p>)}
-        {m.messages?.map(msg => <p key={msg.revision}>第 {msg.revision} 版 · {msg.text}</p>)}
+        {m.messages?.map(msg => <p key={msg.revision}>第 {msg.revision} 版 · {({ goal: '整个任务', writer: '只发给主会话', peer: '只发给协作会话' })[msg.target]} · {msg.text}</p>)}
         {m.handoffs.map(h => <p key={h.at}>{time(h.at)} · {people[h.from].name}交给{people[h.to].name} · {h.note}</p>)}
         {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
         <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
@@ -294,11 +302,14 @@ export function Overview() {
         {!m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
       </details>
     </div>
-    {editable && <footer className="s-fixed"><div><Editor draft={draft} placeholder={'和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
-      const next = await follow(run, m, m.status === 'WaitingInput' ? m.waiting_role : 'goal', text, key)
-      if (next) openMission(next)
-      return !!next
-    }}/></div></footer>}
+    {editable && <footer className="s-fixed"><div>
+      {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
+      <Editor draft={draft} placeholder={'和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
+        const next = await follow(run, m, 'goal', text, key)
+        if (next) openMission(next)
+        return !!next
+      }}/>
+    </div></footer>}
   </div>
 }
 
