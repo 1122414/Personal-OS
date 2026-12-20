@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import mcp
 from .assistant import TOOLS
+from .partners import PARTNER_ACTIONS
 from .store import Store, local_day, stamp
 from .reports import read_report
 from .workspace import MAX_ATTACHMENT_BYTES
@@ -72,6 +73,12 @@ def make_handler(store: Store, static_root: Path):
                     return False
             return True
 
+        def _owner_request(self) -> bool:
+            # No cross-origin embedding or browser calls from a separate local website.
+            origin = self.headers.get("Origin")
+            return (self.headers.get("Sec-Fetch-Site") in (None, "none", "same-origin")
+                    and (not origin or origin == "http://" + self.headers.get("Host", "")))
+
         def _json(self, status: int, value: object) -> None:
             body = json.dumps(value, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
@@ -88,6 +95,15 @@ def make_handler(store: Store, static_root: Path):
             route = urlparse(self.path).path
             if route == "/api/state":
                 self._json(200, store.state())
+                return
+            if route.startswith("/api/partners/"):
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台访问私聊"})
+                    return
+                try:
+                    self._json(200, store.partner_view(route.removeprefix("/api/partners/")))
+                except ValueError as exc:
+                    self._json(404, {"error": str(exc)})
                 return
             if route == "/api/assistant":
                 self._json(200, store.assistant_view())
@@ -174,6 +190,9 @@ def make_handler(store: Store, static_root: Path):
                 return
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
+                return
+            if route.removeprefix("/api/action/") in PARTNER_ACTIONS and not self._owner_request():
+                self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))

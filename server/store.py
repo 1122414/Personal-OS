@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ from .learning_summary import LearningSummaryMixin, SUMMARY_KINDS, SUMMARY_ACTIO
 from .recall import RecallMixin, RECALL_KINDS, RECALL_ACTIONS
 from .traces import TracesMixin, TRACE_KINDS, TRACE_ACTIONS
 from .long_items import LongItemMixin, LONG_ITEM_KINDS, LONG_ITEM_ACTIONS
+from .partners import PartnerMixin, PARTNER_KINDS, PARTNER_ACTIONS
 from .assistant import AssistantMixin, ASSISTANT_KINDS, ASSISTANT_ACTIONS
 from .todos import TodoMixin, TODO_KINDS, TODO_ACTIONS, todo_order
 from .daily_report import clean_report, draft_text, report_prompt
@@ -39,7 +40,7 @@ KINDS = (
     "project", "task", "daily_plan", "daily_log", "decision", "agent_run",
     "artifact", "intelligence_channel", "intelligence_item", "personal_rule",
     "knowledge_proposal", "daily_brief", "settings",
-) + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
+) + PARTNER_KINDS + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
 TASK_STATES = {"Inbox", "Planned", "Running", "Review", "Done", "Blocked"}
 TASK_SOURCES = {"Manual", "Morning Brief", "Intelligence", "Project", "Agent Suggestion", "Yesterday Carryover"}
 DEFAULT_SETTINGS = {
@@ -50,7 +51,7 @@ DEFAULT_SETTINGS = {
     "repo_scan_root": "~/My-Item",
     **{runtime.setting: "" for runtime in RUNTIMES.values()},
     "multica_profile": "", "multica_agent": "",
-    "assistant_model": "", "assistant_session": "",
+    "assistant_model": "", "assistant_session": "", "partner_lead": "qing",
 }
 RUN_LOG_LINES = 40
 RUN_LOG_LINE_LIMIT = 300
@@ -71,11 +72,12 @@ def strip_ask_marker(text: str) -> tuple[str, bool]:
 
 
 
-class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
+class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._atomic_depth = 0
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -108,6 +110,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         self._sync_lock = threading.Lock()
         self._trace_lock = threading.Lock()
         self.init_assistant()
+        self.init_partners()
         self._recover_interrupted_runs()
         self.migrate_obsidian()
         self.split_todos()
@@ -121,6 +124,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             for timer in self._flush_timers.values():
                 timer.cancel()
             self._flush_timers.clear()
+            self.stop_partners()
             self.stop_assistant()
             self.stop_learning()
             self.stop_summaries()
@@ -157,6 +161,22 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         with self.lock:
             self.db.close()
 
+    @contextmanager
+    def atomic(self):
+        """Group local object and activity writes. Never wait on a model inside."""
+        with self.lock:
+            name = f"pos_{self._atomic_depth}"
+            self.db.execute(f"SAVEPOINT {name}")
+            self._atomic_depth += 1
+            try:
+                yield
+            except BaseException:
+                self.db.execute(f"ROLLBACK TO {name}")
+                raise
+            finally:
+                self._atomic_depth -= 1
+                self.db.execute(f"RELEASE {name}")
+
     @synchronized
     def get(self, kind: str, object_id: str) -> dict[str, Any] | None:
         if kind not in KINDS:
@@ -188,13 +208,15 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             "ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
             (kind, object_id, json.dumps(item, ensure_ascii=False), item["created_at"], now),
         )
-        self.db.commit()
+        if not self._atomic_depth:
+            self.db.commit()
         return item
 
     @synchronized
     def delete(self, kind: str, object_id: str) -> None:
         self.db.execute("DELETE FROM objects WHERE kind=? AND id=?", (kind, object_id))
-        self.db.commit()
+        if not self._atomic_depth:
+            self.db.commit()
 
     @synchronized
     def event(self, event_type: str, subject_kind: str | None = None,
@@ -205,7 +227,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             (identifier(), event_type, subject_kind, subject_id, project_id,
              json.dumps(details or {}, ensure_ascii=False), stamp()),
         )
-        self.db.commit()
+        if not self._atomic_depth:
+            self.db.commit()
 
     @synchronized
     def events(self, day: str | None = None, limit: int = 1000) -> list[dict[str, Any]]:
@@ -220,7 +243,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
     def state(self) -> dict[str, Any]:
         with self.lock:
             result = {
-                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
+                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", *PARTNER_KINDS, *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
                 "settings": {**DEFAULT_SETTINGS, **self.get("settings", "settings")},
                 "events": self.events(limit=STATE_EVENTS),
                 "today": local_day(),
@@ -336,7 +359,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 "generate_project_pulse": self.generate_project_pulse,
                 "summarize_log": self.summarize_log,
         }
-        dispatch.update({operation: getattr(self, operation) for operation in (*WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
+        dispatch.update({operation: getattr(self, operation) for operation in (*PARTNER_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
         if name not in dispatch:
             raise ValueError("未知操作")
         if name in ("refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
@@ -466,7 +489,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         if folder.is_symlink():
             raise ValueError("导出目录不能是符号链接")
         destination = folder / f"personal-os-{identifier()}.json"
-        objects = {kind: self.all(kind) for kind in KINDS}
+        objects = {kind: self.all(kind) for kind in KINDS if kind not in PARTNER_KINDS}
         objects["agent_run"] = [{k: v for k, v in run.items() if k != "before_snapshot"} for run in objects["agent_run"]]
         events = [dict(row) for row in self.db.execute("SELECT * FROM activity ORDER BY created_at")]
         for event in events:
@@ -528,6 +551,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
             raise ValueError("备份格式不可读取，未恢复") from exc
         self.init_workspace()
+        self.init_partners()
         self._recover_interrupted_runs()
         self.migrate_obsidian()
         self.split_todos()
