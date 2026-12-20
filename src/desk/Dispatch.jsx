@@ -35,7 +35,7 @@ function CheckRow({ check, set, remove }) {
       <Tool name="close" label="移除验收条件" onClick={remove}/>
     </div>
     {check.op === 'switch' && <>
-      <p className="s-muted">在独立 WebKit 中运行自包含的 HTML，内联脚本可执行。按下列顺序循环，点击后检查可见文字。</p>
+      <p className="s-muted">在独立 WebKit 中运行自包含的 HTML，内联脚本可执行。循环点击 20 次。请填写每页独有的可见文字，切换前已显示会被判为无法验证。</p>
       {check.steps.map((step, i) => <div className="s-row" key={i}>
         {i + 1}{[['click','按钮选择器'],['target','内容选择器'],['text','预期文字']].map(([name, placeholder]) =>
           <input key={name} required maxLength={180} placeholder={placeholder} aria-label={placeholder + (i + 1)} value={step[name]}

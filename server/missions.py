@@ -344,6 +344,18 @@ class MissionMixin:
             self.put("mission", {**item, "status": "Preparing", "evidence": None})
         return self._start_mission(item, text, role)
 
+    def _delivery_intact(self, item):
+        evidence = item["evidence"]
+        try:
+            if fingerprint(inventory(self._candidate(item))) != evidence["digest"]:
+                return False
+            for check in [*item.get("before", []), *evidence["checks"]]:
+                if check.get("op") == "switch" and (check.get("passed") or check.get("screenshot")):
+                    self.mission_preview(item["id"], check.get("screenshot") or "", proof=True)
+            return True
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError):
+            return False
+
     def accept_mission(self, p):
         item = self._existing_mission(p)
         if item.get("trial"):
@@ -360,13 +372,9 @@ class MissionMixin:
                 or evidence.get("criteria_digest") != fingerprint(item["checks"])
                 or evidence.get("verdict") == "fail" or evidence.get("review", {}).get("verdict") == "fail"):
             raise ValueError("验收结果已变更，请重新查看")
-        try:
-            valid = fingerprint(inventory(self._candidate(item))) == evidence["digest"]
-        except (ValueError, OSError, RuntimeError):
-            valid = False
-        if not valid:
-            self._mission_change(item, "核验后副本已变化，请重新核对", status="Blocked", evidence=None)
-            raise ValueError("副本与核验结果不一致，不能验收")
+        if not self._delivery_intact(item):
+            self._mission_change(item, "核验后副本或截图已变化，请重新核对", status="Blocked", evidence=None)
+            raise ValueError("副本与核验结果不一致，或截图已变化，不能验收")
         with self.atomic():
             for task_id in item["sessions"].values():
                 task = self.get("task", task_id)
@@ -593,7 +601,8 @@ class MissionMixin:
         while True:
             item = self._step(key, cancel, lambda m: self._mission_change(
                 m, "正在核对这一版副本", status="Verifying", result=writer["result"], evidence=None))
-            evidence = inspect_candidate(candidate, baseline, item["checks"])
+            sample_at = next((c["sample_at"] for c in item.get("before", []) if c.get("sample_at")), 1)
+            evidence = inspect_candidate(candidate, baseline, item["checks"], sample_at)
             evidence.update(revision=item["revision"], run_id=writer["id"], at=stamp(),
                             base_sha=item["base_sha"], criteria_digest=fingerprint(item["checks"]))
             if expected and expected != evidence["digest"]:

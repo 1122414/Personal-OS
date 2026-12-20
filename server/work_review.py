@@ -7,7 +7,7 @@ from pathlib import Path
 import os
 
 from .common import identifier, local_day, stamp
-from .mission_files import fingerprint, inventory
+from .mission_files import fingerprint
 from .partners import request_key
 from .runtime import command_stamp, model_name
 
@@ -124,7 +124,7 @@ class ReviewMixin:
         try:
             valid = (item["status"] == "Accepted" and evidence.get("verdict") == "pass"
                      and evidence.get("criteria_digest") == fingerprint(item["checks"])
-                     and evidence.get("digest") == fingerprint(inventory(self._candidate(item))))
+                     and self._delivery_intact(item))
         except (ValueError, RuntimeError, OSError):
             valid = False
         if not valid:

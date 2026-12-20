@@ -49,7 +49,7 @@ function Proof({ mission, compact = false }) {
     {shots.length ? <div className="s-shots">{shots.map(([label, sample]) =>
       <button key={label} onClick={() => setZoom(sample)}>
         <img alt={label} src={link(mission, sample.screenshot, true)}/>
-        <small>{label} · {sample.count}/20 次通过<I name="expand" size={14}/></small>
+        <small>{label}{sample.sample_at && ' · 第 ' + sample.sample_at + ' 步'} · {sample.count}/20 次通过<I name="expand" size={14}/></small>
       </button>)}</div> : image && <button className="s-result-picture" onClick={() => setPreview(image)}>
         <img alt={image} src={link(mission, image)}/><small><I name="expand" size={14}/>放大预览</small>
       </button>}

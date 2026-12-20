@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from server.mission_files import criteria, web_helper
+from server.mission_files import criteria, inspect_switch, web_helper
 from server.runtime import RUNTIMES, Runtime
 from server.store import Store
 
@@ -47,6 +47,29 @@ class WebCheckTests(unittest.TestCase):
         self.assertEqual(criteria([SWITCH]), [SWITCH])
 
     @unittest.skipUnless(web_helper(), "Build the macOS WebKit helper first")
+    def test_visibility_and_transition_are_required_even_if_both_labels_exist_in_html(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / "site"
+            root.mkdir()
+            page = root / "index.html"
+            fixed = BROKEN.replace("innerText=''", "innerText='日程'").replace("#193840", "black")
+            samples = (
+                ('<button id="agenda">一</button><button id="note">二</button><main>日程 文稿</main>', 1, "切换前"),
+                (fixed.replace('padding:18px', 'padding:18px;color:transparent'), 0, "未显示"),
+                (fixed + '<div style="position:fixed;inset:0;background:white"></div>', 0, "遮挡")
+            )
+            for source, count, reason in samples:
+                with self.subTest(reason=reason):
+                    page.write_text(source)
+                    result = inspect_switch(root, SWITCH)
+                    self.assertFalse(result["passed"])
+                    self.assertEqual((result["count"], result["sample_at"]), (count, count + 1))
+                    self.assertIn(reason, result["reason"])
+            page.write_text(fixed)
+            result = inspect_switch(root, SWITCH, 2)
+            self.assertEqual((result["passed"], result["count"], result["sample_at"]), (True, 20, 2))
+
+    @unittest.skipUnless(web_helper(), "Build the macOS WebKit helper first")
     def test_real_webkit_rejects_cosmetic_patch_before_twenty_switches(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -84,3 +107,11 @@ class WebCheckTests(unittest.TestCase):
         self.assertIn("innerText='日程'", data.decode())
         self.assertEqual((project / "index.html").read_text(), BROKEN)
         self.assertNotIn("png\":", json.dumps(store.state()))
+        after = m["evidence"]["checks"][0]
+        self.assertEqual(after["sample_at"], m["before"][0]["sample_at"])
+        self.assertEqual(after["sample_at"], 1)
+        screenshot = Path(m["work_path"]).parent / "evidence" / (after["screenshot"] + ".png")
+        screenshot.write_bytes(b"unrelated image")
+        with self.assertRaisesRegex(ValueError, "截图"):
+            store.action("accept_mission", {"id": m["id"], "version": m["version"], "digest": m["evidence"]["digest"]})
+        self.assertEqual(store.get("mission", m["id"])["status"], "Blocked")

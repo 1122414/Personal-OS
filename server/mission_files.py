@@ -166,7 +166,7 @@ def web_helper():
                  if helper.is_file() and not helper.is_symlink() and os.access(helper, os.X_OK)), None)
 
 
-def inspect_switch(root, check):
+def inspect_switch(root, check, sample_at=1):
     helper = web_helper()
     if not helper:
         raise ValueError("缺少 WebKit 检查器，无法验证页面。请使用已打包的 Mac 应用")
@@ -174,12 +174,14 @@ def inspect_switch(root, check):
     if source.stat().st_size > MAX_TEST_BYTES:
         raise ValueError("切换检查只支持 4 MB 以内的独立 HTML 页面")
     try:
-        payload = {"html": source.read_text(encoding="utf-8"), "steps": check["steps"]}
+        payload = {"html": source.read_text(encoding="utf-8"), "steps": check["steps"], "sampleAt": sample_at}
         result = subprocess.run([str(helper)], input=json.dumps(payload).encode(), capture_output=True,
                                 cwd=helper.parent, timeout=42, check=True)
         row = json.loads(result.stdout)
         if (type(row.get("passed")) is not bool or type(row.get("count")) is not int
-                or not 0 <= row["count"] <= 20 or row["passed"] != (row["count"] == 20)):
+                or not 0 <= row["count"] <= 20 or row["passed"] != (row["count"] == 20)
+                or type(row.get("sampleAt")) is not int
+                or row["sampleAt"] != (sample_at if row["passed"] else row["count"] + 1)):
             raise ValueError()
         png = base64.b64decode(row["png"], validate=True)
         if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > 12_000_000:
@@ -198,10 +200,10 @@ def inspect_switch(root, check):
     if regular_path(parent, path.name).read_bytes() != png:
         raise ValueError("截图校验失败")
     return {"passed": row["passed"], "reason": str(row["reason"])[:200], "count": row["count"],
-            "screenshot": digest, "environment": "macOS WebKit · 1100 × 720"}
+            "screenshot": digest, "sample_at": row["sampleAt"], "environment": "macOS WebKit · 1100 × 720"}
 
 
-def inspect_candidate(root, baseline, checks):
+def inspect_candidate(root, baseline, checks, sample_at=1):
     current = inventory(root)
     digest = fingerprint(current)
     changed = sorted(p for p in current.keys() | baseline.keys() if current.get(p) != baseline.get(p))
@@ -211,7 +213,7 @@ def inspect_candidate(root, baseline, checks):
         passed = name in current
         reason = "文件不存在" if not passed else ""
         if passed and op == "switch":
-            results.append({**check, **inspect_switch(root, check), "hash": current[name]})
+            results.append({**check, **inspect_switch(root, check, sample_at), "hash": current[name]})
             continue
         if passed and op == "changed":
             passed = name in changed
