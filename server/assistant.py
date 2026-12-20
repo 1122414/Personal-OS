@@ -343,7 +343,7 @@ class AssistantMixin:
 
     def _tool_task(self, task_id: Any) -> dict[str, Any]:
         task = self.get("task", task_id) if isinstance(task_id, str) else None
-        if not task:
+        if not task or task.get("mission_id"):
             raise ValueError("任务不存在；先用 list_tasks 查看任务 id")
         return task
 
@@ -353,7 +353,7 @@ class AssistantMixin:
                 "project_id": task.get("project_id"), "created_by": task.get("created_by"), "updated_at": task["updated_at"]}
 
     def tool_list_projects(self, args: dict[str, Any]) -> dict[str, Any]:
-        tasks = [t for t in self.all("task") if not t.get("archived_at") and t["status"] in ("Running", "Review")]
+        tasks = [t for t in self.all("task") if not t.get("mission_id") and not t.get("archived_at") and t["status"] in ("Running", "Review")]
         projects = [{"id": p["id"], "name": p["name"], "stage": p.get("stage"), "status": p["status"],
                      "workspace_path": p.get("workspace_path") or None,
                      "open_tasks": [self._task_brief(t) for t in tasks if t.get("project_id") == p["id"]]}
@@ -384,7 +384,7 @@ class AssistantMixin:
             recent = [{"at": row["created_at"][:16], "type": row["type"], **{k: _clip(v, 300) for k, v in json.loads(row["details"]).items()
                                                                            if k in ("title", "label", "last_text", "source", "ref")}} for row in rows]
             tasks = [{**self._task_brief(t), "result": _clip(t.get("result"), 600)}
-                     for t in self.all("task") if t.get("project_id") == project["id"] and not t.get("archived_at")][:10]
+                     for t in self.all("task") if t.get("project_id") == project["id"] and not t.get("mission_id") and not t.get("archived_at")][:10]
             decisions = [{"title": d["title"], "content": _clip(d["content"], 400)} for d in self.all("decision")
                          if d["status"] == "Active" and d.get("project_id") in (None, project["id"])][:15]
             todos = [{"title": t["title"], "planned_date": t.get("planned_date")} for t in self._open_todos() if t.get("project_id") == project["id"]][:15]
@@ -395,7 +395,7 @@ class AssistantMixin:
         return context
 
     def tool_list_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
-        tasks = [t for t in self.all("task") if not t.get("archived_at")
+        tasks = [t for t in self.all("task") if not t.get("mission_id") and not t.get("archived_at")
                  and (not args.get("project_id") or t.get("project_id") == args["project_id"])
                  and (not args.get("status") or t["status"] == args["status"])]
         tasks.sort(key=lambda t: t["updated_at"], reverse=True)

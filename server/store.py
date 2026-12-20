@@ -25,6 +25,7 @@ from .learning_summary import LearningSummaryMixin, SUMMARY_KINDS, SUMMARY_ACTIO
 from .recall import RecallMixin, RECALL_KINDS, RECALL_ACTIONS
 from .traces import TracesMixin, TRACE_KINDS, TRACE_ACTIONS
 from .long_items import LongItemMixin, LONG_ITEM_KINDS, LONG_ITEM_ACTIONS
+from .missions import MissionMixin, MISSION_KINDS, MISSION_ACTIONS
 from .partners import PartnerMixin, PARTNER_KINDS, PARTNER_ACTIONS
 from .assistant import AssistantMixin, ASSISTANT_KINDS, ASSISTANT_ACTIONS
 from .todos import TodoMixin, TODO_KINDS, TODO_ACTIONS, todo_order
@@ -40,7 +41,7 @@ KINDS = (
     "project", "task", "daily_plan", "daily_log", "decision", "agent_run",
     "artifact", "intelligence_channel", "intelligence_item", "personal_rule",
     "knowledge_proposal", "daily_brief", "settings",
-) + PARTNER_KINDS + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
+) + MISSION_KINDS + PARTNER_KINDS + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
 TASK_STATES = {"Inbox", "Planned", "Running", "Review", "Done", "Blocked"}
 TASK_SOURCES = {"Manual", "Morning Brief", "Intelligence", "Project", "Agent Suggestion", "Yesterday Carryover"}
 DEFAULT_SETTINGS = {
@@ -72,7 +73,7 @@ def strip_ask_marker(text: str) -> tuple[str, bool]:
 
 
 
-class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
+class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +113,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         self.init_assistant()
         self.init_partners()
         self._recover_interrupted_runs()
+        self.init_missions()
         self.migrate_obsidian()
         self.split_todos()
         self.mark_topic_uploads()
@@ -124,6 +126,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
             for timer in self._flush_timers.values():
                 timer.cancel()
             self._flush_timers.clear()
+            self.stop_missions()
             self.stop_partners()
             self.stop_assistant()
             self.stop_learning()
@@ -243,7 +246,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
     def state(self) -> dict[str, Any]:
         with self.lock:
             result = {
-                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", *PARTNER_KINDS, *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
+                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", "mission_base", "mission_receipt", *PARTNER_KINDS, *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
                 "settings": {**DEFAULT_SETTINGS, **self.get("settings", "settings")},
                 "events": self.events(limit=STATE_EVENTS),
                 "today": local_day(),
@@ -359,7 +362,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
                 "generate_project_pulse": self.generate_project_pulse,
                 "summarize_log": self.summarize_log,
         }
-        dispatch.update({operation: getattr(self, operation) for operation in (*PARTNER_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
+        dispatch.update({operation: getattr(self, operation) for operation in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
         if name not in dispatch:
             raise ValueError("未知操作")
         if name in ("refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
@@ -371,6 +374,11 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
                 with self.lock:
                     self._active_jobs -= 1
         with self.lock:
+            if name in ("update_task", "archive_task", "reopen_task", "review_agent", "cancel_agent"):
+                kind = "agent_run" if name == "cancel_agent" else "task"
+                key = payload.get("task_id" if name == "review_agent" else "id")
+                if isinstance(key, str) and (self.get(kind, key) or {}).get("mission_id"):
+                    raise ValueError("请在工作台的目标中操作这个会话")
             return dispatch[name](payload)
 
     def create_project(self, p: dict[str, Any]) -> dict[str, Any]:
@@ -489,7 +497,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         if folder.is_symlink():
             raise ValueError("导出目录不能是符号链接")
         destination = folder / f"personal-os-{identifier()}.json"
-        objects = {kind: self.all(kind) for kind in KINDS if kind not in PARTNER_KINDS}
+        objects = {kind: self.all(kind) for kind in KINDS if kind not in (*PARTNER_KINDS, "mission_base", "mission_receipt")}
         objects["agent_run"] = [{k: v for k, v in run.items() if k != "before_snapshot"} for run in objects["agent_run"]]
         events = [dict(row) for row in self.db.execute("SELECT * FROM activity ORDER BY created_at")]
         for event in events:
@@ -553,6 +561,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         self.init_workspace()
         self.init_partners()
         self._recover_interrupted_runs()
+        self.init_missions()
         self.migrate_obsidian()
         self.split_todos()
         self.init_learning()
@@ -969,6 +978,8 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         task = self.get("task", p.get("task_id") or "")
         if not task:
             raise ValueError("任务不存在")
+        if task.get("mission_id"):
+            raise ValueError("请从目标内继续会话")
         if task.get("archived_at"):
             raise ValueError("请先取消归档")
         if task["status"] not in ("Inbox", "Planned", "Blocked", "Review"):
@@ -1008,8 +1019,13 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
             if runtime.resumable and last and last.get("runtime") == runtime.id:
                 session = last["external_id"]
         prompt = f"{message}\n\n{FOLLOW_UP_TAIL}" if session else full_prompt
+        return self._launch_agent(task, runtime, model, executable, workspace, message, prompt,
+                                  session=session, full_prompt=full_prompt, rerun_id=rerun_id)
+
+    def _launch_agent(self, task, runtime, model, executable, workspace, message, prompt, *,
+                      session="", full_prompt="", rerun_id="", extra=None):
         before = self._workspace_snapshot(workspace)
-        run = self.put("agent_run", {"task_id": task["id"], "agent_id": runtime.label, "runtime": runtime.id, "external_id": rerun_id, "log_tail": [],
+        run = self.put("agent_run", {**(extra or {}), "task_id": task["id"], "agent_id": runtime.label, "runtime": runtime.id, "external_id": rerun_id, "log_tail": [],
                                      "status": "Running", "started_at": stamp(), "finished_at": None, "result": "", "error": "",
                                      "workspace_path": str(workspace), "before_snapshot": before,
                                      "message": message or None, "resumed": bool(session), "transcript": [], "model": model})
@@ -1021,10 +1037,16 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         task["review_status"] = None
         self.put("task", task)
         self.event("AgentRunStarted", "agent_run", run["id"], task.get("project_id"), {"title": task["title"], "agent": runtime.label})
-        worker = threading.Thread(target=self._run_agent, args=(run["id"], prompt, before, executable),
+        worker = threading.Thread(target=self._guard_agent, args=(run["id"], prompt, before, executable),
                                   kwargs={"external_id": rerun_id, "rerun": bool(rerun_id), "session": session, "fallback_prompt": full_prompt}, daemon=True)
         self._workers[run["id"]] = worker
-        worker.start()
+        try:
+            worker.start()
+        except RuntimeError:
+            self._workers.pop(run["id"], None)
+            self.put("agent_run", {**run, "status": "Failed", "finished_at": stamp(), "error": "无法启动执行线程"})
+            self.put("task", {**task, "status": "Blocked"})
+            raise ValueError("无法启动执行线程，未派发") from None
         return {k: v for k, v in run.items() if k != "before_snapshot"}
 
     def _workspace_busy(self, workspace: Path) -> bool:
@@ -1105,6 +1127,30 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         run.pop("before_snapshot", None)
         self.put("agent_run", run)
 
+    def _guard_agent(self, run_id, *args, **kwargs):
+        try:
+            self._run_agent(run_id, *args, **kwargs)
+        except Exception:
+            # A malformed CLI event must not leave a live process or a permanent write lock.
+            with self.lock:
+                process = self._processes.pop(run_id, None)
+                if process and process.poll() is None:
+                    stop_process(process)
+                self._workers.pop(run_id, None)
+                timer = self._flush_timers.pop(run_id, None)
+                if timer:
+                    timer.cancel()
+                for cache in (self._run_logs, self._run_transcripts, self._log_flushed):
+                    cache.pop(run_id, None)
+                if not self._stopping:
+                    run = self.get("agent_run", run_id)
+                    if run and run["status"] == "Running":
+                        self.put("agent_run", {**run, "status": "Failed", "finished_at": stamp(),
+                                               "error": "运行通道异常，请先核对副本和执行记录"})
+                        task = self.get("task", run["task_id"])
+                        if task:
+                            self.put("task", {**task, "status": "Blocked"})
+
     def _run_agent(self, run_id: str, prompt: str, before: dict[str, tuple[int, int]], executable: str,
                    external_id: str = "", rerun: bool = False, session: str = "", fallback_prompt: str = "") -> None:
         with self.lock:
@@ -1120,8 +1166,11 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         def started(process: Any) -> None:
             with self.lock:
                 self._processes[run_id] = process
-                if self._stopping or self.get("agent_run", run_id)["status"] != "Running":
+                current = self.get("agent_run", run_id)
+                if self._stopping or not current or current["status"] != "Running":
                     stop_process(process)
+                else:
+                    self.put("agent_run", {**current, "process_started_at": stamp()})
 
         def remember(issue: str) -> None:
             with self.lock:
@@ -1134,7 +1183,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
         live = lambda entries: self._agent_transcript(run_id, entries)
         model = run.get("model") or ""
         outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(), external_id, rerun, remember, session=session, on_transcript=live, model=model, keep_session=True)
-        if session and not outcome.succeeded and not outcome.transcript and not outcome.detached:
+        if session and not run.get("mission_id") and not outcome.succeeded and not outcome.transcript and not outcome.detached:
             with self.lock:
                 current = self.get("agent_run", run_id)
                 retry = bool(current and current["status"] == "Running" and not self._stopping)
@@ -1194,7 +1243,7 @@ class Store(PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, 
                 task["review_status"] = "Pending" if outcome.succeeded else "Failed"
                 self.put("task", task)
             self.event("AgentRunFinished" if outcome.succeeded else "AgentRunFailed", "agent_run", run_id, task.get("project_id") if task else None, {"title": task["title"] if task else "Agent Run", "status": run["status"]})
-            if task:
+            if task and not run.get("mission_id"):
                 self.assistant_task_finished(task, run)
 
     def _agent_log(self, run_id: str, text: str) -> None:

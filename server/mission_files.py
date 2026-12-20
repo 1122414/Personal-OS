@@ -1,0 +1,176 @@
+"""Frozen local inputs and independently measured candidate evidence for missions."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+from .common import required_text
+
+MAX_FILES = 20000
+MAX_SIZE = 512 * 1024 * 1024
+MAX_TEST_BYTES = 4 * 1024 * 1024
+PRIVATE = {".git", ".ssh", ".aws", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc", ".env"}
+
+
+def safe_relative(value):
+    name = required_text(value, "相对文件名", 512)
+    parts = name.split("/")
+    if (name != value or "\\" in name or any(ord(c) < 32 for c in name)
+            or any(p in ("", ".", "..") or p.lower() in PRIVATE or p.lower().startswith(".env.")
+                   or p.lower().endswith((".p12", ".key", ".pem", ".sqlite3")) for p in parts)):
+        raise ValueError("副本含不允许的路径、配置或凭据文件")
+    return name
+
+
+def criteria(value):
+    if not isinstance(value, list) or len(value) > 8:
+        raise ValueError("最多填写 8 项文件检查")
+    checks = []
+    for item in value:
+        if not isinstance(item, dict) or item.get("op") not in ("exists", "contains", "absent", "changed"):
+            raise ValueError("未知的验收方式")
+        op = item["op"]
+        checks.append({"op": op, "path": safe_relative(item.get("path")),
+                       "value": required_text(item.get("value"), "检查文字", 1000) if op in ("contains", "absent") else ""})
+    return checks
+
+
+def git(root, *args):
+    try:
+        result = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), *args],
+                                env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                                     "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+                                capture_output=True, timeout=25, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("无法读取本机 Git 项目，请检查目录和 Git 版本") from None
+    if result.returncode:
+        raise ValueError("无法确认项目基线，请选择干净的 Git 仓库根目录或空目录")
+    return result.stdout
+
+
+def source_files(root):
+    if not root.is_dir() or root == Path(root.anchor) or root == Path.home().resolve():
+        raise ValueError("不能使用这个项目目录")
+    if not any(root.iterdir()):
+        return "empty", []
+    if Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != root:
+        raise ValueError("请选择项目仓库的根目录")
+    if git(root, "status", "--porcelain=v1", "--untracked-files=normal"):
+        raise ValueError("原目录有未提交内容。请先自行处理，或选择一个干净副本，未派发")
+    head = git(root, "rev-parse", "--verify", "HEAD").decode("ascii").strip()
+    names = [os.fsdecode(raw) for raw in git(root, "ls-files", "-z").split(b"\0") if raw]
+    return head, names
+
+
+def regular_path(root, name):
+    safe_relative(name)
+    file = root / name
+    if file.resolve() != file or not file.is_file() or file.stat().st_nlink != 1:
+        raise ValueError("文件缺失或含链接、子模块或特殊文件，无法安全核验")
+    return file
+
+
+def _digest_files(root, names, copy_to=None):
+    if len(names) > MAX_FILES:
+        raise ValueError("副本文件超过 20000 个，请缩小范围")
+    if copy_to is not None:
+        copy_to.mkdir(mode=0o700, parents=True, exist_ok=False)
+        if copy_to.resolve() != copy_to:
+            raise ValueError("副本路径含符号链接")
+    total = 0
+    inventory = {}
+    for name in sorted(names):
+        file = regular_path(root, name)
+        info = file.stat()
+        total += info.st_size
+        if total > MAX_SIZE:
+            raise ValueError("副本超过 512 MB，请缩小项目范围")
+        mode = info.st_mode & 0o111
+        digest = hashlib.sha256()
+        target = None
+        if copy_to is not None:
+            dest = copy_to / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            target = dest.open("xb")
+        try:
+            with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src:
+                if not os.path.samestat(info, os.fstat(src.fileno())):
+                    raise ValueError("复制时文件已变化，请重试")
+                while chunk := src.read(1024 * 1024):
+                    digest.update(chunk)
+                    if target:
+                        target.write(chunk)
+            if file.stat().st_mtime_ns != info.st_mtime_ns:
+                raise ValueError("核验期间文件已变化")
+        finally:
+            if target:
+                target.close()
+                dest.chmod(0o700 if mode else 0o600)
+        inventory[name] = digest.hexdigest() + ("+x" if mode else "")
+    return inventory
+
+
+def snapshot(source, destination):
+    head, names = source_files(source)
+    inventory = _digest_files(source, names, destination)
+    if source_files(source) != (head, names):
+        raise ValueError("复制期间原工程发生变化，未派发")
+    return head, inventory
+
+
+def inventory(root, copy_to=None):
+    if root.resolve() != root or not root.is_dir():
+        raise ValueError("副本目录丢失或已被替换")
+    names = []
+
+    def failed(exc):
+        raise exc
+
+    for base, dirs, files in os.walk(root, onerror=failed):
+        for folder in dirs:
+            path = Path(base) / folder
+            if path.is_symlink() or not stat.S_ISDIR(path.stat().st_mode):
+                raise ValueError("副本目录含链接")
+            safe_relative(path.relative_to(root).as_posix())
+        names.extend((Path(base) / f).relative_to(root).as_posix() for f in files)
+        if len(names) > MAX_FILES:
+            raise ValueError("副本文件过多，请移出构建产物")
+    return _digest_files(root, names, copy_to)
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def inspect_candidate(root, baseline, checks):
+    current = inventory(root)
+    digest = fingerprint(current)
+    changed = sorted(p for p in current.keys() | baseline.keys() if current.get(p) != baseline.get(p))
+    results = []
+    for check in checks:
+        name, op = check["path"], check["op"]
+        passed = name in current
+        reason = "文件不存在" if not passed else ""
+        if passed and op == "changed":
+            passed = name in changed
+            reason = "" if passed else "与基线相同"
+        if passed and op in ("contains", "absent"):
+            file = regular_path(root, name)
+            if file.stat().st_size > MAX_TEST_BYTES:
+                raise ValueError("文字检查只支持不超过 4 MB 的文件")
+            try:
+                found = check["value"] in file.read_text(encoding="utf-8")
+            except UnicodeError:
+                raise ValueError("文字检查需要 UTF-8 文件") from None
+            passed = found if op == "contains" else not found
+            reason = "" if passed else "未找到指定文字" if op == "contains" else "仍有指定文字"
+        results.append({**check, "passed": passed, "reason": reason, "hash": current.get(name)})
+    if fingerprint(inventory(root)) != digest:
+        raise ValueError("核验期间副本已变化，请重新检查")
+    return {"digest": digest, "changes": changed[:200], "change_count": len(changed), "checks": results,
+            "verdict": "fail" if any(not c["passed"] for c in results) else ("pass" if checks else "unknown")}

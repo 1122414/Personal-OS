@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import mcp
 from .assistant import TOOLS
 from .partners import PARTNER_ACTIONS
+from .missions import MISSION_ACTIONS
 from .store import Store, local_day, stamp
 from .reports import read_report
 from .workspace import MAX_ATTACHMENT_BYTES
@@ -191,7 +192,7 @@ def make_handler(store: Store, static_root: Path):
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
-            if route.removeprefix("/api/action/") in PARTNER_ACTIONS and not self._owner_request():
+            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS) and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:
