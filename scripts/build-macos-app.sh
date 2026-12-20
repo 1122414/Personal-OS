@@ -32,6 +32,12 @@ cp "$project_root/build/PersonalOSPDF" "$app/Contents/Resources/runtime/server/P
 
 swiftc -parse-as-library -swift-version 5 -O \
   -module-cache-path "$project_root/build/swift-module-cache" \
+  -sdk "$sdk" -framework AppKit -framework WebKit \
+  desktop/WebCheck.swift -o "$project_root/build/PersonalOSWebCheck"
+cp "$project_root/build/PersonalOSWebCheck" "$app/Contents/Resources/runtime/server/PersonalOSWebCheck"
+
+swiftc -parse-as-library -swift-version 5 -O \
+  -module-cache-path "$project_root/build/swift-module-cache" \
   -sdk "$sdk" -framework AppKit \
   desktop/MakeIcon.swift -o "$project_root/build/make-personal-os-icon"
 "$project_root/build/make-personal-os-icon" "$project_root/build/PersonalOS.iconset"

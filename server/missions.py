@@ -6,15 +6,17 @@ suggest a strategy or report issues, never change a permission or accept work.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import threading
 import time
 from pathlib import Path
 
 from .common import identifier, required_text, stamp
-from .mission_files import criteria, fingerprint, inspect_candidate, inventory, snapshot
+from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, web_helper
 from .partners import PERSONAS, ask_codex, partner_id, request_key
-from .runtime import RUNTIMES, model_name
+from .runtime import RUNTIMES, command_stamp, model_name
 
 MISSION_KINDS = ("mission", "mission_base", "mission_receipt")
 MISSION_ACTIONS = ("create_mission", "handoff_mission", "control_mission", "continue_mission", "accept_mission")
@@ -46,7 +48,8 @@ def local_route(value, model, settings):
         raise ValueError(f"本机找不到 {runtime.label}，请检查设置")
     if model and not runtime.model_flag:
         raise ValueError("此通道只支持默认模型")
-    return {"runtime": runtime.id, "model": model_name(model), "executable": executable}
+    return {"runtime": runtime.id, "model": model_name(model), "executable": executable,
+            "stamp": command_stamp(executable)}
 
 
 def plan_mission(mission, executable, cancel):
@@ -115,6 +118,41 @@ class MissionMixin:
             raise ValueError("目标已交接或变更，请刷新后再操作")
         return item
 
+    def mission_preview(self, key, name, proof=False):
+        item = self._existing("mission", {"id": key})
+        if proof:
+            if not re.fullmatch(r"[a-f0-9]{64}", name):
+                raise ValueError("截图编号无效")
+            checks = [*item.get("before", []), *(item.get("evidence") or {}).get("checks", [])]
+            if not any(c.get("screenshot") == name for c in checks):
+                raise ValueError("截图不属于本次核验")
+            file = regular_path(self._mission_root(item) / "evidence", name + ".png")
+            if file.stat().st_size <= 12_000_000:
+                data = file.read_bytes()
+                if hashlib.sha256(data).hexdigest() == name:
+                    return "image/png", data
+            raise ValueError("截图已变更")
+        evidence = item.get("evidence") or {}
+        if name not in evidence.get("changes", []):
+            raise ValueError("此文件不在已核对的改动中")
+        root = self._candidate(item)
+        current = inventory(root)
+        if fingerprint(current) != evidence["digest"]:
+            raise ValueError("副本已变化，请重新核验")
+        file = regular_path(root, name)
+        if file.stat().st_size > 8_000_000:
+            raise ValueError("文件超过预览大小，请在副本中查看")
+        data = file.read_bytes()
+        if not current[name].startswith(hashlib.sha256(data).hexdigest()):
+            raise ValueError("读取期间文件已变化")
+        for signature, mime in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg")):
+            if data.startswith(signature):
+                return mime, data
+        try:
+            return "text/plain; charset=utf-8", data.decode("utf-8")[:75000].encode()
+        except UnicodeError:
+            raise ValueError("此文件需要在副本中查看") from None
+
     def _request_digest(self, p):
         return fingerprint({k: v for k, v in p.items() if k != "request_id"})
 
@@ -157,10 +195,13 @@ class MissionMixin:
                      if d.get("project_id") == project["id"] and d["status"] == "Active"]
         if len(json.dumps(decisions, ensure_ascii=False)) > 16000:
             raise ValueError("项目约定过长，请先整理")
+        checks = criteria(p.get("checks", []))
+        if any(c["op"] == "switch" for c in checks) and not web_helper():
+            raise ValueError("当前没有可用的 WebKit 页面检查器")
         mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project["id"],
                    "project_name": project["name"], "source": str(source), "goal": goal, "constraints": constraints,
                    "decisions": decisions, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,
-                   "checks": criteria(p.get("checks", [])), "status": "Preparing", "version": 1, "revision": 1,
+                   "checks": checks, "status": "Preparing", "version": 1, "revision": 1,
                    "strategy": mode, "reason": "", "peer_assignment": "", "sessions": {}, "handoffs": [],
                    "paused": False, "calls": 0, "repairs": 0, "evidence": None, "result": "", "base_sha": None,
                    "policy": "local-v1", "work_path": str(self._candidate({"id": key}))}
@@ -323,7 +364,8 @@ class MissionMixin:
                 raise ValueError("项目路径或状态已改变，请核对目标归属")
             route = item["routes"][role]
             runtime = RUNTIMES.get(route["runtime"])
-            if not runtime or runtime.remote or runtime.command_path(self._settings()) != route["executable"]:
+            if (not runtime or runtime.remote or runtime.command_path(self._settings()) != route["executable"]
+                    or command_stamp(route["executable"]) != route["stamp"]):
                 raise ValueError("已授权的通道不可用或发生变化，未更换其他通道")
             if (not workspace.is_dir() or workspace.resolve() != workspace
                     or not workspace.is_relative_to(self._mission_root(item)) or self._workspace_busy(workspace)):
@@ -401,11 +443,13 @@ class MissionMixin:
         candidate = self._candidate(item)
         if not item.get("base_sha"):
             sha, baseline = snapshot(Path(item["source"]), candidate)
+            browser = [c for c in item["checks"] if c["op"] == "switch" and c["path"] in baseline]
+            before = inspect_candidate(candidate, baseline, browser)["checks"] if browser else []
 
             def ready(current):
                 with self.atomic():
                     self.put("mission_base", {"id": "base-" + key, "files": baseline})
-                    self._mission_change(current, "已建立独立副本", base_sha=sha, base_digest=fingerprint(baseline))
+                    self._mission_change(current, "已建立独立副本", base_sha=sha, base_digest=fingerprint(baseline), before=before)
             self._step(key, cancel, ready)
         else:
             record = self.get("mission_base", "base-" + key)

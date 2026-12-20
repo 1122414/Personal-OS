@@ -34,7 +34,7 @@ from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
 from .reports import folder_name, module_list, report_index
-from .runtime import RUNTIMES, discover_models, model_name, resolve_command, stop_process
+from .runtime import RUNTIMES, command_stamp, discover_models, model_name, resolve_command, stop_process
 
 
 KINDS = (
@@ -254,6 +254,12 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 "today_todos": self.today_todos(),
             }
             result["runtime"] = self.runtime_status(result["settings"])
+            for agent in result["runtime"]["agents"]:
+                recent = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"]
+                               and agent["stamp"] and r.get("channel_stamp") == agent["stamp"]
+                               and r["status"] == "Finished" and r.get("process_started_at")), None)
+                agent["last_response_at"] = recent.get("finished_at") if recent else None
+                agent["last_model"] = recent.get("model") if recent else None
             result["history_dates"] = self.history_dates()
             result["daily_reports"] = report_index(result["settings"])
             result["daily_logs"] = [self.log_view(log) for log in result["daily_logs"]]
@@ -816,6 +822,8 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 if value and not resolve_command(value):
                     raise ValueError(f"找不到 {runtime.label} 命令：{value}")
                 item[runtime.setting] = value
+        if item.get("glm_command") and "glm_command" in p and not RUNTIMES["glm"].command_path(item):
+            raise ValueError("请选择独立的 GLM 启动器绝对路径，不能直接使用默认 Claude 命令")
         for field in ("multica_profile", "multica_agent"):
             if field in p:
                 item[field] = str(p[field] or "").strip()[:100]
@@ -1027,7 +1035,7 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
         before = self._workspace_snapshot(workspace)
         run = self.put("agent_run", {**(extra or {}), "task_id": task["id"], "agent_id": runtime.label, "runtime": runtime.id, "external_id": rerun_id, "log_tail": [],
                                      "status": "Running", "started_at": stamp(), "finished_at": None, "result": "", "error": "",
-                                     "workspace_path": str(workspace), "before_snapshot": before,
+                                     "workspace_path": str(workspace), "before_snapshot": before, "channel_stamp": command_stamp(executable),
                                      "message": message or None, "resumed": bool(session), "transcript": [], "model": model})
         task["status"] = "Running"
         task["executor_type"] = "agent"
@@ -1461,7 +1469,13 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
 
     @staticmethod
     def runtime_status(settings: dict[str, Any]) -> dict[str, Any]:
-        agents = [{"id": r.id, "label": r.label, "setting": r.setting, "binary": r.binary, "sandboxed": r.sandboxed, "remote": r.remote, "available": bool(r.command_path(settings))} for r in RUNTIMES.values()]
+        agents = []
+        for r in RUNTIMES.values():
+            executable = r.command_path(settings)
+            agents.append({"id": r.id, "label": r.label, "setting": r.setting, "binary": r.binary,
+                           "sandboxed": r.sandboxed, "remote": r.remote, "available": bool(executable),
+                           "resumable": r.resumable, "model_select": bool(r.model_flag),
+                           "stamp": command_stamp(executable)})
         return {"codex_available": next(a["available"] for a in agents if a["id"] == "codex"), "agents": agents}
 
     def agent_models(self, runtime_id: str) -> dict[str, Any]:

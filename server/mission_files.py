@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -32,9 +33,21 @@ def criteria(value):
         raise ValueError("最多填写 8 项文件检查")
     checks = []
     for item in value:
-        if not isinstance(item, dict) or item.get("op") not in ("exists", "contains", "absent", "changed"):
+        if not isinstance(item, dict) or item.get("op") not in ("exists", "contains", "absent", "changed", "switch"):
             raise ValueError("未知的验收方式")
         op = item["op"]
+        if op == "switch":
+            steps = item.get("steps")
+            path = safe_relative(item.get("path"))
+            if (not path.lower().endswith((".html", ".htm")) or not isinstance(steps, list)
+                    or not 2 <= len(steps) <= 6 or not all(isinstance(s, dict) for s in steps)
+                    or any(c["op"] == "switch" for c in checks)):
+                raise ValueError("切换检查需要一个独立 HTML 文件和 2 至 6 个步骤")
+            steps = [{k: required_text(row.get(k), k, 180) for k in ("click", "target", "text")} for row in steps]
+            if len({s["text"] for s in steps}) < 2 or len({s["click"] for s in steps}) < 2:
+                raise ValueError("切换检查需要不同控件和可区分的显示内容")
+            checks.append({"op": op, "path": path, "steps": steps})
+            continue
         checks.append({"op": op, "path": safe_relative(item.get("path")),
                        "value": required_text(item.get("value"), "检查文字", 1000) if op in ("contains", "absent") else ""})
     return checks
@@ -147,6 +160,47 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def web_helper():
+    root = Path(__file__).resolve().parent
+    return next((helper for helper in (root / "PersonalOSWebCheck", root.parent / "build" / "PersonalOSWebCheck")
+                 if helper.is_file() and not helper.is_symlink() and os.access(helper, os.X_OK)), None)
+
+
+def inspect_switch(root, check):
+    helper = web_helper()
+    if not helper:
+        raise ValueError("缺少 WebKit 检查器，无法验证页面。请使用已打包的 Mac 应用")
+    source = regular_path(root, check["path"])
+    if source.stat().st_size > MAX_TEST_BYTES:
+        raise ValueError("切换检查只支持 4 MB 以内的独立 HTML 页面")
+    try:
+        payload = {"html": source.read_text(encoding="utf-8"), "steps": check["steps"]}
+        result = subprocess.run([str(helper)], input=json.dumps(payload).encode(), capture_output=True,
+                                cwd=helper.parent, timeout=42, check=True)
+        row = json.loads(result.stdout)
+        if (type(row.get("passed")) is not bool or type(row.get("count")) is not int
+                or not 0 <= row["count"] <= 20 or row["passed"] != (row["count"] == 20)):
+            raise ValueError()
+        png = base64.b64decode(row["png"], validate=True)
+        if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > 12_000_000:
+            raise ValueError()
+    except (ValueError, OSError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+        raise ValueError("WebKit 没有返回可信检查结果，请确认选择器、页面和图形环境") from None
+    digest = hashlib.sha256(png).hexdigest()
+    parent = root.parent / "evidence"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.resolve() != parent:
+        raise ValueError("证据目录含链接")
+    path = parent / (digest + ".png")
+    if not path.exists():
+        with path.open("xb") as output:
+            output.write(png)
+    if regular_path(parent, path.name).read_bytes() != png:
+        raise ValueError("截图校验失败")
+    return {"passed": row["passed"], "reason": str(row["reason"])[:200], "count": row["count"],
+            "screenshot": digest, "environment": "macOS WebKit · 1100 × 720"}
+
+
 def inspect_candidate(root, baseline, checks):
     current = inventory(root)
     digest = fingerprint(current)
@@ -156,6 +210,9 @@ def inspect_candidate(root, baseline, checks):
         name, op = check["path"], check["op"]
         passed = name in current
         reason = "文件不存在" if not passed else ""
+        if passed and op == "switch":
+            results.append({**check, **inspect_switch(root, check), "hash": current[name]})
+            continue
         if passed and op == "changed":
             passed = name in changed
             reason = "" if passed else "与基线相同"

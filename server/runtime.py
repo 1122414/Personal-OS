@@ -10,6 +10,7 @@ directory and the temp directory.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -71,6 +72,17 @@ def resolve_command(value: str) -> str | None:
         path = Path(value).expanduser()
         return str(path) if path.is_file() and os.access(path, os.X_OK) else None
     return shutil.which(value)
+
+
+def command_stamp(executable):
+    if not executable:
+        return ""
+    try:
+        path = Path(executable).resolve()
+        info = path.stat()
+    except OSError:
+        return ""
+    return hashlib.sha256(f"{path}:{info.st_size}:{info.st_mtime_ns}".encode()).hexdigest()[:24]
 
 
 def stop_process(process: Any, sig: int = signal.SIGTERM) -> None:
@@ -361,6 +373,60 @@ class ClaudeRuntime(Runtime):
         return None
 
 
+class GlmRuntime(ClaudeRuntime):
+    """Only a separately configured GLM Coding Plan launcher using the Claude Code protocol."""
+    id, label, binary = "glm", "GLM", "GLM 专用启动器的绝对路径"
+    state_paths = [".claude-glm/"]
+
+    def command_path(self, settings):
+        value = settings.get(self.setting) or ""
+        dedicated = resolve_command(value) if value.startswith("/") else None
+        if not dedicated:
+            return None
+        standard = resolve_command(settings.get("claude_command") or "claude")
+        if standard and Path(standard).resolve() == Path(dedicated).resolve():
+            return None
+        return dedicated
+
+    def models(self, executable):
+        return {"models": [], "default": ""}
+
+
+class AntigravityRuntime(Runtime):
+    """Antigravity CLI print-mode contract. Never silently use a Gemini API key as a fallback."""
+    id, label, binary = "gemini", "Gemini · Antigravity", "agy"
+    state_paths = [".gemini/antigravity-cli/"]
+    resumable = True
+    model_flag = "--model"
+    prompt_in_argv = True
+
+    def command(self, executable, workspace, output, prompt):
+        return [executable, "--sandbox", "--output-format", "json", "-p", prompt]
+
+    def resume_args(self, session):
+        return ["--conversation", session]
+
+    def progress(self, line, state):
+        event = _json(line)
+        if not event or not isinstance(event.get("status"), str):
+            return None
+        session = event.get("conversation_id")
+        if isinstance(session, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}", session):
+            state["external_id"] = session
+        response = event.get("response")
+        if event["status"] != "SUCCESS" or not isinstance(response, str) or not response.strip():
+            state["error"] = str(event.get("error") or "Antigravity 未返回有效结果")[:ERROR_LIMIT]
+            return "执行失败"
+        state["result"] = response
+        say(state, response)
+        return _brief(response)
+
+    def result(self, state, stdout, output):
+        if "result" not in state and "error" not in state:
+            state["error"] = "Antigravity 返回格式未识别，请检查 CLI 版本"
+        return state.get("result", "")
+
+
 class WorkBuddyRuntime(ClaudeRuntime):
     """CodeBuddy CLI bundled with WorkBuddy; same print-mode flags and stream-json as Claude Code."""
     id, label, binary = "workbuddy", "WorkBuddy", "codebuddy"
@@ -580,7 +646,7 @@ def _json(text: str) -> Any:
     return value if isinstance(value, dict) else None
 
 
-RUNTIMES: dict[str, Runtime] = {runtime.id: runtime for runtime in (CodexRuntime(), KimiRuntime(), ClaudeRuntime(), CursorRuntime(), WorkBuddyRuntime(), MulticaRuntime())}
+RUNTIMES: dict[str, Runtime] = {runtime.id: runtime for runtime in (CodexRuntime(), KimiRuntime(), AntigravityRuntime(), GlmRuntime(), CursorRuntime(), WorkBuddyRuntime(), ClaudeRuntime(), MulticaRuntime())}
 
 
 def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,

@@ -97,6 +97,26 @@ def make_handler(store: Store, static_root: Path):
             if route == "/api/state":
                 self._json(200, store.state())
                 return
+            if route == "/api/mission_preview":
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台访问成果"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    mime, body = store.mission_preview(query.get("id", [""])[0], query.get("name", [""])[0],
+                                                       query.get("proof") == ["1"])
+                except (ValueError, OSError, RuntimeError):
+                    self._json(404, {"error": "无法预览。请核对副本、文件类型和证据版本"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if route.startswith("/api/partners/"):
                 if not self._owner_request():
                     self._json(403, {"error": "仅限本机工作台访问私聊"})
