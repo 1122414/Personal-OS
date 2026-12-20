@@ -50,7 +50,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
           const value = tasks ? item.status : item.runs[0]?.status || item.status
           return <div key={item.id} className={'s-entry' + (selected ? ' selected' : '')}>
             <button onClick={() => tasks ? openMission(item, true) : selectTask(item.id)} title={item.goal || item.title}>
-              <Status value={value}/><span><b>{tasks ? short(item.goal, 38) : item.title}</b>
+              <Status value={value}/><span><b>{(tasks ? item.trial : item.mission?.trial) && '试验 · '}{tasks ? short(item.goal, 38) : item.title}</b>
                 <small>{tasks ? labels[item.status] + ' · ' + Object.keys(item.sessions).length + ' 个会话' :
                   item.agent_id + ' · ' + (labels[value] || '已登记')}</small></span>
               {!tasks && selected && layout.ids.length > 1 && <em>{slot ? '右栏' : '左栏'}</em>}
@@ -69,7 +69,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
         {today.slice(0, 4).map(t => <button key={t.id} className="s-pin" onClick={() => go('todos')}><Status value="Inbox"/><span>{t.title}</span></button>)}
       </div></div>}
     <nav className="s-foot">{themed && <button title="晴砚居" className={section === 'home' ? 'selected' : ''} onClick={() => go('home')}><I name="home"/><span>晴砚居</span><I name="external" size={14}/></button>}
-      <button title="设置" className={section === 'settings' ? 'selected' : ''} onClick={() => go('settings')}><I name="gear"/><span>设置</span></button>
+      <button title="设置" aria-label="设置" className={section === 'settings' ? 'selected' : ''} onClick={() => go('settings')}><I name="gear"/><span>设置</span>{data.work_review?.due && (data.work_review.last || data.work_review.total > 0) && <em>回顾</em>}</button>
     </nav>
   </aside>
 }
@@ -93,7 +93,7 @@ function Toolbar() {
   return <header className="s-toolbar">
     <Tool name="hide" label="显示导航" onClick={() => setDrawer(true)}/>
     <div className="s-crumb"><I name="folder"/><span>{projectName}</span><I name="right" size={13}/><b>{title}</b>
-      {current && <button disabled={['Accepted','Canceled'].includes(current.status)} onClick={() => go('handoff')}>{people[current.lead].name}在跟进</button>}
+      {current && <button disabled={!!current.trial || ['Accepted','Canceled'].includes(current.status)} onClick={() => go('handoff')}>{people[current.lead].name}在跟进</button>}
     </div>
     <div className="s-actions">
       {view === 'sessions' && current && <button className="s-link" onClick={() => openMission(current, true)}>任务详情<I name="right" size={13}/></button>}

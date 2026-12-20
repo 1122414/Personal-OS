@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
+import { TrialNote } from './WorkReview'
 import { assignmentText, labels, live, other, people, short, styles, time } from './layout'
 import { Editor, I, Portrait, Sheet, Status, Tool, useDesk, useDraft } from './parts'
 
@@ -141,7 +142,7 @@ function Pane({ task, single }) {
     requestAnimationFrame(() => document.querySelector('.s-pane.active textarea')?.focus())
   }
   const label = task.agent_id || '会话'
-  const blocked = mission ? !['Ready','NeedsReview','WaitingInput','WaitingQuota','Blocked'].includes(mission.status)
+  const blocked = mission ? !!mission.trial || !['Ready','NeedsReview','WaitingInput','WaitingQuota','Blocked'].includes(mission.status)
     : !['Review','Blocked'].includes(task.status)
   const start = () => {
     if (!active) sendLayout({ type: 'select', id: task.id })
@@ -257,15 +258,18 @@ export function Overview() {
   const draft = useDraft('mission:' + m.id)
   const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
   const lead = people[m.lead].name
-  const editable = ['Blocked','WaitingInput','WaitingQuota','Ready','NeedsReview'].includes(m.status) && m.base_sha
+  const trial = m.status === 'Accepted' && !m.trial && Array.from(index.missions.values()).find(item => item.trial?.parent === m.id)
+  const editable = !m.trial && ['Blocked','WaitingInput','WaitingQuota','Ready','NeedsReview'].includes(m.status) && m.base_sha
   return <div className="s-overview s-scroll">
     <div className="s-page">
       <div className="s-row s-title"><div><h1>{short(m.goal, 50)}</h1>
         <p><Status value={m.status}/>{labels[m.status]} · {m.note}</p></div><Control mission={m}/></div>
+      {m.trial && <TrialNote key={m.id} mission={m}/>}
+      {trial && <button className="s-link" onClick={() => openMission(trial, true)}>对照单会话试验<I name="right" size={14}/></button>}
       <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
         <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
         <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button>
-        {!['Accepted','Canceled'].includes(m.status) && <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}</div>
+        {!m.trial && !['Accepted','Canceled'].includes(m.status) && <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}</div>
       {m.reason && <p className="s-muted">{m.reason}</p>}
       {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
       {m.evidence && <><h3 className="s-chapter">验收证据</h3><Proof mission={m}/>

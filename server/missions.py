@@ -166,7 +166,7 @@ class MissionMixin:
         self.put("project", project)
         return {"cleared": True}
 
-    def create_mission(self, p):
+    def create_mission(self, p, *, trial=None):
         key = request_key("mission", p.get("request_id"))
         existing = self.get("mission", key)
         if existing:
@@ -244,6 +244,12 @@ class MissionMixin:
                    "paused": False, "calls": 0, "repairs": 0, "evidence": None, "result": "", "base_sha": None,
                    "planner_stamp": planner_stamp, "profile_version": quick,
                    "policy": "local-v1", "work_path": str(self._candidate({"id": key}))}
+        if trial:
+            parent, comparison = trial
+            if (routes["writer"] != parent["routes"]["writer"] or
+                    any(mission[k] != parent[k] for k in ("project_id", "source", "goal", "constraints", "decisions", "checks"))):
+                raise ValueError("原始目标、项目约定或主通道发生变化，不能试验")
+            mission.update(trial=comparison, policy="single-trial-v1")
         if p.get("remember_routes") is True:
             choice = {"mode": mode, "runtime": routes["writer"]["runtime"], "model": routes["writer"]["model"]}
             if "peer" in routes:
@@ -277,6 +283,8 @@ class MissionMixin:
     def handoff_mission(self, p):
         item = self._existing_mission(p)
         lead = partner_id(p.get("lead"))
+        if item.get("trial"):
+            raise ValueError("对照试验保持原负责人")
         if item["status"] in FINISHED or lead == item["lead"]:
             raise ValueError("目标已结束或负责人未变化")
         handoff = {"at": stamp(), "from": item["lead"], "to": lead, "revision": item["revision"],
@@ -314,6 +322,8 @@ class MissionMixin:
                 raise ValueError("继续请求编号已被使用")
             return self.get("mission", receipt["mission_id"])
         item = self._existing_mission(p)
+        if item.get("trial"):
+            raise ValueError("对照试验只运行一次，不能追加或返修")
         if item["status"] not in ("Blocked", "WaitingInput", "WaitingQuota", "NeedsReview", "Ready"):
             raise ValueError("请先等当前工作结束")
         role = p.get("target", "goal")
@@ -336,6 +346,11 @@ class MissionMixin:
 
     def accept_mission(self, p):
         item = self._existing_mission(p)
+        if item.get("trial"):
+            parent = self._existing("mission", {"id": item["trial"]["parent"]})
+            if item["status"] != "Ready" or parent["evidence"]["digest"] != item["trial"]["parent_digest"]:
+                raise ValueError("试验未通过或原版已变化，不能验收")
+            self._unchanged_delivery(parent)
         if item["status"] not in ("Ready", "NeedsReview") or item["paused"]:
             raise ValueError("目标尚未达到可验收状态")
         if item["status"] == "NeedsReview" and p.get("manual_review") is not True:
@@ -497,6 +512,9 @@ class MissionMixin:
         candidate = self._candidate(item)
         if not item.get("base_sha"):
             sha, baseline = snapshot(Path(item["source"]), candidate)
+            trial = item.get("trial")
+            if trial and (sha != trial["base_sha"] or fingerprint(baseline) != trial["base_digest"]):
+                raise ValueError("来源基线已变化，试验没有启动模型")
             browser = [c for c in item["checks"] if c["op"] == "switch" and c["path"] in baseline]
             before = inspect_candidate(candidate, baseline, browser)["checks"] if browser else []
 
@@ -569,6 +587,7 @@ class MissionMixin:
                 self._mission_cancels.pop(key, None)
                 self._mission_deadlines.pop(key, None)
                 self._workers.pop(key, None)
+
     def _verify(self, key, cancel, candidate, baseline, writer, direct=False, expected=""):
         previous_failure = None
         while True:
@@ -610,7 +629,7 @@ class MissionMixin:
                 self._step(key, cancel, lambda m: self._mission_change(m, note, status=status, evidence=evidence))
                 return
             failure = fingerprint([evidence["digest"], failures])
-            if direct or failure == previous_failure or item["repairs"] >= MAX_ATTEMPTS:
+            if item.get("trial") or direct or failure == previous_failure or item["repairs"] >= MAX_ATTEMPTS:
                 self._step(key, cancel, lambda m: self._mission_change(
                     m, "检查未通过，已停止自动返修", status="Blocked", evidence=evidence))
                 return

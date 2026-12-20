@@ -1,5 +1,5 @@
 // Actions that call a model or a remote source and may run for minutes.
-export const BACKGROUND_JOBS = new Set(['refresh_channel', 'generate_brief', 'generate_project_pulse', 'summarize_log', 'sync_workbuddy', 'generate_cards', 'sync_traces'])
+export const BACKGROUND_JOBS = new Set(['inspect_model_list', 'refresh_channel', 'generate_brief', 'generate_project_pulse', 'summarize_log', 'sync_workbuddy', 'generate_cards', 'sync_traces'])
 
 // Read responses are snapshots. Mutations invalidate older reads; overlapping
 // mutations need one fresh snapshot after all writes settle. Background jobs do

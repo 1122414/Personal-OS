@@ -26,6 +26,7 @@ from .recall import RecallMixin, RECALL_KINDS, RECALL_ACTIONS
 from .traces import TracesMixin, TRACE_KINDS, TRACE_ACTIONS
 from .long_items import LongItemMixin, LONG_ITEM_KINDS, LONG_ITEM_ACTIONS
 from .missions import MissionMixin, MISSION_KINDS, MISSION_ACTIONS
+from .work_review import ReviewMixin, REVIEW_ACTIONS, review_report
 from .partners import PartnerMixin, PARTNER_KINDS, PARTNER_ACTIONS
 from .assistant import AssistantMixin, ASSISTANT_KINDS, ASSISTANT_ACTIONS
 from .todos import TodoMixin, TODO_KINDS, TODO_ACTIONS, todo_order
@@ -73,7 +74,7 @@ def strip_ask_marker(text: str) -> tuple[str, bool]:
 
 
 
-class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
+class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +266,8 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                                and r["status"] == "Finished" and r.get("process_started_at")), None)
                 agent["last_response_at"] = recent.get("finished_at") if recent else None
                 agent["last_model"] = recent.get("model") if recent else None
+            result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
+                                                  result["settings"], result["today"])
             result["history_dates"] = self.history_dates()
             result["daily_reports"] = report_index(result["settings"])
             result["daily_logs"] = [self.log_view(log) for log in result["daily_logs"]]
@@ -375,10 +378,10 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 "generate_project_pulse": self.generate_project_pulse,
                 "summarize_log": self.summarize_log,
         }
-        dispatch.update({operation: getattr(self, operation) for operation in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
+        dispatch.update({operation: getattr(self, operation) for operation in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
         if name not in dispatch:
             raise ValueError("未知操作")
-        if name in ("refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
+        if name in ("inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
             with self.lock:
                 self._active_jobs += 1
             try:

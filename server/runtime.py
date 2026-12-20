@@ -33,7 +33,7 @@ OUTSIDE_LIMIT = 50
 TRANSCRIPT_ENTRIES = 300
 TRANSCRIPT_TEXT = 20000
 MODEL_CACHE_SECONDS = 600
-_model_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_model_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 
 
 def model_name(value: Any) -> str:
@@ -46,7 +46,7 @@ def model_name(value: Any) -> str:
 
 def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
     """Models the CLI offers, cached for a while because some CLIs have to be asked."""
-    key, now = (runtime.id, executable), time.monotonic()
+    key, now = (runtime.id, executable, command_stamp(executable)), time.monotonic()
     cached = _model_cache.get(key)
     if cached and now - cached[0] < MODEL_CACHE_SECONDS:
         return cached[1]

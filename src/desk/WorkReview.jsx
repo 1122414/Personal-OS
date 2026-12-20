@@ -1,0 +1,94 @@
+import React, { useState } from 'react'
+import { labels, short } from './layout'
+import { I, Sheet, Status, useDesk } from './parts'
+
+export function WorkReview() {
+  const { data, index, openMission, run } = useDesk()
+  const report = data.work_review
+  const [choice, setChoice] = useState(null)
+  const [pending, setPending] = useState(false)
+  if (!report) return <p>当前本机服务尚未支持工作方式回顾。</p>
+  const trials = report.trials.map(id => index.missions.get(id)).filter(Boolean)
+  const ack = () => run('acknowledge_work_review', { signature: report.signature })
+  async function compare() {
+    setPending(true)
+    try {
+      const result = await run('try_simple_route', { id: choice.id, version: choice.version, confirmed: true })
+      if (result) openMission(result, true)
+    } finally { setPending(false) }
+  }
+  return <div className="s-review">
+    <div className="s-row s-title"><h1>工作方式</h1>
+      {report.due && <button className="s-btn" onClick={ack}>{report.last ? '本次已看过' : '记下当前通道'}</button>}</div>
+    <p className="s-muted">{report.last ? '上次回顾 ' + report.last : '还没有回顾记录'} · 每隔 7 天或检测到通道变化时提醒</p>
+    {report.changes.map(change => <div className="s-line" key={change.runtime}>
+      <I name="switch"/><b>{change.runtime}</b><span>{change.reason} {change.added.join('、')}</span></div>)}
+    <p className="s-summary">{report.total ?
+      '共 ' + report.total + ' 项日常委派，你已接受 ' + report.accepted + ' 项。' +
+      (report.repaired ? report.repaired + ' 项曾未通过检查。' : '') +
+      (report.uncertain ? report.uncertain + ' 项仍需人工核实。' : '') +
+      (report.blocked ? report.blocked + ' 项遇到阻塞或额度限制。' : '') :
+      '完成第一项委派后，这里会根据实际运行记录给出建议。'}</p>
+    <h3 className="s-chapter">哪些步骤值得省掉</h3>
+    {report.suggestions.map(row => {
+      const m = index.missions.get(row.id)
+      return m && <div className="s-line" key={m.id}><I name="desk"/><span>{short(m.goal, 48)}
+        <small>{row.reason} · 原任务 {m.calls} 次调用</small></span>
+        <button className="s-link" onClick={() => setChoice(m)}>查看试验<I name="right" size={13}/></button></div>
+    })}
+    {!report.suggestions.length && <p className="s-muted">暂无适合精简的已验收任务。会保留独立复核、曾返修、缺少检查和有指定协作分工的任务。</p>}
+    {trials.length > 0 && <><h3 className="s-chapter">最近的对照试验</h3>
+      {trials.map(m => <button className="s-line" key={m.id} onClick={() => openMission(m, true)}>
+        <Status value={m.status}/><span>{short(m.goal, 42)}<small>原任务 {m.trial.calls} 次 · 试验 {m.calls} 次</small></span>
+        <small>{labels[m.status]}</small><I name="right" size={14}/></button>)}</>}
+    <h3 className="s-chapter">检查模型变化</h3>
+    <p className="s-muted">打开工作台时只检查本机命令和缓存的变化。手动查询会使用所选通道的模型列表功能，可能联系该服务。能列出名字不能说明效果更好。</p>
+    {data.runtime.agents.filter(a => a.available && a.model_select && !a.remote && !['gemini','glm'].includes(a.id)).map(a =>
+      <Catalog key={a.id} agent={a}/>)}
+    {choice && <Sheet title="在新副本里试一次" close={() => setChoice(null)}>
+      <p><b>{short(choice.goal, 70)}</b></p>
+      <p>保持原始输入、主通道和 {choice.checks.length} 项验收检查，只调用一次 {choice.routes.writer.runtime}（{choice.routes.writer.model || '沿用通道默认模型'}）。失败后不返修。</p>
+      <p className="s-muted">需要使用该通道的额度。不会修改原交付或自动替换分工。默认模型的实际版本可能变化，单次比较只说明这一例。</p>
+      <div className="s-end"><button className="s-btn" onClick={() => setChoice(null)}>取消</button>
+        <button className="s-btn primary" disabled={pending} onClick={compare}>运行一次试验</button></div></Sheet>}
+  </div>
+}
+
+function Catalog({ agent }) {
+  const { data, run } = useDesk()
+  const current = data.settings.review_catalogs?.[agent.id]
+  const [busy, setBusy] = useState(false)
+  return <div className="s-line">
+    <b>{agent.label}</b><span>{current?.stamp === agent.stamp ? <details><summary>{current.models.length} 个模型名 · {current.at.slice(0, 10)}</summary>
+      <small>{current.models.join('、')}</small></details> : <small>未检查</small>}</span>
+    <button className="s-link" disabled={busy} onClick={async () => {
+      setBusy(true)
+      try { await run('inspect_model_list', { runtime: agent.id }) } finally { setBusy(false) }
+    }}>{busy ? '正在查询' : '查询清单'}</button>
+  </div>
+}
+
+export function TrialNote({ mission }) {
+  const { index, openMission, run } = useDesk()
+  const parent = index.missions.get(mission.trial.parent)
+  const project = index.projects.get(mission.project_id)
+  const [confirm, setConfirm] = useState(false)
+  const profile = project?.dispatch_profile
+  const applied = profile?.trial_id === mission.id
+  const canUse = mission.status === 'Accepted' && !profile?.trial_id && profile?.selection.mode !== 'review'
+    && (profile?.version ?? null) === mission.trial.profile
+  return <div className="s-tip s-trial"><b>单会话试验 · {mission.trial.reason}</b>
+    <p>原任务 {mission.trial.calls} 次调用，本次 {mission.calls} 次，仍需核对交付质量。此结果只适用于这一例。</p>
+    <div className="s-row">
+      {parent && <button className="s-link" onClick={() => openMission(parent, true)}>对照原交付<I name="right" size={14}/></button>}
+      {canUse && <button className="s-link" onClick={() => setConfirm(true)}>设为项目常用分工</button>}
+      {applied && <button className="s-link" onClick={() => run('undo_trial', { id: project.id, version: profile.version })}>恢复上次分工</button>}
+    </div>
+    {confirm && <Sheet title="更新常用分工" close={() => setConfirm(false)}>
+      <p>下次在「{project.name}」直接派发时使用 {mission.routes.writer.runtime} 的单会话模式。不会改变正在进行的工作。你可以在此恢复。</p>
+      <div className="s-end"><button className="s-btn" onClick={() => setConfirm(false)}>取消</button>
+        <button className="s-btn primary" onClick={async () => {
+          if (await run('adopt_trial', { id: mission.id, version: mission.version, confirmed: true })) setConfirm(false)
+        }}>确认使用单会话</button></div></Sheet>}
+  </div>
+}

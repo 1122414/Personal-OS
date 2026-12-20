@@ -27,6 +27,7 @@ from .assistant import TOOLS
 from .command_bridge import CommandBridge
 from .partners import PARTNER_ACTIONS
 from .missions import MISSION_ACTIONS
+from .work_review import REVIEW_ACTIONS
 from .store import Store, local_day, stamp
 from .reports import read_report
 from .workspace import MAX_ATTACHMENT_BYTES
@@ -266,7 +267,7 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
-            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS, "save_desk_view", "configure_commands") and not self._owner_request():
+            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:

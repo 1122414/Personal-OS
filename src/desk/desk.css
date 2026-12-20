@@ -280,6 +280,12 @@
 .s-preview{display:block;max-height:72vh}
 
 /* Index and detail views */
+.s-review>.s-line>span>small{display:block;margin-top:4px}
+.s-review .s-summary{margin:22px 0;font-size:16px;line-height:1.8}
+.s-review .s-line>span{overflow-wrap:anywhere}
+.s-review .s-title,.s-review .s-muted{margin-bottom:16px}
+.s-trial .s-row{flex-wrap:wrap}
+.s-trial>p{margin:8px 0}
 .s-local>p{margin-bottom:18px}
 .s-local>.s-line+p{margin-top:14px}
 .s-local code{overflow-wrap:anywhere}
