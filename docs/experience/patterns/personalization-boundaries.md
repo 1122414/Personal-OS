@@ -10,3 +10,7 @@
 ## 2026-12-20 · The same character can greet a visitor and lead a private conversation
 
 The user wants both characters to be present and to choose who takes the lead. The [visitor and owner layouts](../../reference-assets/2026-12-20-qing-yan/interfaces/07-mobile.jpg) show Qing in both contexts. Check which actions and information are visible when the speaker stays the same. The account determines access. The time of day, the artwork and the choice of speaker carry no authority. Reviewed once in static layouts. Runtime authorization and user preference remain unverified.
+
+## Runtime check (2026-12-21)
+
+The visual speaker can remain the same across audiences. A separate [static template](../../../src/guest/house.html) and sandboxed [preview](../../../src/desk/GuestPreview.jsx) receive only the two approved public scenes. Tests blocked access to the parent page and storage, and observed no external requests from the standalone guest document. A clean Git archive without the local illustration directory built and opened in WKWebView. Verified twice on this Mac. This does not cover an external website's authentication, old reference files in the repository or rights to publish art.
