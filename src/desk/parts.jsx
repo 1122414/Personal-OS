@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { people, requestId } from './layout'
 
-const art = import.meta.glob('../private-theme/*.png', { eager: true, query: '?url', import: 'default' })
+const art = import.meta.glob('../private-theme/{Guest,Lounge,House,House-Night,Qing-Room,Qing-Yan,Studio-Day,Studio-Evening,Yan-Room}.png', { eager: true, query: '?url', import: 'default' })
 export const images = Object.fromEntries(Object.entries(art).map(([path, url]) => [path.split('/').at(-1).slice(0, -4), url]))
 export const DeskContext = createContext(null)
 export const useDesk = () => useContext(DeskContext)

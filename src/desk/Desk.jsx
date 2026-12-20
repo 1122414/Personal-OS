@@ -216,6 +216,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
 
   useEffect(() => {
     function keys(e) {
+      if (document.querySelector('dialog[open]')) return
       if (e.key === 'Escape') setDrawer(false)
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()

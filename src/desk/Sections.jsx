@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import Markdown from '../Markdown'
 import { todoOrder } from '../todos'
+import { GuestPreview } from './GuestPreview'
 import LocalCommands from './LocalCommands'
 import { WorkReview } from './WorkReview'
 import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
@@ -217,15 +218,32 @@ export function Settings() {
 }
 
 export function HomeBase() {
-  const { go } = useDesk()
+  const { go, themed, lead } = useDesk()
   const [guest, setGuest] = useState(false)
-  return <Page title="晴砚居" icon="home" crumbs={guest ? '访客预览' : '私人空间'}
-    right={<button className="s-link" onClick={() => setGuest(!guest)}>{guest ? '回到私人空间' : '查看访客视角'}</button>}>
-    <div className="s-house"><StudioArt house/>
-      <h1>窗边还空着，来一起看会儿海？</h1>
-      {guest ? <p className="s-muted">本地公开内容预览 · 尚未连接个人站</p> :
-        <div className="s-actions">{Object.entries(people).map(([key, p]) =>
-          <button className="s-link" key={key} onClick={() => go('dialog', { who: key })}><Portrait who={key} small/>和{p.name}聊天</button>)}</div>}
+  const [room, setRoom] = useState('house')
+  const hour = new Date().getHours()
+  const evening = hour < 6 || hour >= 18
+  const rooms = {
+    house: ['门前', evening ? 'House-Night' : 'House', evening ? '门廊的灯还亮着。' : '沿着海边的小径，走到画架旁。'],
+    lounge: ['客厅', 'Lounge', '窗边还空着，来一起看会儿海？'],
+    studio: ['工作室', evening ? 'Studio-Evening' : 'Studio-Day', '两张椅子，一张大桌子。'],
+    qing: ['晴的房间', 'Qing-Room', '晴把今天的海，夹在了明信片中间。'],
+    yan: ['砚的书房', 'Yan-Room', '一页书读完，潮水又高了一寸。'],
+  }
+  const [label, art, caption] = rooms[room]
+  const url = themed && (images[art] || (room === 'house' && images.House))
+  const hosts = people[room] ? [room] : [lead, lead === 'qing' ? 'yan' : 'qing']
+  return <Page title="晴砚居" icon="home" crumbs="私人空间"
+    right={<button className="s-link" onClick={() => setGuest(true)}>查看访客视角<I name="external"/></button>}>
+    <div className="s-house">
+      <nav aria-label="在晴砚居散步">{Object.entries(rooms).map(([key, [name]]) =>
+        <button key={key} aria-pressed={key === room} onClick={() => setRoom(key)}>{name}</button>)}</nav>
+      {url && <img key={art} className="s-scene" src={url} alt={'晴砚居 · ' + label}/>}
+      <h1>{caption}</h1>
+      <div className="s-actions">{hosts.map(key =>
+        <button className="s-link" key={key} onClick={() => go('dialog', { who: key })}><Portrait who={key} small/>和{people[key].name}聊天</button>)}
+        {room === 'studio' && <button className="s-link" onClick={() => go('work')}>回到工作台<I name="right"/></button>}</div>
     </div>
+    {guest && <GuestPreview close={() => setGuest(false)}/>}
   </Page>
 }
