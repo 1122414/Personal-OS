@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short } from './layout'
-import { DeskContext, I, Portrait, Status, Tool, images, useDesk } from './parts'
+import { attentionGroups, attentionNote, decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
+import { DeskContext, I, Portrait, Status, StudioArt, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
 import Dispatch from './Dispatch'
 import { Handoff, Overview, Sessions } from './Sessions'
@@ -31,7 +31,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
         <span><b>{person.name}{lead === key && <i aria-label="主要伙伴" />}</b><small>{person.alias}</small></span>
       </button>)}</div>
     <nav aria-label="工作区主导航">{primary.map(([id, icon]) =>
-      <button key={id} className={section === id ? 'selected' : ''} title={sections[id]} onClick={() => go(id)}>
+      <button key={id} className={section === id ? 'selected' : ''} title={sections[id]} aria-label={sections[id]} onClick={() => go(id === 'work' && waiting ? 'attention' : id)}>
         <I name={icon} size={18}/><span>{sections[id]}</span>
         {id === 'todos' && today.length > 0 && <em>{today.length}</em>}
         {id === 'work' && waiting > 0 && <em className="attention">{waiting}</em>}
@@ -46,7 +46,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
         <div className="s-subtitle">{group.project}</div>
         {group.items.map(item => {
           const slot = layout.ids.indexOf(item.id)
-          const selected = tasks ? item.id === mission?.id : slot >= 0
+          const selected = tasks ? view !== 'attention' && item.id === mission?.id : slot >= 0
           const value = tasks ? item.status : item.runs[0]?.status || item.status
           return <div key={item.id} className={'s-entry' + (selected ? ' selected' : '')}>
             <button onClick={() => tasks ? openMission(item, true) : selectTask(item.id)} title={item.goal || item.title}>
@@ -85,9 +85,9 @@ function Toolbar() {
   }, [menu])
   const active = index.tasks.get(layout.active)
   const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
-  const titles = { dialog: '和' + people[who].name + '的私聊', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
+  const titles = { attention: '等你处理', dialog: '和' + people[who].name + '的私聊', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
   const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
-  const projectName = view === 'dispatch' ? '工作台' : current?.project_name || project?.name || '工作台'
+  const projectName = ['dispatch', 'attention'].includes(view) ? '工作台' : current?.project_name || project?.name || '工作台'
   const panesOpen = layout.ids.length > 0
   const rightOptions = [...index.tasks.values()].filter(item => !layout.ids.includes(item.id))
   return <header className="s-toolbar">
@@ -117,13 +117,42 @@ function Toolbar() {
   </header>
 }
 
+function Attention() {
+  const { data, lead, openMission, go } = useDesk()
+  const groups = attentionGroups(data.missions)
+  const waiting = groups.reduce((total, group) => total + group.items.length, 0)
+  const actions = { WaitingInput: '去回复', Ready: '看成果', NeedsReview: '亲自核对', Blocked: '查看原因', WaitingQuota: '查看通道' }
+  const active = data.missions.filter(m => live.includes(m.status)).length
+  return <div className="s-scroll"><div className="s-page s-attention">
+    <div className="s-row s-title">
+      <div><h1>{waiting ? '有 ' + waiting + ' 件事等你看看。' : '暂时没有需要你处理的事。'}</h1>
+        <p>{data.today} · {people[lead].name}在这里{active > 0 ? ' · 另有 ' + active + ' 项正在推进' : ''}</p></div>
+      <StudioArt who={lead}/>
+    </div>
+    {groups.map(group => <section key={group.title}>
+      <h3>{group.title}<small>{group.items.length}</small></h3>
+      {group.items.map(m => <button className="s-decision" key={m.id} onClick={() => openMission(m, true)}>
+        <Portrait who={m.lead} small/>
+        <span><small>{m.project_name} · {people[m.lead].name} · {m.updated_at.slice(5, 10)} {time(m.updated_at)}{m.trial && ' · 试验'}</small>
+          <strong>{short(m.goal, 85)}</strong>
+          {['Ready','NeedsReview'].includes(m.status) && m.result?.trim() && <span>{short(m.result.trim(), 155)}</span>}
+          <span className={m.status === 'Ready' ? 's-muted' : 's-waiting'}>{short(attentionNote(m), 170)}</span>
+        </span>
+        <span className="s-link">{actions[m.status]}<I name="right" size={14}/></span>
+      </button>)}
+    </section>)}
+    <button className="s-link" onClick={() => go('welcome')}>和{people[lead].name}说件事<I name="right"/></button>
+  </div></div>
+}
+
 export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const index = useMemo(() => indexDesk(data), [data])
   const lead = data.settings.partner_lead || 'qing'
   const saved = useMemo(() => storedLayout() || data.settings.desk_view, [])
   const initial = data.missions.find(m => decisions.includes(m.status) || live.includes(m.status)) || data.missions[0]
   const [layout, sendLayout] = useReducer(panes, saved, value => restoreLayout(value, index.tasks))
-  const [view, setView] = useState(() => layout.ids.length ? 'sessions' : initial ? 'summary' : 'welcome')
+  const [view, setView] = useState(() => layout.ids.length ? 'sessions' :
+    data.missions.some(m => decisions.includes(m.status)) ? 'attention' : initial ? 'summary' : 'welcome')
   const [target, setTarget] = useState(initial?.id)
   const [who, setWho] = useState(lead)
   const [discussion, setDiscussion] = useState(null)
@@ -132,7 +161,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const [assignment, setAssignment] = useState(null)
   const [drawer, setDrawer] = useState(false)
   const [folded, setFolded] = useState(false)
-  const [tab, setTab] = useState('sessions')
+  const [tab, setTab] = useState(view === 'attention' ? 'tasks' : 'sessions')
   const [search, setSearch] = useState('')
   const [following, setFollowing] = useState(null)
   const [themed, setThemed] = useState(() => Boolean(images['Qing-Yan']) && (saved?.themed ?? true))
@@ -153,6 +182,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     }
     if (next === 'dispatch' && !options.keep) setAssignment(null)
     if (next === 'sessions') setTab('sessions')
+    if (next === 'attention') { setTab('tasks'); setFollowing(null) }
     if (next === 'handoff' && mission) { setTarget(mission.id); setTab('tasks') }
     setView(next)
   }
@@ -239,6 +269,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
       <main className="s-stage">
         {section === 'work' && <><Toolbar key={view} />
           {['welcome','dialog'].includes(view) && <Companion key={view === 'welcome' ? lead : who} />}
+          {view === 'attention' && <Attention/>}
           {view === 'dispatch' && <Dispatch />}
           {view === 'sessions' && <Sessions />}
           {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}

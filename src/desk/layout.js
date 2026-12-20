@@ -8,7 +8,36 @@ export const labels = {
   Interrupted: '已中断', Failed: '未完成',
 }
 export const live = ['Preparing', 'Planning', 'Running', 'Verifying']
-export const decisions = ['Ready', 'NeedsReview', 'WaitingInput', 'Blocked', 'WaitingQuota']
+const pendingSections = [
+  { title: '需要你回复', states: ['WaitingInput'] },
+  { title: '等你验收', states: ['Ready', 'NeedsReview'] },
+  { title: '暂时停下了', states: ['Blocked', 'WaitingQuota'] },
+]
+export const decisions = pendingSections.flatMap(group => group.states)
+
+export function attentionGroups(missions) {
+  return pendingSections.map(({ title, states }) => ({
+    title, items: missions.filter(item => states.includes(item.status)),
+  })).filter(group => group.items.length)
+}
+
+export function attentionNote(mission) {
+  if (mission.status === 'WaitingInput') {
+    const lines = (mission.result || '').split('\n').map(line => line.trim()).filter(Boolean)
+    return lines.reverse().find(line => /[?？]/.test(line)) || lines[0] || mission.note
+  }
+  if (mission.status !== 'Ready' && mission.status !== 'NeedsReview') return mission.note
+  const evidence = mission.evidence
+  if (!evidence || mission.status === 'NeedsReview') {
+    return evidence?.review?.reason || (evidence?.checks?.length ? '还缺独立复核结论，请亲自核对。' : '没有指定自动检查，请亲自核对成果。')
+  }
+  const switched = evidence.checks.find(c => c.op === 'switch' && c.passed)
+  const parts = [switched ? '连续切换 ' + switched.count + ' 次通过' : evidence.checks.length + ' 项检查通过']
+  if (evidence.review?.verdict === 'pass') parts.push('独立复核通过')
+  if (mission.repairs) parts.push('返修 ' + mission.repairs + ' 次')
+  if (evidence.change_count) parts.push(evidence.change_count + ' 个文件有改动')
+  return parts.join(' · ')
+}
 export const styles = { single: '独立完成', auto: '由负责人安排', pair: '并行协作', review: '独立复核' }
 export const short = (text, count = 22) => (text || '').split('\n')[0].slice(0, count)
 export const time = value => value?.slice(11, 16) || ''

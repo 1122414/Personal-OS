@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assignmentText, grouping, indexDesk, panes, restoreLayout } from '../../src/desk/layout.js'
+import { assignmentText, attentionGroups, attentionNote, grouping, indexDesk, panes, restoreLayout } from '../../src/desk/layout.js'
 import { agentNotices } from '../../src/liveRuns.js'
 
 const mission = { id: 'a', goal: '改进访客页', peer_assignment: '给两条文案', status: 'Running' }
@@ -69,4 +69,17 @@ test('only one terminal notice per mission, no intermediate worker alerts', () =
   assert.deepEqual(agentNotices(data, final), [{ taskId: 'a', title: mission.goal, body: '核对副本' }])
   assert.deepEqual(agentNotices(final, final), [])
   assert.deepEqual(agentNotices(null, final), [])
+})
+test('a goal appears once in the decision list, without inflating automated claims', () => {
+  const statuses = ['Running', 'Ready', 'Accepted', 'NeedsReview', 'Paused', 'Blocked', 'WaitingInput', 'WaitingQuota', 'Canceled']
+  const groups = attentionGroups(statuses.map(status => ({ ...mission, id: status, status })))
+  assert.deepEqual(groups.map(group => group.items.map(m => m.id)),
+    [['WaitingInput'], ['Ready', 'NeedsReview'], ['Blocked', 'WaitingQuota']])
+  assert.equal(attentionNote({ status: 'WaitingInput', result: '保留哪一个？' }), '保留哪一个？')
+  assert.equal(attentionNote({ status: 'WaitingInput', result: '已经排好版。\n沿用海松绿吗？\n等你决定。' }), '沿用海松绿吗？')
+  assert.equal(attentionNote({ status: 'WaitingInput', result: '已准备两张。\n请选一张。' }), '请选一张。')
+  const evidence = { checks: [{ op: 'switch', passed: true, count: 20 }], change_count: 1 }
+  assert.match(attentionNote({ status: 'Ready', repairs: 1, evidence }), /切换 20 次通过 · 返修 1 次 · 1 个文件/)
+  assert.doesNotMatch(attentionNote({ status: 'NeedsReview', evidence }), /通过/)
+  assert.equal(attentionNote({ status: 'Blocked', note: '没有收到回复', evidence }), '没有收到回复')
 })
