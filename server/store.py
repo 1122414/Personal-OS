@@ -1208,6 +1208,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 self._workers.pop(run_id, None)
             return
         runtime = RUNTIMES[run.get("runtime") or "codex"]
+        if run.get("mission_id"):
+            runtime = runtime.for_mission()
 
         def started(process: Any) -> None:
             with self.lock:
@@ -1229,7 +1231,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         live = lambda entries: self._agent_transcript(run_id, entries)
         model = run.get("model") or ""
         outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(), external_id, rerun, remember, session=session, on_transcript=live, model=model, keep_session=True)
-        if session and not run.get("mission_id") and not outcome.succeeded and not outcome.transcript and not outcome.detached:
+        if (session and not run.get("mission_id") and not outcome.succeeded and not outcome.incomplete
+                and not outcome.transcript and not outcome.detached):
             with self.lock:
                 current = self.get("agent_run", run_id)
                 retry = bool(current and current["status"] == "Running" and not self._stopping)

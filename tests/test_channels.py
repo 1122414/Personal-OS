@@ -50,6 +50,44 @@ class ChannelTests(unittest.TestCase):
             self.assertEqual(runtime.command_path({"glm_command": str(dedicated)}), str(dedicated))
             self.assertEqual(runtime.models(str(dedicated))["models"], [])
 
+    def test_zero_exit_without_an_answer_is_not_a_receipt(self):
+        class Process(FakeAgentProcess):
+            def behave(self, prompt):
+                return reply, "", 0
+
+        with patch("server.runtime.subprocess.Popen", Process), patch("server.runtime.SANDBOX_EXEC", "/bin/sh"):
+            for name in ("codex", "kimi", "cursor", "claude", "workbuddy", "glm", "gemini"):
+                for reply in ("", "Startup only", '{"type":"system","subtype":"init","session_id":"demo"}'):
+                    with self.subTest(runtime=name, reply=reply):
+                        outcome = execute(RUNTIMES[name], "/test", "demo", self.root, lambda _: None, lambda _: None)
+                        self.assertFalse(outcome.succeeded)
+                        self.assertFalse(outcome.result)
+                        self.assertTrue(outcome.error)
+            reply = json.dumps({"role": "assistant", "content": "即将写入", "tool_calls": [{"function": {"name": "Write"}}]})
+            result = execute(RUNTIMES["kimi"], "/test", "demo", self.root, lambda _: None, lambda _: None)
+            self.assertFalse(result.succeeded)
+            self.assertTrue(result.incomplete)
+
+    def test_mission_channel_has_a_private_scratch_directory_and_does_not_force_cursor_trust(self):
+        seen = []
+
+        class Process(FakeAgentProcess):
+            def behave(self, prompt):
+                seen.append((self.command, self.kwargs["env"]["TMPDIR"]))
+                return '{"type":"result","result":"收到"}', "", 0
+
+        manual = RUNTIMES["cursor"]
+        with patch("server.runtime.subprocess.Popen", Process), patch("server.runtime.SANDBOX_EXEC", "/bin/sh"):
+            result = execute(manual.for_mission(), "/test", "demo", self.root, lambda _: None, lambda _: None)
+        self.assertTrue(result.succeeded)
+        command, scratch = seen[0]
+        self.assertIn(str(Path(scratch).resolve()), command[2])
+        self.assertNotIn('(subpath "' + str(Path("/tmp").resolve()) + '")', command[2])
+        self.assertNotIn("--trust", command)
+        self.assertNotIn("--force", command)
+        self.assertEqual(command[command.index("--sandbox") + 1], "enabled")
+        self.assertFalse(manual.managed)
+
     def test_changed_executable_invalidates_previous_success(self):
         executable = self.root / "agy"
         executable.write_text("#!/bin/sh\n")

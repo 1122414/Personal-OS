@@ -10,6 +10,7 @@ directory and the temp directory.
 
 from __future__ import annotations
 
+from copy import copy
 import hashlib
 import json
 import os
@@ -101,6 +102,7 @@ class Outcome:
     outside_writes: list[str] | None = None
     detached: bool = False
     transcript: list[dict[str, str]] | None = None
+    incomplete: bool = False
 
 
 def _sandbox_string(path: str) -> str:
@@ -111,13 +113,12 @@ def _regex_literal(text: str) -> str:
     return re.sub(r"([.^$*+?()[\]{}|\\])", r"\\\1", text)
 
 
-def sandbox_profile(workspace: Path, state_paths: list[str]) -> str:
+def sandbox_profile(workspace: Path, state_paths: list[str], temporary: Path | None = None) -> str:
     """Deny every file write except the workspace, the agent's own state and temp files."""
     home = str(Path.home().resolve())
-    allowed = [f"(subpath {_sandbox_string(str(workspace.resolve()))})",
-               f"(subpath {_sandbox_string(str(Path(tempfile.gettempdir()).resolve()))})",
-               f"(subpath {_sandbox_string(str(Path('/tmp').resolve()))})",
-               '(regex #"^/dev/")']
+    scratch = [temporary] if temporary else [Path(tempfile.gettempdir()), Path("/tmp")]
+    allowed = [f"(subpath {_sandbox_string(str(path.resolve()))})" for path in [workspace, *scratch]]
+    allowed.append('(regex #"^/dev/")')
     allowed += [f'(regex #"^{_regex_literal(home + "/" + prefix)}")' for prefix in state_paths]
     return f"(version 1)(allow default)(deny file-write*)(allow file-write* {' '.join(allowed)})"
 
@@ -170,9 +171,16 @@ class Runtime:
     state_paths: list[str] | None = None
     prompt_in_argv = False
     remote = False
+    managed = False
     resumable = False
     model_flag = ""
     model_position = 1
+
+    def for_mission(self):
+        # A shared registry instance can serve a manual task while a mission is running.
+        instance = copy(self)
+        instance.managed = True
+        return instance
 
     @property
     def setting(self) -> str:
@@ -223,7 +231,14 @@ class Runtime:
         return state.get("result") or stdout
 
 
-class CodexRuntime(Runtime):
+class StructuredRuntime(Runtime):
+    """Startup events and diagnostic text do not constitute an answer."""
+
+    def result(self, state, stdout, output):
+        return state.get("result") or ""
+
+
+class CodexRuntime(StructuredRuntime):
     """codex exec --json: one event per line. Agent tasks keep the session so the next turn can ``exec resume`` it;
     resume has no -s/-C, so the sandbox goes in as config and the working directory is the process cwd."""
     id, label, binary = "codex", "Codex", "codex"
@@ -285,7 +300,7 @@ class CodexRuntime(Runtime):
                            if m.get("slug") and m.get("visibility") != "hide"], "default": default}
 
 
-class KimiRuntime(Runtime):
+class KimiRuntime(StructuredRuntime):
     """kimi -p stream-json: one JSON message per line; the prompt must be an argument."""
     id, label, binary = "kimi", "Kimi", "kimi"
     state_paths = [".kimi-code/"]
@@ -313,8 +328,10 @@ class KimiRuntime(Runtime):
             return None
         if event.get("role") == "assistant":
             parts = []
-            if event.get("content"):
-                state["result"] = event["content"]
+            state["result"] = ""
+            if isinstance(event.get("content"), str) and event["content"].strip():
+                if not event.get("tool_calls"):
+                    state["result"] = event["content"]
                 say(state, event["content"])
                 parts.append(_brief(event["content"]))
             for call in event.get("tool_calls") or []:
@@ -327,7 +344,7 @@ class KimiRuntime(Runtime):
         return None
 
 
-class ClaudeRuntime(Runtime):
+class ClaudeRuntime(StructuredRuntime):
     """claude -p stream-json. Edits are auto-accepted and Bash is allowed; sandbox-exec keeps both inside the workspace."""
     id, label, binary = "claude", "Claude Code", "claude"
     state_paths = [".claude"]
@@ -392,7 +409,7 @@ class GlmRuntime(ClaudeRuntime):
         return {"models": [], "default": ""}
 
 
-class AntigravityRuntime(Runtime):
+class AntigravityRuntime(StructuredRuntime):
     """Antigravity CLI print-mode contract. Never silently use a Gemini API key as a fallback."""
     id, label, binary = "gemini", "Gemini · Antigravity", "agy"
     state_paths = [".gemini/antigravity-cli/"]
@@ -456,7 +473,7 @@ class WorkBuddyRuntime(ClaudeRuntime):
         return {"models": [{"id": name, "label": name} for name in names], "default": ""}
 
 
-class CursorRuntime(Runtime):
+class CursorRuntime(StructuredRuntime):
     """cursor-agent -p stream-json: one line per complete message. --force lets it run shell commands; sandbox-exec keeps writes inside the workspace."""
     id, label, binary = "cursor", "Cursor", "cursor-agent"
     state_paths = [".cursor/"]
@@ -465,8 +482,8 @@ class CursorRuntime(Runtime):
     model_flag = "--model"
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
-        return [executable, "-p", "--output-format", "stream-json", "--force", "--trust",
-                "--sandbox", "disabled", "--workspace", str(workspace), prompt]
+        flags = ["--sandbox", "enabled"] if self.managed else ["--force", "--trust", "--sandbox", "disabled"]
+        return [executable, "-p", "--output-format", "stream-json", *flags, "--workspace", str(workspace), prompt]
 
     def resume_args(self, session: str) -> list[str]:
         return ["--resume", session]
@@ -659,14 +676,18 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
     with tempfile.TemporaryDirectory(prefix="personal-os-run-") as temp:
         output = Path(temp) / "result.txt"
         command = runtime.launcher(executable) + runtime.turn_command(executable, workspace, output, prompt, session, model, keep_session)
+        options = {}
         if runtime.sandboxed:
             if not Path(SANDBOX_EXEC).is_file():
                 return Outcome(False, error=f"本机缺少 sandbox-exec，无法把 {runtime.label} 限制在工作目录内，已拒绝执行")
-            command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or []), *command]
+            scratch = Path(temp) if runtime.managed else None
+            if scratch:
+                options["env"] = {**os.environ, "TMPDIR": str(scratch) + "/"}
+            command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or [], scratch), *command]
         try:
             process = subprocess.Popen(command, cwd=str(workspace),
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       text=True, start_new_session=True)
+                                       text=True, start_new_session=True, **options)
         except OSError as exc:
             return Outcome(False, error=str(exc))
         on_start(process)
@@ -718,6 +739,8 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             return Outcome(False, error=f"{runtime.label} 执行超时", **extra)
         result = runtime.result(state, "".join(lines), output)
         if process.returncode == 0 and not state.get("error"):
+            if isinstance(runtime, StructuredRuntime) and (not isinstance(result, str) or not result.strip()):
+                return Outcome(False, error=f"{runtime.label} 结束但未收到有效回复，请核对执行记录", incomplete=True, **extra)
             return Outcome(True, result=result, **extra)
         error = state.get("error") or "".join(errors)[-ERROR_LIMIT:].strip() or f"{runtime.label} 执行失败"
         return Outcome(False, result=result, error=error[-ERROR_LIMIT:], **extra)
