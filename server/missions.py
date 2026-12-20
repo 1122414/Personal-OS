@@ -166,18 +166,12 @@ class MissionMixin:
         self.put("project", project)
         return {"cleared": True}
 
-    def create_mission(self, p, *, trial=None):
-        key = request_key("mission", p.get("request_id"))
-        existing = self.get("mission", key)
-        if existing:
-            if existing["request_digest"] != self._request_digest(p):
-                raise ValueError("相同请求编号对应不同目标")
-            return existing
-        goal = required_text(p.get("goal"), "目标", 6000)
-        settings = self._settings()
-        lead = partner_id(p.get("lead", settings["partner_lead"]))
-        project = self._existing("project", {"id": p.get("project_id")})
-        if not project.get("workspace_path") or project.get("status") != "Active":
+    def _project_source(self, project):
+        if not project or project.get("status") != "Active":
+            raise ValueError("请选择正在进行的项目")
+        if project.get("empty_start") and not project.get("workspace_path"):
+            return None
+        if not project.get("workspace_path"):
             raise ValueError("请先为正在进行的项目设置本地目录")
         source = Path(project["workspace_path"]).expanduser()
         if not source.is_absolute() or not source.is_dir():
@@ -185,12 +179,45 @@ class MissionMixin:
         source = source.resolve()
         if self.path.parent.resolve().is_relative_to(source) or source.is_relative_to(self.path.parent.resolve() / "missions"):
             raise ValueError("工作目录与本地数据重叠")
-        if self._workspace_busy(source):
+        return str(source)
+
+    def _require_project(self, item):
+        project = self.get("project", item["project_id"])
+        if self._project_source(project) != item["source"]:
+            raise ValueError("项目路径或状态已改变，请核对目标归属")
+
+    def create_mission(self, p, *, trial=None):
+        key = request_key("mission", p.get("request_id"))
+        existing = self.get("mission", key)
+        if existing:
+            if existing["request_digest"] != self._request_digest(p):
+                raise ValueError("相同请求编号对应不同目标")
+            return existing
+        if p.get("new_blank") is True:
+            if trial or p.get("project_id") or p.get("reference_ids") or p.get("profile_version"):
+                raise ValueError("空白任务不接收其他项目或会话引用")
+            if any(project.get("empty_start") and project["status"] == "Active" for project in self.all("project")):
+                raise ValueError("已有空白任务项目，请刷新后选择")
+            with self.atomic():
+                project = self.create_project({"name": "日常委派", "description": "每次从空白开始，单独保存交付副本。"})
+                project = self.put("project", {**project, "empty_start": True})
+                return self._create_for_project(key, project, p, trial=None)
+        project = self._existing("project", {"id": p.get("project_id")})
+        return self._create_for_project(key, project, p, trial=trial)
+
+    def _create_for_project(self, key, project, p, *, trial):
+        goal = required_text(p.get("goal"), "目标", 6000)
+        settings = self._settings()
+        lead = partner_id(p.get("lead", settings["partner_lead"]))
+        source = self._project_source(project)
+        if "expected_workspace" in p and project.get("workspace_path") != p["expected_workspace"]:
+            raise ValueError("项目工作目录已变化，请核对后再派发")
+        if source and self._workspace_busy(Path(source)):
             raise ValueError("原目录有任务在运行，请等待结束后再复制")
         quick = p.get("profile_version")
         profile = project.get("dispatch_profile")
         if quick is not None:
-            if (not profile or quick != profile["version"] or profile["source"] != str(source)
+            if (not profile or quick != profile["version"] or profile["source"] != source
                     or set(p) - {"project_id", "request_id", "goal", "lead", "profile_version"}):
                 raise ValueError("常用分工或项目已变更，请重新指定")
             selection = profile["selection"]
@@ -237,7 +264,7 @@ class MissionMixin:
         if any(c["op"] == "switch" for c in checks) and not web_helper():
             raise ValueError("当前没有可用的 WebKit 页面检查器")
         mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project["id"],
-                   "project_name": project["name"], "source": str(source), "goal": goal, "constraints": constraints,
+                   "project_name": project["name"], "source": source, "goal": goal, "constraints": constraints,
                    "decisions": decisions, "references": references, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,
                    "checks": checks, "status": "Preparing", "version": 1, "revision": 1,
                    "strategy": mode, "reason": "", "peer_assignment": assignment, "sessions": {}, "handoffs": [],
@@ -255,7 +282,7 @@ class MissionMixin:
             if "peer" in routes:
                 choice.update(peer_runtime=routes["peer"]["runtime"], peer_model=routes["peer"]["model"])
             # Only the declared channel choices are reusable. Never save a draft, check or past output here.
-            profile = {"version": identifier(), "source": str(source), "signature": route_signature, "selection": choice}
+            profile = {"version": identifier(), "source": source, "signature": route_signature, "selection": choice}
             with self.atomic():
                 self.put("project", {**project, "dispatch_profile": profile})
                 return self._start_mission(mission, "", "goal")
@@ -430,10 +457,7 @@ class MissionMixin:
                 return None
             if item["calls"] >= MAX_CALLS:
                 raise ValueError("本轮已到达调用上限，请核对结果")
-            project = self.get("project", item["project_id"])
-            if (not project or project["status"] != "Active" or not project.get("workspace_path")
-                    or str(Path(project["workspace_path"]).expanduser().resolve()) != item["source"]):
-                raise ValueError("项目路径或状态已改变，请核对目标归属")
+            self._require_project(item)
             route = item["routes"][role]
             runtime = RUNTIMES.get(route["runtime"])
             if (not runtime or runtime.remote or runtime.command_path(self._settings()) != route["executable"]
@@ -517,9 +541,14 @@ class MissionMixin:
 
     def _prepare_mission(self, key, cancel):
         item = self._step(key, cancel, lambda m: m)
+        self._require_project(item)
         candidate = self._candidate(item)
         if not item.get("base_sha"):
-            sha, baseline = snapshot(Path(item["source"]), candidate)
+            if item["source"] is None:
+                candidate.mkdir(mode=0o700, parents=True, exist_ok=False)
+                sha, baseline = "empty", {}
+            else:
+                sha, baseline = snapshot(Path(item["source"]), candidate)
             trial = item.get("trial")
             if trial and (sha != trial["base_sha"] or fingerprint(baseline) != trial["base_digest"]):
                 raise ValueError("来源基线已变化，试验没有启动模型")
@@ -634,7 +663,7 @@ class MissionMixin:
                             and evidence.get("review", {}).get("verdict", "pass") == "pass"
                             and not (direct and item["strategy"] == "review"))
                 status = "Ready" if verified else "NeedsReview"
-                note = "文件条件已通过，等你验收" if verified else "独立证据不足，需你判断"
+                note = "已通过指定检查" if verified else "独立证据不足，需你判断"
                 self._step(key, cancel, lambda m: self._mission_change(m, note, status=status, evidence=evidence))
                 return
             failure = fingerprint([evidence["digest"], failures])

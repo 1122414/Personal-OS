@@ -314,6 +314,7 @@
 .s-todo .s-tip{margin:10px 0 15px 33px}
 .s-article{margin-top:35px}
 .s-channel-item .s-line>span{text-align:right;color:var(--muted);font-size:13px}
+.s-turn-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px}
 .s-house{display:flex;align-items:center;flex-direction:column;gap:28px;padding-top:12px;text-align:center}
 .s-house img{width:100%;max-height:52vh;aspect-ratio:1.78;object-position:center 48%}
 .s-house nav{display:flex;flex-wrap:wrap;justify-content:center;gap:6px clamp(12px,2vw,32px)}

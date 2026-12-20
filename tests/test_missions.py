@@ -118,6 +118,43 @@ class MissionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.change("accept", m, digest=m["evidence"]["digest"])
 
+    def test_blank_project_is_explicit_and_never_reads_cwd_or_previous_delivery(self):
+        with patch("server.missions.snapshot", side_effect=AssertionError("empty start must not copy files")):
+            request = {"project_id": None, "new_blank": True, "remember_routes": True}
+            m = self.wait(self.create(**request)["id"])
+            self.assertEqual(self.create(**request)["id"], m["id"])
+            self.assertEqual((m["status"], m["base_sha"], m["source"]), ("Ready", "empty", None), m["note"])
+            project = self.store.get("project", m["project_id"])
+            self.assertTrue(project["empty_start"])
+            self.assertEqual(project["workspace_path"], "")
+            self.assertEqual(len(self.store.all("project")), 2)
+            old = Path(m["work_path"])
+            (old / "first-only.md").write_text("old")
+            next_job = self.store.action("create_mission", {
+                "project_id": project["id"], "request_id": "fresh-blank", "goal": "新的问题",
+                "profile_version": project["dispatch_profile"]["version"]})
+            latest = self.wait(next_job["id"])
+            self.assertEqual(latest["status"], "NeedsReview")
+            self.assertNotEqual(m["work_path"], latest["work_path"])
+            self.assertEqual(list(inventory(Path(latest["work_path"]))), ["page.txt"])
+            self.assertNotIn("first-only", self.writer.invocations[-1][1])
+            edited = self.store.action("update_project", {"id": project["id"], "workspace_path": str(self.source)})
+            self.assertNotIn("dispatch_profile", edited)
+            self.assertNotIn("empty_start", edited)
+            self.change("continue", latest, text="只看这次", request_id="moved-blank")
+            self.assertEqual(self.wait(latest["id"])["status"], "Blocked")
+            self.assertEqual(len(self.writer.invocations), 2)
+
+    def test_blank_selection_and_stale_directory_fail_before_dispatch(self):
+        for change in ({"new_blank": True}, {"project_id": None, "new_blank": True, "runtime": "unknown"},
+                       {"project_id": None, "new_blank": True, "reference_ids": ["old"]},
+                       {"expected_workspace": "/different/path"}, {"project_id": None}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.create(**change)
+        self.assertEqual(len(self.store.all("project")), 1)
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.writer.invocations)
+
     def test_duplicate_failure_stops_and_legacy_approval_cannot_bypass(self):
         self.writer.scenario = "never"
         m = self.wait(self.create()["id"])

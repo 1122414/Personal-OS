@@ -87,7 +87,7 @@ function Toolbar() {
   const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
   const titles = { dialog: '和' + people[who].name + '的私聊', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
   const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
-  const projectName = current?.project_name || project?.name || '工作台'
+  const projectName = view === 'dispatch' ? '工作台' : current?.project_name || project?.name || '工作台'
   const panesOpen = layout.ids.length > 0
   const rightOptions = [...index.tasks.values()].filter(item => !layout.ids.includes(item.id))
   return <header className="s-toolbar">
@@ -139,7 +139,8 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const section = Object.hasOwn(sections, view) ? view : 'work'
   const active = index.tasks.get(layout.active)
   const mission = view === 'sessions' ? active?.mission : index.missions.get(target)
-  const project = index.projects.get(projectId) || data.projects.find(p => p.status === 'Active')
+  const activeProjectId = view === 'sessions' ? active?.project_id : view === 'summary' ? mission?.project_id : null
+  const project = index.projects.get(activeProjectId || projectId) || data.projects.find(p => p.status === 'Active')
 
   function go(next, options = {}) {
     setDrawer(false)

@@ -67,7 +67,7 @@ def git(root, *args):
 
 
 def source_files(root):
-    if not root.is_dir() or root == Path(root.anchor) or root == Path.home().resolve():
+    if not root.is_dir() or root.resolve() != root or root == Path(root.anchor) or root == Path.home().resolve():
         raise ValueError("不能使用这个项目目录")
     if not any(root.iterdir()):
         return "empty", []

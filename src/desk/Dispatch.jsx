@@ -49,7 +49,8 @@ export default function Dispatch() {
   const { data, assignment: args, project, lead, open, run, openMission, go } = useDesk()
   const agents = data.runtime.agents.filter(a => !a.remote)
   const projects = data.projects.filter(p => p.status === 'Active')
-  const [id, setId] = useState(args?.project || project?.id || '')
+  const existingBlank = projects.find(p => p.empty_start)
+  const [id, setId] = useState(args?.project || project?.id || (!projects.length ? 'new-blank' : ''))
   const [who, setWho] = useState(args?.lead || lead)
   const [goal, setGoal] = useState(args?.goal || '')
   const [constraints, setConstraints] = useState(args?.constraints || '')
@@ -65,16 +66,19 @@ export default function Dispatch() {
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const request = useRef({})
-  const current = projects.find(p => p.id === id) || (!id ? projects[0] : null)
+  const current = projects.find(p => p.id === id)
+  const createBlank = id === 'new-blank' && !existingBlank
+  const blank = createBlank || current?.empty_start
   function newProject() {
     open('project', null, p => { setId(p.id); setRefs([]); setRemember(false) })
   }
-  const prior = data.tasks.filter(t => t.project_id === current?.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
-  const ready = current?.workspace_path && goal.trim() && runtime && (mode === 'single' || peer)
+  const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
+  const ready = (blank || current?.workspace_path) && goal.trim() && runtime && (mode === 'single' || peer)
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
-    const payload = { remember_routes: remember, lead: who, goal: goal.trim(), project_id: current.id, mode, runtime, model, checks, constraints,
+    const payload = { remember_routes: remember, lead: who, goal: goal.trim(), mode, runtime, model, checks, constraints,
+      ...(createBlank ? { new_blank: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
       todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer, peer_model: peerModel }) }
     const body = JSON.stringify(payload)
     if (request.current.body !== body) request.current = { id: requestId(), body }
@@ -91,18 +95,21 @@ export default function Dispatch() {
       <div className="s-start">
         <textarea aria-label="任务目标" value={goal} placeholder="这次想达成什么？" onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required/>
         <div className="s-row">
-          <label className="s-inline-select"><I name="folder"/><select aria-label="所属项目" value={current?.id || ''} onChange={e => { setId(e.target.value); setRefs([]); setRemember(false) }} required>
-            <option value="" disabled>选择项目</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          <label className="s-inline-select"><I name="folder"/><select aria-label="所属项目" value={createBlank ? 'new-blank' : current?.id || ''} onChange={e => { setId(e.target.value); setRefs([]); setRemember(false) }} required>
+            <option value="" disabled>选择项目</option>
+            {!existingBlank && !args?.todo?.project_id && <option value="new-blank">从空白开始</option>}
+            {projects.map(p => <option key={p.id} disabled={!!args?.todo?.project_id && args.todo.project_id !== p.id} value={p.id}>{p.name}{p.empty_start && ' · 空白任务'}</option>)}
           </select></label>
           <Tool name="plus" label="新建项目" onClick={newProject} />
           <span className="s-spacer"/>
           <select value={who} aria-label="本次负责人" onChange={e => setWho(e.target.value)}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
         </div>
       </div>
-      {!current?.workspace_path ?
+      {blank ? <p className="s-muted s-source">使用全新的空白副本，不复制项目文件。{createBlank && '首次派发会创建「日常委派」项目。'}</p> : !current?.workspace_path ?
         <p className="s-tip"><button type="button" className="s-link" onClick={() => current ? open('project-edit', current) : newProject()}>
           {current ? '填写项目工作目录' : '新建一个项目'}</button>，选择干净的 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
+      {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
       {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
       <div className="s-row s-chapter"><h3>会话分工</h3>
         <select aria-label="协作方式" value={mode} onChange={e => setMode(e.target.value)}>{options.map(([key, label]) =>
@@ -128,7 +135,7 @@ export default function Dispatch() {
           onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
           <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
       <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
-        <span>记住{current ? '「' + current.name + '」' : '本项目'}的分工，下次可直接交给伙伴
+        <span>记住{createBlank ? '「日常委派」' : current ? '「' + current.name + '」' : '本项目'}的分工，下次可直接交给伙伴
           <small>仅记住通道、模型和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>
       <p className="s-muted">选定通道将收到目标、项目约定和引用结果，并可读取副本。自动分工会将目标与条件交给 Codex。按各通道当前登录配置运行，额度未知。</p>
     </div>

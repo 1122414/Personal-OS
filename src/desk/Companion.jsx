@@ -152,7 +152,11 @@ export default function Companion() {
               <time>{time(turn.finished_at)}</time></div>
             {turn.answer && <Markdown text={turn.answer}/>}
             {turn.status === 'Running' && !turn.answer && <p role="status">正在想…</p>}
-            {turn.status === 'Finished' && <button className="s-link s-faint" onClick={() => setRemember(turn.question.slice(0, 500))}>留作约定</button>}
+            {turn.status === 'Finished' && <div className="s-turn-actions">
+              <button className="s-link s-faint" onClick={() => setRemember(turn.question.slice(0, 500))}>留作约定</button>
+              {!discussion && turn.question.length <= 6000 && <button className="s-link s-faint"
+                onClick={() => start({ lead: who, goal: turn.question, fromChat: true })}>用我的话新建任务</button>}
+            </div>}
             {['Failed','Canceled','Interrupted'].includes(turn.status) && <div className="s-row s-muted">
               <span>{turn.error || (turn.status === 'Canceled' ? '已停止回复' : '上次回复中断')}</span>
               <button className="s-link" onClick={() => draft.edit(turn.question)}>放回输入框</button>
@@ -186,8 +190,8 @@ export default function Companion() {
           }} aria-label="想聊什么，或交给伙伴的目标"/>
         <div className="s-row"><Tool name="plus" label="新建项目" onClick={() => open('project', null, p => setProjectId(p.id))} />
           {activeProjects.length ? <label className="s-inline-select"><I name="folder"/><select aria-label="当前项目" value={project?.id || ''} onChange={e => setProjectId(e.target.value)}>
-            {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label> :
-            <button className="s-link" onClick={() => open('project', null, p => setProjectId(p.id))}>添加项目</button>}
+            {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}{p.empty_start && ' · 空白任务'}</option>)}</select></label> :
+            <span className="s-muted">从空白开始</span>}
           <span className="s-spacer"/>
           <button className="s-btn" disabled={busy && !turns.length} onClick={async () => {
             if (!draft.text.trim() || busy) return go('dialog', { who })

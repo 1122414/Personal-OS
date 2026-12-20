@@ -164,7 +164,7 @@ class ReviewMixin:
         if (old or {}).get("selection", {}).get("mode") == "review":
             raise ValueError("独立复核分工不能在精简试验中替换")
         if (candidate["status"] != "Accepted" or not trial_reason(parent) or parent["evidence"]["digest"] != trial["parent_digest"]
-                or project["status"] != "Active" or Path(project["workspace_path"]).expanduser().resolve() != Path(parent["source"])
+                or self._project_source(project) != parent["source"]
                 or (old or {}).get("version") != trial["profile"] or (old or {}).get("trial_id")
                 or any(candidate[field] != parent[field] for field in
                        ("project_id", "source", "base_sha", "base_digest", "goal", "constraints", "decisions", "checks"))):

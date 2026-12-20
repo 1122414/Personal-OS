@@ -289,7 +289,7 @@ export function Overview() {
         {m.messages?.map(msg => <p key={msg.revision}>第 {msg.revision} 版 · {msg.text}</p>)}
         {m.handoffs.map(h => <p key={h.at}>{time(h.at)} · {people[h.from].name}交给{people[h.to].name} · {h.note}</p>)}
         {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
-        <p className="s-muted s-source">{m.project_name} · {m.source} · {m.base_sha?.slice(0, 12) || '未建立基线'}</p>
+        <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
         {m.todo_id && <button className="s-link" onClick={() => go('todos')}>查看原待办</button>}
         {!m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
       </details>

@@ -415,6 +415,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 item[field] = str(p[field]).strip()
         if previous_path != item.get("workspace_path"):
             item.pop("dispatch_profile", None)
+            item.pop("empty_start", None)
         if item["status"] not in ("Active", "Paused", "Completed"):
             raise ValueError("项目状态无效")
         item["name"] = required_text(item["name"], "项目名称", 120)
