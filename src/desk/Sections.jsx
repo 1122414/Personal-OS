@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import Markdown from '../Markdown'
 import { todoOrder } from '../todos'
+import LocalCommands from './LocalCommands'
 import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
 import { labels, people, short, time } from './layout'
 
@@ -168,7 +169,7 @@ export function Settings() {
   }
   return <Page title="设置" icon="gear" crumbs="本机工作台"
     index={<>
-      {[['partners','私人伙伴','home'], ['channels','执行通道','split'], ['legacy','原有功能','library']].map(([key,label,icon]) =>
+      {[['partners','私人伙伴','home'], ['channels','执行通道','split'], ['local','本机指令','lock'], ['legacy','原有功能','library']].map(([key,label,icon]) =>
         <Row key={key} active={key === chosen} label={label} icon={icon} onClick={() => setChosen(key)}/>)}
     </>}>
     {chosen === 'partners' && <>{heading('私人伙伴')}
@@ -201,6 +202,7 @@ export function Settings() {
       </div>)}
       <p className="s-muted">Multica 保留在手动通道中，默认不参与目标调度。分栏在本机完成，无需启动 Orca。</p>
     </>}
+    {chosen === 'local' && <LocalCommands/>}
     {chosen === 'legacy' && <>{heading('原有功能')}
       {[['today','原版首页'],['tasks','手动派单与会话'],['review','手动审核'],['assistant','原版助手'],['settings','数据备份、恢复和更多设置']].map(([key,label]) =>
         <button className="s-line" key={key} onClick={() => navigate(key)}><span>{label}</span><I name="external"/></button>)}

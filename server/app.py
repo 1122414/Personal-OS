@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import mcp
 from .assistant import TOOLS
+from .command_bridge import CommandBridge
 from .partners import PARTNER_ACTIONS
 from .missions import MISSION_ACTIONS
 from .store import Store, local_day, stamp
@@ -265,7 +266,7 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
-            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS, "save_desk_view") and not self._owner_request():
+            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS, "save_desk_view", "configure_commands") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:
@@ -390,6 +391,8 @@ def serve(args, database: Path, session: str) -> None:
     if args.migrate_from and not preview:
         migrate_legacy_database(Path(args.migrate_from), database)
     store = Store(database)
+    if session:
+        store.command_bridge = CommandBridge(store)
     reports_root = "" if preview else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
     if reports_root and not store.get("settings", "settings").get("reports_root"):
         store.action("save_settings", {"reports_root": reports_root})

@@ -270,6 +270,9 @@
 .s-preview{display:block;max-height:72vh}
 
 /* Index and detail views */
+.s-local>p{margin-bottom:18px}
+.s-local>.s-line+p{margin-top:14px}
+.s-local code{overflow-wrap:anywhere}
 .s-columns{display:grid;grid-template-columns:clamp(207px,21.4vw,318px) minmax(0,1fr);height:100%}
 .s-columns.simple{grid-template-columns:minmax(0,1fr)}
 .s-columns .s-crumb span{color:var(--ink)}

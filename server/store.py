@@ -107,6 +107,7 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
         self._workers: dict[str, threading.Thread] = {}
         self._card_jobs: set[str] = set()
         self._stopping = False
+        self.command_bridge = None
         self._active_jobs = 0
         self._sync_lock = threading.Lock()
         self._trace_lock = threading.Lock()
@@ -123,6 +124,8 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
     def close(self) -> None:
         with self.lock:
             self._stopping = True
+            if self.command_bridge:
+                self.command_bridge.close()
             for timer in self._flush_timers.values():
                 timer.cancel()
             self._flush_timers.clear()
@@ -254,6 +257,8 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 "today_todos": self.today_todos(),
             }
             result["runtime"] = self.runtime_status(result["settings"])
+            if self.command_bridge:
+                result["command_bridge"] = self.command_bridge.view()
             for agent in result["runtime"]["agents"]:
                 recent = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"]
                                and agent["stamp"] and r.get("channel_stamp") == agent["stamp"]
@@ -357,6 +362,7 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 "delete_rule": self.delete_rule,
                 "save_settings": self.save_settings,
                 "save_desk_view": self.save_desk_view,
+                "configure_commands": self.configure_commands,
                 "propose_knowledge": self.propose_knowledge,
                 "approve_knowledge": self.approve_knowledge,
                 "start_agent": self.start_agent,
@@ -562,6 +568,8 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 if not original.execute("SELECT 1 FROM objects WHERE kind='settings' AND id='settings'").fetchone():
                     raise ValueError("备份缺少设置")
                 previous = self.create_backup({})
+                if self.command_bridge:
+                    self.command_bridge.close()
                 original.backup(self.db)
         except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
             raise ValueError("备份格式不可读取，未恢复") from exc
@@ -810,6 +818,11 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
         self.delete("personal_rule", item["id"])
         self.event("PersonalRuleDeleted", "personal_rule", item["id"])
         return {"deleted": item["id"]}
+
+    def configure_commands(self, p: dict[str, Any]) -> dict[str, Any]:
+        if not self.command_bridge or self._stopping:
+            raise ValueError("请在桌面工作台操作本机指令")
+        return self.command_bridge.configure(p)
 
     def save_desk_view(self, p: dict[str, Any]) -> dict[str, Any]:
         """Persist presentation only. A new WKWebView gets a different localhost origin."""
