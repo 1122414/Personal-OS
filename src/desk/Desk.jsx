@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useReducer, useState } from 'react'
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short } from './layout'
 import { DeskContext, I, Portrait, Status, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
@@ -120,7 +120,7 @@ function Toolbar() {
 export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const index = useMemo(() => indexDesk(data), [data])
   const lead = data.settings.partner_lead || 'qing'
-  const saved = useMemo(storedLayout, [])
+  const saved = useMemo(() => storedLayout() || data.settings.desk_view, [])
   const initial = data.missions.find(m => decisions.includes(m.status) || live.includes(m.status)) || data.missions[0]
   const [layout, sendLayout] = useReducer(panes, saved, value => restoreLayout(value, index.tasks))
   const [view, setView] = useState(() => layout.ids.length ? 'sessions' : initial ? 'summary' : 'welcome')
@@ -134,7 +134,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const [tab, setTab] = useState('sessions')
   const [search, setSearch] = useState('')
   const [following, setFollowing] = useState(null)
-  const [themed, setThemed] = useState(() => Boolean(images['Qing-Yan']) && localStorage.getItem('personal-os.art') !== 'off')
+  const [themed, setThemed] = useState(() => Boolean(images['Qing-Yan']) && (saved?.themed ?? true))
   const section = Object.hasOwn(sections, view) ? view : 'work'
   const active = index.tasks.get(layout.active)
   const mission = view === 'sessions' ? active?.mission : index.missions.get(target)
@@ -197,10 +197,20 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     if (!live.includes(current.status) || ids.length === 2) setFollowing(null)
   }, [following, index, view])
 
+  const viewState = JSON.stringify({ ids: layout.ids, active: layout.active || null, ratio: Math.round(layout.ratio), themed })
+  const stored = useRef(viewState)
   useEffect(() => {
-    try { localStorage.setItem(storageKey, JSON.stringify({ ids: layout.ids, active: layout.active, ratio: layout.ratio })) }
-    catch { /* Ephemeral WebViews can still keep the current layout in memory. */ }
-  }, [layout])
+    try { localStorage.setItem(storageKey, viewState) }
+    catch { /* The desktop database also remembers the last open panes. */ }
+    if (stored.current === viewState) return
+    const timer = setTimeout(async () => {
+      try {
+        await run('save_desk_view', JSON.parse(viewState), { quiet: true })
+        stored.current = viewState
+      } catch { /* Do not interrupt an in-flight session if a pane was archived. */ }
+    }, 220)
+    return () => clearTimeout(timer)
+  }, [viewState])
 
   useEffect(() => {
     function keys(e) {

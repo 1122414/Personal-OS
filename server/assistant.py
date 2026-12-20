@@ -69,6 +69,20 @@ def sdk_available() -> bool:
     return importlib.util.find_spec("deepseek_harness") is not None
 
 
+def key_present() -> bool:
+    """Showing the status never needs the value of the Keychain entry."""
+    if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
+        return False
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        return True
+    try:
+        found = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        return found.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
 def read_key() -> str:
     try:
         found = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
@@ -138,7 +152,7 @@ class AssistantMixin:
 
     def _key_present(self) -> bool:
         if self._has_key is None:
-            self._has_key = bool(read_key())
+            self._has_key = key_present()
         return self._has_key
 
     def stop_assistant(self) -> None:
@@ -181,6 +195,8 @@ class AssistantMixin:
         return {"session_id": settings["assistant_session"], "message": "已开始新对话"}
 
     def save_assistant_settings(self, p: dict[str, Any]) -> dict[str, Any]:
+        if os.environ.get("PERSONAL_OS_PREVIEW") == "1" and "api_key" in p:
+            raise ValueError("独立预览不会改动原版助手的钥匙串")
         settings = self.get("settings", "settings")
         if "model" in p:
             settings["assistant_model"] = _clip(p.get("model"), 80) or DEFAULT_MODEL
@@ -194,6 +210,8 @@ class AssistantMixin:
         return {"message": "助手设置已保存"}
 
     def _enqueue_assistant(self, prompt: str, shown: str, note: bool = False) -> dict[str, Any]:
+        if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
+            raise ValueError("独立预览未启用原版付费助手")
         if not sdk_available():
             raise ValueError("未安装 DeepSeek Harness：python3 -m pip install --pre deepseek-harness-sdk")
         if not self._key_present():

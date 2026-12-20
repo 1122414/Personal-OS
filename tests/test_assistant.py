@@ -150,7 +150,7 @@ class AssistantTests(AssistantBase):
         self.assertEqual(self.store.all("task"), [])
 
     def test_finished_assistant_task_returns_to_the_assistant(self):
-        with patch.object(assistant, "sdk_available", return_value=True), patch.object(assistant, "read_key", return_value="sk"), \
+        with patch.object(assistant, "sdk_available", return_value=True), patch.object(assistant, "key_present", return_value=True), \
              patch.object(Store, "_assistant_loop", lambda self: None):
             mine = self.store.action("create_task", {"title": "用户自己派", "project_id": self.project["id"], "runtime": "shell"})
             self.store.action("start_agent", {"task_id": mine["id"]})
@@ -175,13 +175,13 @@ class AssistantTests(AssistantBase):
     def test_sending_needs_the_sdk_and_a_key(self):
         with patch.object(assistant, "sdk_available", return_value=False), self.assertRaisesRegex(ValueError, "未安装"):
             self.store.action("send_assistant_message", {"text": "你好"})
-        with patch.object(assistant, "sdk_available", return_value=True), patch.object(assistant, "read_key", return_value=""), \
+        with patch.object(assistant, "sdk_available", return_value=True), patch.object(assistant, "key_present", return_value=False), \
              self.assertRaisesRegex(ValueError, "API Key"):
             self.store.action("send_assistant_message", {"text": "你好"})
         self.assertEqual(self.store.all("assistant_message"), [])
 
     def test_key_goes_to_keychain_and_is_validated(self):
-        with patch.object(assistant, "save_key") as save, patch.object(assistant, "read_key", return_value="sk-1"):
+        with patch.object(assistant, "save_key") as save, patch.object(assistant, "key_present", return_value=True):
             self.store.action("save_assistant_settings", {"api_key": " sk-1 ", "model": "deepseek-v4-pro"})
             save.assert_called_once_with("sk-1")
             with self.assertRaisesRegex(ValueError, "格式无效"):
@@ -190,6 +190,22 @@ class AssistantTests(AssistantBase):
         self.assertTrue(view["has_key"])
         self.assertEqual(view["model"], "deepseek-v4-pro")
         self.assertNotIn("sk-1", json.dumps(self.store.state(), ensure_ascii=False))
+
+    def test_workspace_does_not_request_secret_for_status_or_write_preview_credentials(self):
+        with patch.object(assistant, "read_key", side_effect=AssertionError("Unexpected secret read")), \
+             patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}), patch("server.assistant.subprocess.run") as command:
+            command.return_value.returncode = 0
+            self.assertTrue(self.store.assistant_view()["has_key"])
+            self.assertNotIn("-w", command.call_args.args[0])
+            self.assertEqual(command.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            with patch.dict(os.environ, {"PERSONAL_OS_PREVIEW": "1"}):
+                command.reset_mock()
+                self.assertFalse(assistant.key_present())
+                with self.assertRaisesRegex(ValueError, "独立预览"):
+                    self.store.action("save_assistant_settings", {"api_key": ""})
+                with self.assertRaisesRegex(ValueError, "独立预览"):
+                    self.store.action("send_assistant_message", {"text": "预览"})
+                command.assert_not_called()
 
     def test_interrupted_replies_are_marked_failed_on_restart(self):
         self.store.put("assistant_message", {"session_id": "s", "role": "assistant", "status": "running", "text": "", "tools": []})
@@ -216,7 +232,7 @@ class HarnessIntegrationTests(AssistantBase):
 
         fake = FakeModel(script)
         self.addCleanup(fake.close)
-        with patch.dict(os.environ, {"DEEPSEEK_BASE_URL": fake.url}), patch.object(assistant, "read_key", return_value="sk-fake"):
+        with patch.dict(os.environ, {"DEEPSEEK_BASE_URL": fake.url, "DEEPSEEK_API_KEY": "sk-fake"}), patch.object(assistant, "read_key", return_value="sk-fake"):
             reply = self.store.action("send_assistant_message", {"text": "继续这个项目"})
             for _ in range(600):
                 reply = self.store.get("assistant_message", reply["id"])
@@ -246,7 +262,7 @@ class HarnessIntegrationTests(AssistantBase):
     def test_conversation_continues_after_runtime_restart(self):
         fake = FakeModel(lambda body: ("text", "收到"))
         self.addCleanup(fake.close)
-        with patch.dict(os.environ, {"DEEPSEEK_BASE_URL": fake.url}), patch.object(assistant, "read_key", return_value="sk-fake"):
+        with patch.dict(os.environ, {"DEEPSEEK_BASE_URL": fake.url, "DEEPSEEK_API_KEY": "sk-fake"}), patch.object(assistant, "read_key", return_value="sk-fake"):
             self.assertEqual(self.send("第一句")["status"], "done")
             self.store._harness.close()
             self.store._harness = None

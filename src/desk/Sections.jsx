@@ -178,7 +178,7 @@ export function Settings() {
         <button className="s-link" onClick={() => go('dialog', { who: id })}>私聊与约定</button>
         {lead === id ? <small>主要伙伴</small> : <button className="s-btn" onClick={() => run('set_partner', { partner: id })}>设为主要伙伴</button>}</div>)}
       {images['Qing-Yan'] && <label className="s-line"><I name="home"/><span>晴砚居 · 本地插画主题</span>
-        <input type="checkbox" checked={themed} onChange={e => { setThemed(e.target.checked); localStorage.setItem('personal-os.art', e.target.checked ? 'on' : 'off') }}/></label>}
+        <input type="checkbox" checked={themed} onChange={e => setThemed(e.target.checked)}/></label>}
       <p className="s-muted">私聊通过本机 Codex 处理。对话和约定保存在本地数据库及其备份里，普通 JSON 导出不含这两类记录。</p>
       <button className="s-link" onClick={() => setChosen('channels')}>管理执行通道<I name="right"/></button>
     </>}

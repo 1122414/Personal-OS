@@ -356,6 +356,7 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
                 "update_rule": self.update_rule,
                 "delete_rule": self.delete_rule,
                 "save_settings": self.save_settings,
+                "save_desk_view": self.save_desk_view,
                 "propose_knowledge": self.propose_knowledge,
                 "approve_knowledge": self.approve_knowledge,
                 "start_agent": self.start_agent,
@@ -809,6 +810,23 @@ class Store(MissionMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, L
         self.delete("personal_rule", item["id"])
         self.event("PersonalRuleDeleted", "personal_rule", item["id"])
         return {"deleted": item["id"]}
+
+    def save_desk_view(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Persist presentation only. A new WKWebView gets a different localhost origin."""
+        ids, active, ratio, themed = p.get("ids"), p.get("active"), p.get("ratio"), p.get("themed")
+        if (not isinstance(ids, list) or len(ids) > 2 or not all(isinstance(k, str) for k in ids)
+                or len(set(ids)) != len(ids) or (active not in ids if ids else active is not None)
+                or type(ratio) is not int or not 32 <= ratio <= 68 or not isinstance(themed, bool)):
+            raise ValueError("工作台布局无效")
+        for key in ids:
+            task = self._existing("task", {"id": key})
+            if task.get("archived_at"):
+                raise ValueError("会话已归档，请刷新工作台")
+        view = {"ids": ids, "active": active, "ratio": ratio, "themed": themed}
+        settings = self.get("settings", "settings")
+        if settings.get("desk_view") != view:
+            self.put("settings", {**settings, "desk_view": view})
+        return view
 
     def save_settings(self, p: dict[str, Any]) -> dict[str, Any]:
         item = self.get("settings", "settings") or {"id": "settings", **DEFAULT_SETTINGS}

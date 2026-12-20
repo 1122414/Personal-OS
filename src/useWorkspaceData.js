@@ -39,8 +39,13 @@ export default function useWorkspaceData(onError) {
   }, [requests, onError])
 
   useEffect(() => {
-    const timer = setInterval(() => requests.refresh().catch(() => {}), activeMission ? 1500 : 30000)
-    return () => clearInterval(timer)
+    const reload = () => requests.refresh().catch(() => {})
+    window.addEventListener('personal-os-reopen', reload)
+    const timer = setInterval(reload, activeMission ? 1500 : 30000)
+    return () => {
+      window.removeEventListener('personal-os-reopen', reload)
+      clearInterval(timer)
+    }
   }, [requests, activeMission])
 
   useEffect(() => {

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import mimetypes
 import os
+import re
+import secrets
 import signal
+import sys
 import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -61,7 +67,26 @@ def migrate_legacy_database(source: Path, target: Path) -> bool:
     return True
 
 
-def make_handler(store: Store, static_root: Path):
+@contextmanager
+def database_owner(path: Path):
+    """One desktop or web server per database, including while recovering interrupted work."""
+    if path.expanduser().is_symlink():
+        raise RuntimeError("数据库路径不能是符号链接")
+    database = path.expanduser().resolve()
+    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = database.with_name(database.name + ".lock")
+    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("这个工作空间已在运行，请回到原窗口") from None
+        yield database
+    finally:
+        os.close(descriptor)
+
+
+def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
     class Handler(BaseHTTPRequestHandler):
         def _local_request(self, mutation: bool = False) -> bool:
             if not is_local_origin("http://" + self.headers.get("Host", "")):
@@ -73,6 +98,20 @@ def make_handler(store: Store, static_root: Path):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
                     return False
             return True
+
+        def _desktop_access(self, *, bootstrap=False) -> bool:
+            # WKWebView bootstraps once over an inherited pipe and keeps its cookie in memory.
+            # The browser build retains its existing local-only contract.
+            if not desktop_session:
+                return True
+            value = self.headers.get("X-Personal-OS-Session", "") if bootstrap else ""
+            if not value:
+                try:
+                    jar = SimpleCookie(self.headers.get("Cookie", ""))
+                    value = jar["pos_desk"].value if "pos_desk" in jar else ""
+                except CookieError:
+                    return False
+            return value.isascii() and secrets.compare_digest(value, desktop_session)
 
         def _owner_request(self) -> bool:
             # No cross-origin embedding or browser calls from a separate local website.
@@ -94,6 +133,9 @@ def make_handler(store: Store, static_root: Path):
                 self._json(403, {"error": "仅允许本机访问"})
                 return
             route = urlparse(self.path).path
+            if not self._desktop_access(bootstrap=route == "/"):
+                self._json(403, {"error": "请从对应的桌面窗口访问"})
+                return
             if route == "/api/state":
                 self._json(200, store.state())
                 return
@@ -196,6 +238,11 @@ def make_handler(store: Store, static_root: Path):
                 return
             body = target.read_bytes()
             self.send_response(200)
+            if desktop_session and route == "/":
+                self.send_header("Set-Cookie", "pos_desk=" + desktop_session + "; Path=/; HttpOnly; SameSite=Strict")
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
             self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -207,12 +254,18 @@ def make_handler(store: Store, static_root: Path):
                 return
             route = urlparse(self.path).path
             if route == "/mcp":
+                if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
+                    self._json(403, {"error": "独立预览未启用原版助手的 MCP 入口"})
+                    return
                 self._mcp()
+                return
+            if not self._desktop_access():
+                self._json(403, {"error": "请从对应的桌面窗口操作"})
                 return
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
-            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS) and not self._owner_request():
+            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS, "save_desk_view") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:
@@ -221,6 +274,8 @@ def make_handler(store: Store, static_root: Path):
                 if length < 0 or length > limit:
                     raise ValueError("请求内容过大")
                 data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError("操作参数必须是一个对象")
                 result = store.action(route.removeprefix("/api/action/"), data)
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
@@ -316,21 +371,36 @@ def main() -> None:
     parser.add_argument("--db", default=os.environ.get("PERSONAL_OS_DB", str(ROOT / "data" / "personal-os.sqlite3")))
     parser.add_argument("--ready-file", default="")
     parser.add_argument("--migrate-from", default="")
+    parser.add_argument("--desktop-session", action="store_true", help="Read a one-time WebView secret from stdin")
     args = parser.parse_args()
-    if args.migrate_from:
-        migrate_legacy_database(Path(args.migrate_from), Path(args.db))
-    store = Store(args.db)
-    reports_root = os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
+    session = sys.stdin.readline(100).strip() if args.desktop_session else ""
+    if args.desktop_session and not re.fullmatch(r"[0-9a-fA-F-]{72}", session):
+        parser.error("缺少桌面会话信息")
+    try:
+        with database_owner(Path(args.db)) as database:
+            serve(args, database, session)
+    except RuntimeError as exc:
+        parser.error(str(exc))
+
+
+def serve(args, database: Path, session: str) -> None:
+    preview = os.environ.get("PERSONAL_OS_PREVIEW") == "1"
+    if preview and database.exists() and database.stat().st_nlink != 1:
+        raise RuntimeError("预览数据库不能与其他文件共享内容")
+    if args.migrate_from and not preview:
+        migrate_legacy_database(Path(args.migrate_from), database)
+    store = Store(database)
+    reports_root = "" if preview else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
     if reports_root and not store.get("settings", "settings").get("reports_root"):
         store.action("save_settings", {"reports_root": reports_root})
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist"))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist", desktop_session=session))
     port = server.server_address[1]
     store.mcp_url = f"http://127.0.0.1:{port}/mcp"
     ready_file = Path(args.ready_file) if args.ready_file else None
     if ready_file:
         ready_file.write_text(str(port), encoding="ascii")
     stop = threading.Event()
-    if os.environ.get("PERSONAL_OS_DISABLE_AUTOMATION") != "1":
+    if not preview and os.environ.get("PERSONAL_OS_DISABLE_AUTOMATION") != "1":
         worker = threading.Thread(target=daily_automation, args=(store, stop), daemon=True)
         worker.start()
         threading.Thread(target=workspace_automation, args=(store, stop), daemon=True).start()
