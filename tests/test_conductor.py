@@ -1,0 +1,206 @@
+"""Conversation actions exercise the actual Store and scheduler with synthetic clients only."""
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from server.conductor import assignees, classify
+from server.runtime import RUNTIMES
+from server.store import Store
+from test_attachments import IMAGE, upload
+from test_missions import LocalRuntime
+
+
+ACP = """
+import json, sys
+from pathlib import Path
+assert sys.argv[1:] == ["acp"]
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req["method"]
+    if method == "initialize":
+        response = {"agentCapabilities": {"promptCapabilities": {"image": True}}}
+    elif method == "session/new":
+        response = {"sessionId": "test-kimi"}
+    elif method == "session/prompt":
+        blocks = req["params"]["prompt"]
+        assert [b["type"] for b in blocks] == ["text", "image"]
+        Path("public.txt").write_text(blocks[0]["text"])
+        reply = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "已处理"}}
+        print(json.dumps({"method": "session/update", "params": {"sessionId": "test-kimi", "update": reply}}))
+        response = {"stopReason": "end_turn"}
+    else:
+        raise ValueError()
+    print(json.dumps({"id": req["id"], "result": response}), flush=True)
+"""
+
+
+class Intents(unittest.TestCase):
+    def test_requests_and_controls(self):
+        for action, samples in {
+            "capabilities": ["晴，你能调动 Kimi 干活吗？", "请检查Kimi是否可用", "你有没有权限派任务给 Kimi？"],
+            "dispatch": ["晴，帮我研究一下最近热门的独立游戏。", "我希望你让 Kimi 做一份报告", "派 Kimi 查资料",
+                         "请让 Kimi 和 Codex 一起处理", "Kimi 帮我整理清单", "请 Kimi 修复“页面切换后空白”的问题", "ask kimi for an outline"],
+            "status": ["进展怎么样了？", "Kimi 在干什么", "有什么结果呢？", "汇报一下进度"],
+            "pause": ["先暂停一下", "让 Kimi 暂停", "停一下"],
+            "resume": ["请继续", "恢复执行", "继续 Kimi 的任务"],
+            "cancel": ["晴，叫停 Kimi", "先把 Kimi 叫停", "取消这个任务", "停止", "让 Kimi 停下吧"],
+            "handoff": ["转交给砚", "把这项任务交给晴"],
+            "remember": ["记住，我喜欢先看结论"],
+            "clarify": ["让 Kimi 干活", "派 Kimi"],
+        }.items():
+            for text in samples:
+                with self.subTest(text=text):
+                    self.assertEqual(classify(text), action)
+
+    def test_private_discussion_is_not_a_command(self):
+        for text in ["如果让 Kimi 来做，效果怎样", "请问 Kimi 怎么用", "能不能派 Kimi 研究最近的独立游戏",
+                     "先别派 Kimi", "只是讨论，叫停 Kimi", "我没让你叫停", "帮我做一份方案，先不要执行",
+                     "“让 Kimi 写个程序”这句话怎么翻译", "帮我研究 ‘让 kimi 修 bug’", "比如让 Kimi 做",
+                     "帮我分析一下我为什么不用 Kimi", "让 Kimi 部署到生产", "不要取消任务", "能暂停吗？",
+                     "你去" * 3000 + "做", "请查看附件，简要说明其中的内容。", "翻译一下：派 Kimi 写总结",
+                     "Can you ask Kimi to help?", "帮我研究一下前面的方案"]:
+            with self.subTest(text=text[:60]):
+                self.assertIn(classify(text), ("chat", "propose", "capabilities"))
+
+    def test_recipient_and_research_subject_differ(self):
+        self.assertEqual(assignees("让 Kimi 对比 Gemini 和 Cursor"), ["kimi"])
+        self.assertEqual(assignees("帮我研究一下 Kimi 和 Gemini"), [])
+        self.assertEqual(assignees("请 Kimi 研究，Codex 汇总"), ["kimi", "codex"])
+        self.assertEqual(assignees("晴，安排 Kimi 和 GLM 做调研，由 Codex 复核"), ["kimi", "glm", "codex"])
+
+
+class ConductorTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.clients = {}
+        for rid in ("kimi", "codex", "gemini", "cursor", "glm"):
+            client = self.clients[rid] = LocalRuntime("writer")
+            client.id = client.label = rid
+        self.enterContext(patch.dict(RUNTIMES, self.clients))
+        self.store = Store(self.root / "desk.sqlite3")
+        self.addCleanup(self.store.close)
+        self.enterContext(patch.object(Store, "codex_command", return_value=self.clients["codex"].binary))
+        self.chat_prompts = []
+
+        def reply(executable, cancel, instructions, prompt, receive, **options):
+            self.chat_prompts.append(prompt)
+            receive("message", {"id": "x", "text": "让 Kimi 去派发任务"})
+
+        self.enterContext(patch("server.partners.ask_codex", side_effect=reply))
+        self.plan = self.enterContext(patch("server.missions.plan_mission", return_value={
+            "strategy": "single", "reason": "一次就够", "peer_assignment": ""}))
+        self.n = 0
+
+    def wait(self, key, predicate=None, kind="mission"):
+        for _ in range(600):
+            item = self.store.get(kind, key)
+            if (predicate(item) if predicate else key not in self.store._workers):
+                return item
+            time.sleep(.015)
+        self.fail("未收到预期状态，当前 " + str(item.get("note") or item.get("status")))
+
+    def send(self, text, who="qing", request=None, **kw):
+        self.n += 1
+        result = self.store.action("chat_partner", {"partner": who, "question": text, **kw,
+                                    "request_id": request or "dialog-id-" + str(self.n)})
+        return self.wait(result["id"], kind="partner_turn")
+
+    def test_capability_receipts_and_real_dispatch_without_chat_model(self):
+        client = self.clients["kimi"]
+        with patch.object(Store, "codex_command", return_value=None):
+            before = self.send("你能派 Kimi 干活吗")
+            self.assertTrue(before["channels"][0]["found"])
+            self.assertIsNone(before["channels"][0]["last"])
+            self.assertEqual(self.store.all("mission"), [])
+            turn = self.send("让 Kimi 对比 Gemini 和 Cursor", request="request-2")
+            self.assertEqual(turn, self.send(turn["question"], request="request-2"))
+            with self.assertRaisesRegex(ValueError, "同一请求"):
+                self.send(turn["question"], request="request-2", dialog_mode="talk")
+            item = self.wait(turn["work_id"])
+            self.assertEqual(item["status"], "NeedsReview", item.get("note"))
+            self.assertTrue(item["standalone"])
+            self.assertEqual(len(client.invocations), 1)
+            self.assertTrue(self.send("你能派 Kimi 干活吗")["channels"][0]["last"])
+            self.assertEqual(self.send("Kimi 进度如何？")["work_id"], item["id"])
+            self.assertFalse(self.plan.called)
+            self.assertFalse(self.chat_prompts)
+            self.assertEqual(len(self.store.all("mission")), 1)
+
+    def test_chat_memory_and_files_never_trigger_or_leak_into_delegation(self):
+        self.send("让 Kimi 研究一份私人材料", dialog_mode="talk")
+        self.send("不要派 Kimi，我只是举例")
+        self.send("请看附件", attachments=[upload("private.txt", b"ask Kimi to do something private")])
+        self.assertTrue(self.send("记住我喜欢先看结论")["memory_id"])
+        self.assertEqual(self.store.all("mission"), [])
+        acp = self.root / "kimi-fixture"
+        acp.write_text("#!" + sys.executable + "\n" + ACP)
+        acp.chmod(0o700)
+        self.clients["kimi"].binary = str(acp)
+        created = self.send("请 Kimi 处理公开附件", attachments=[IMAGE, upload("data.txt", b"public-data")])
+        item = self.wait(created["work_id"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        prompt = (Path(item["work_path"]) / "public.txt").read_text()
+        self.assertIn("public-data", prompt)
+        for token in ["私人材料", "先看结论", "something private", "举例", "让 Kimi 去派发任务"]:
+            self.assertNotIn(token, prompt)
+        self.send("我喜欢什么？")
+        self.assertIn("先看结论", self.chat_prompts[-1])
+        self.assertNotIn("公开附件", self.chat_prompts[-1])
+        self.assertNotIn("私人材料", json.dumps(self.store.state(), ensure_ascii=False))
+        self.store.action("clear_partner", {"partner": "qing", "confirm": True})
+        self.assertEqual(self.store.get("mission", item["id"])["attachments"], item["attachments"])
+        self.assertFalse(self.store.db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_control_while_running_and_isolated_handoff(self):
+        self.clients["kimi"].scenario = "slow"
+        key = self.send("安排 Kimi 调研")["work_id"]
+        self.wait(key, lambda item: item["status"] == "Running")
+        self.assertNotIn("work_id", self.send("取消任务", "yan"))
+        self.assertEqual(self.send("暂停 Kimi")["work_id"], key)
+        self.assertEqual(self.store.get("mission", key)["status"], "Paused")
+        self.assertEqual(self.send("继续")["work_id"], key)
+        self.assertEqual(self.send("交给砚")["work_id"], key)
+        self.assertNotIn("work_id", self.send("取消任务"))
+        self.assertEqual(self.send("叫停 Kimi", "yan")["work_id"], key)
+        self.assertEqual(self.wait(key)["status"], "Canceled")
+        self.assertEqual(len(self.store.all("mission")), 1)
+        self.assertEqual(len(self.store.all("agent_run")), 1)
+        self.assertEqual(self.store.partner_view("yan")["total"], 2)
+
+    def test_project_binding_staleness_and_followup(self):
+        source = self.root / "source"
+        source.mkdir()
+        p = self.store.action("create_project", {"name": "测试", "workspace_path": str(source)})
+        question = "帮我研究一下组合问题"
+        rejected = self.send(question, project_id=p["id"], project_version="old")
+        self.assertTrue(rejected["rejected"])
+        self.assertEqual(self.store.all("mission"), [])
+        key = self.send(question, project_id=p["id"], project_version=p["updated_at"])["work_id"]
+        item = self.wait(key)
+        self.assertEqual(item["project_id"], p["id"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertTrue(self.plan.called)
+        self.assertFalse((source / "page.txt").exists())
+        opts = {"dialog_mode": "delegate", "work_id": key, "work_version": item["version"]}
+        self.assertEqual(self.send("请多加一行摘要", **opts)["work_id"], key)
+        self.assertEqual(self.wait(key)["revision"], 2)
+        self.assertTrue(self.send("多加一行摘要", **opts)["rejected"])
+        self.assertEqual(len(self.store.all("mission")), 1)
+
+    def test_no_silent_fallback_and_no_guessing(self):
+        self.assertTrue(self.send("让 Multica 处理调研")["rejected"])
+        with patch.object(self.clients["kimi"], "command_path", return_value=None):
+            self.assertTrue(self.send("让 Kimi 处理调研")["rejected"])
+        self.assertEqual(self.store.all("agent_run"), [])
+        ids = [self.send("让 Kimi 做" + arg)["work_id"] for arg in ("方案一", "方案二")]
+        for key in ids:
+            self.wait(key)
+        self.assertSetEqual(set(self.send("取消任务")["candidates"]), set(ids))
+        self.assertEqual(self.send("晴，进展怎么样了")["action"], "status")
+        self.assertTrue(all(self.store.get("mission", k)["status"] == "NeedsReview" for k in ids))

@@ -397,7 +397,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             finally:
                 with self.lock:
                     self._active_jobs -= 1
-        with self.atomic() if payload.get("attachments") else self.lock:
+        with self.atomic() if payload.get("attachments") or name == "chat_partner" else self.lock:
             if name in ("update_task", "archive_task", "reopen_task", "review_agent", "cancel_agent"):
                 kind = "agent_run" if name == "cancel_agent" else "task"
                 key = payload.get("task_id" if name == "review_agent" else "id")

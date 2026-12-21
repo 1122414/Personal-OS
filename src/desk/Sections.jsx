@@ -210,7 +210,7 @@ export function Settings() {
         {lead === id ? <small>主要伙伴</small> : <button className="s-btn" onClick={() => run('set_partner', { partner: id })}>设为主要伙伴</button>}</div>)}
       {images['Qing-Yan'] && <label className="s-line"><I name="home"/><span>晴砚居 · 本地插画主题</span>
         <input type="checkbox" checked={themed} onChange={e => setThemed(e.target.checked)}/></label>}
-      <p className="s-muted">私聊通过本机 Codex 处理。对话和约定保存在本地数据库及其备份里，普通 JSON 导出不含这两类记录。</p>
+      <p className="s-muted">闲聊通过本机 Codex 处理，对话和约定保存在本机。委派的内容、附件和任务结果会另存在工作台，清空对话不会删除任务。</p>
       <button className="s-link" onClick={() => setChosen('channels')}>管理执行通道<I name="right"/></button>
     </>}
     {chosen === 'channels' && <>{heading('执行通道')}

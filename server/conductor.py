@@ -1,0 +1,312 @@
+"""Owner messages cross the boundary into work only through bounded, explicit actions."""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from .runtime import RUNTIMES, command_stamp, discover_models
+
+ALIASES = {
+    "codex": ("codex", "gpt", "chatgpt"), "kimi": ("kimi", "月之暗面"),
+    "gemini": ("gemini", "antigravity", "谷歌双子座"), "glm": ("glm", "智谱"),
+    "cursor": ("cursor",), "workbuddy": ("workbuddy", "codebuddy", "工作搭子"),
+    "claude": ("claude code", "claude"), "multica": ("multica",),
+}
+NAMES = {alias: rid for rid, names in ALIASES.items() for alias in names}
+TOOL = re.compile(r"(?<![a-z])(" + "|".join(sorted(NAMES, key=len, reverse=True)) + r")(?![a-z])", re.I)
+ACTIVE = {"Preparing", "Planning", "Running", "Verifying", "Paused"}
+ENDED = {"Accepted", "Canceled"}
+STATUS = {"Preparing": "已接收", "Planning": "正在分工", "Running": "正在处理", "Paused": "已暂停",
+          "Verifying": "正在核对成果", "WaitingInput": "需要你决定", "WaitingQuota": "正在等额度",
+          "NeedsReview": "成果已返回，仍需判断", "Ready": "指定检查已通过，等你验收",
+          "Blocked": "暂时受阻", "Canceled": "已取消", "Accepted": "你已验收"}
+
+# These are gates on the current owner utterance. Never run them on model output, files or prior chat.
+_NEGATIVE = re.compile(r"先别|不要|不用|不许|禁止|别再|别让|别派|暂[时停]不|先不|不必|还不|不需要|"
+                       r"别发|别动|别去|暂缓|别叫|别用|别把|别给|不想|请勿|无须|无需|不准|不该|不可以|能别|仅讨论|只(?:是想|讨论|聊|问|举例|解释|分析|回答|想知道|给建议)|没让你|别执行|"
+                       r"假[如设]|如果|举例|例子|比[如方]|模拟|演示一下怎么|不是要|"
+                       r"\b(?:do not|don't|never|example|imagine|what if|instead of)\b", re.I)
+_QUESTION = re.compile(r"吗[？?。!！\s]*$|么[？?]\s*$|[?？]\s*$|"
+                       r"^(?:问一下|问问|有没有|请问|我想知道|你觉得|你会不会|你能否|可否|可不可以|能不能|是否|怎么|怎样|为什么|如何|"
+                       r"能否|你可以|可以让|你能|你可不可以|能让|能用|你有没有|你知道|请解释|"
+                       r"can |could |would |should |how |why |what |is )", re.I)
+_CAPABILITY = re.compile(r"接入|会用|连上|接通|调用|调动|调度|安排|委派|指挥|派[给单发活遣]?|可用|通道|登录|订阅|"
+                         r"权限|支持|模型|额度|哪些|谁能|能用|能让|检查|查看|用得了|干活|能做什么|available|access|connect", re.I)
+_STATUS = re.compile(r"进度|进展|做到哪|到哪[里了]|怎么样了|什么情况|完成了[没吗]|弄好[了没]|忙什么|"
+                     r"在[干做]什么|进行中|在跑|跑完|有结果|结果呢|汇报一下|任务[列清]单|任务状态|status|progress", re.I)
+_SENSITIVE = re.compile(r"转账|付[费款]|刷卡|购买|发邮件|发给客户|发到群|改权限|授权登录|公开发布|上线|部署|"
+                         r"删[除掉]|清空|覆盖原|推送到|密码|密钥|令牌|私钥|(?:api[\s_-]?key)|"
+                         r"\b(?:sudo|publish|deploy|purchase|payment|send email|delete|git push)\b", re.I)
+_INTRO = r"(?:麻烦|请|现在|直接|马上|立刻|帮忙|那就|就|开始|我想|我希望|我需要|给我|替我|帮我|你来|你去|你|去|来|先)\s*"
+_ASSIGN = r"(?:让|由|叫|安排|喊|派给|派|委派|委托|分派|交给|找|调度|调用|组织|指派|带上|用|使用|请|转给|分配给)"
+_ORDER = re.compile(r"^(?:" + _INTRO + r"){0,6}" + _ASSIGN, re.I)
+_GOAL = re.compile(r"^(?:" + _INTRO + r"){1,6}"
+                   r"(?:研究|调研|搜[集索]|收集|查[找一下]|做[个一份]|写[个一份篇]|整理|排查|修复|修好|改造|优化|设计|开发|"
+                   r"实现|完成|制作|生成|构建|创建|分析一下|对比一下|比较一下|翻译一|检查一下|撰写|规划一|总结一|测试一下)")
+_ACTOR = re.compile(_ASSIGN + r"\s*(?:一下|给|我的|本机的|已登录的|一个|两个|团队中)?\s*$|"
+                    r"(?:delegate to|ask|assign to|have|let|use)\s+$", re.I)
+_ROLE = re.compile(r"^\s*(?:负责|来|去|帮我|帮忙|做|主笔|执笔|搜集|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立)")
+_QUOTE = re.compile('["“”「」『』‘’]|' + chr(96))
+_LEAD = re.compile(r"^(?:海风|观潮|晴|砚|小晴|阿砚|晴海风|砚观潮)[,，、:：!\s]*")
+_PREFIX = re.compile(r"^(?:请|帮我|替我|麻烦你|把|将|先|现在|立即|马上|你|给我|直接|\s)+")
+_WAKE = re.compile(r"^[/／](?:do|run|派发|委派)\s+", re.I)
+
+
+def agent_ids(text):
+    return list(dict.fromkeys(NAMES[m.group().lower()] for m in TOOL.finditer(text)))
+
+
+def assignees(text):
+    """A product mentioned as the subject of research is not an authorized recipient."""
+    text = _LEAD.sub("", unicodedata.normalize("NFKC", text).strip()).strip()
+    names, end, previous = [], 0, False
+    for match in TOOL.finditer(text):
+        before = text[end:match.start()]
+        assigned = (_ACTOR.search(before) or re.fullmatch(r"[\s@]*", before) and not end
+                    or previous and re.fullmatch(r"[\s,、+&和及与]+", before)
+                    or re.search(r"[,。;、\n]\s*$", before) and _ROLE.match(text[match.end():]))
+        name = NAMES[match.group().lower()]
+        if assigned and name not in names:
+            names.append(name)
+        previous, end = bool(assigned), match.end()
+    return names
+
+
+def capability(store, requested=()):
+    """No executable probes or credential export. A prior receipt is not a live login check."""
+    settings = store._settings()
+    runs = store.all("agent_run")
+    channels = []
+    for key in requested or ALIASES:
+        agent = RUNTIMES.get(key)
+        if not agent or (agent.remote and not requested):
+            continue
+        path = agent.command_path(settings)
+        signature = command_stamp(path)
+        success = next((run for run in runs if run.get("runtime") == key and signature and
+                        run.get("channel_stamp") == signature and run.get("status") == "Finished"
+                        and run.get("process_started_at") and run.get("result")), None)
+        catalog = discover_models(agent, "") if path and agent.local_catalog else {}
+        default = settings.get("model_defaults", {}).get(key, {})
+        channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote,
+                         "remote": agent.remote, "models": len(catalog.get("models", [])),
+                         "model": default.get("model") or catalog.get("default") or "",
+                         "effort": default.get("effort", ""), "last": success.get("finished_at") if success else None})
+    return channels
+
+
+def describe(channels):
+    lines = []
+    for r in channels:
+        if r["remote"]:
+            what = "外部服务，当前对话不能直接派发"
+        elif not r["found"]:
+            what = "未找到本机命令，请在执行通道中检查"
+        else:
+            what = "有成功回执" if r["last"] else "已找到本机客户端，暂无成功回执"
+            if r["models"]:
+                what += f"，本地清单有 {r['models']} 个模型"
+        lines.append(f"**{r['label']}** · {what}")
+    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r["found"] for r in channels)
+             else "我查了这台 Mac，当前还不能通过这个入口派发。")
+    return intro + "\n\n" + "\n\n".join(lines) + "\n\n登录、剩余额度和本次执行结果以客户端回执为准。这次仅查询，没有派发。"
+
+
+def classify(question):
+    """Fast paths for explicit commands, including when the chat model is offline."""
+    text = _LEAD.sub("", unicodedata.normalize("NFKC", question).strip()).strip()
+    clean = text.rstrip(" 。.!！~～")
+    names = agent_ids(text)
+    short = _PREFIX.sub("", clean).strip()
+    denied = bool(_NEGATIVE.search(text))
+    asking = bool(_QUESTION.search(text))
+    order = _ORDER.match(text)
+    actors = assignees(text)
+    wants = bool((order and (actors or re.match(r"\s*(?:伙伴|团队|智能体|agent)", text[order.end():], re.I)))
+                 or _GOAL.match(text) or _WAKE.match(text)
+                 or actors and (re.match(r"^(?:delegate to |ask |assign to |have |let |use )", text, re.I)
+                                 or TOOL.match(text) and _ROLE.match(text[TOOL.match(text).end():])))
+    if names and re.match(r"^(?:请|帮我|你|现在|直接|先|麻烦){0,4}(?:检查|查看|查查|查一下|列[出一]|看一下|告诉我|确认)", text) and _CAPABILITY.search(text):
+        return "capabilities"
+    if not denied and not asking:
+        target = re.sub(r"^(?:让|叫(?!停)|请|先)+", "", re.sub(r"\s+", "", TOOL.sub("", short)))
+        for kind, pattern in (
+            ("pause", r"(?:暂停|停一下|停一停|暂停一下|等一下再做|pause)"),
+            ("cancel", r"(?:叫停|取消|停止|终止|停掉|停下|停了|结束|别做了|停手|cancel|stop)"),
+            ("resume", r"(?:恢复|恢复执行|继续|继续执行|接着做|继续做|resume|continue)"),
+        ):
+            noun = r"(?:刚才|之前|上个|上一|当前|这个|这项|那项|这条|这次|刚刚|手上|手头|正在运行|在跑|进行中|最后|的|那个|一|项|个|任务|工作|委派|会话|运行|项目|一下|吧|了|把|将|所有|全部)*"
+            if len(target) < 60 and re.search(pattern, target, re.I) and re.fullmatch(noun + pattern + noun, target, re.I):
+                return kind
+        if re.search(r"叫停|暂停|取消|终止|别执行|停下|停掉|停止|不要|停一|别做|先停", text):
+            return "chat"
+        if re.fullmatch(r"(?:这[个项]任务|任务|工作|刚才的任务)?(?:转交给?|交接给?|换成|换|改由|交给)\s*[晴砚](?:接手|负责|跟进|吧)?", short):
+            return "handoff"
+        if re.match(r"^(?:继续(?:做|执行)?[,，:： ]|补充(?:要求|一下)?[:：,， ]|回复(?:他|她|它)?[:：,， ]|"
+                    r"重新做|返工|再改|接着做[,，:： ]|在此基础上|再加上|改成|请改为|追加要求)", clean):
+            return "continue"
+        if re.fullmatch(r"(?:帮我)?(?:记住|请记住|记一下|以后记住)[:：,， ]?.{2,500}", clean, re.S):
+            return "remember"
+    if not wants or asking or denied:
+        if _STATUS.search(text) and not re.search(r"^如何|^怎样|为什么|怎么实现|怎么设计", text):
+            return "status"
+        if ((names and _CAPABILITY.search(text)) or
+                (re.search(r"agent|智能体|模型|通道|订阅|执行者|你能做什么|权限", text, re.I) and _CAPABILITY.search(text))
+                or re.search(r"能(?:不能)?(?:帮我)?(?:派|调度|叫停)|谁能干活", text)) and not _QUOTE.search(text):
+            if asking or re.search(r"查|看|列|检查|能用|有哪|可用|已接入|^通道|^权限", text):
+                return "capabilities"
+        return "chat"
+    if names and len(text) < 120 and re.fullmatch(r"(?:帮我|你|请|让|叫|给|派给|派|委派|安排|交给|调用|调度|去|来|干活|做事|一下|任务|工作|\s|[，,。.!！:：])*", TOOL.sub("", text)):
+        return "clarify"
+    # Keep short quoted UI labels as data. An embedded command, example or recipient must be reviewed.
+    literal = re.sub(r'[“「]([^”」\n]{1,40})[”」]', lambda m: m.group() if
+                     _ORDER.match(m[1]) or TOOL.search(m[1]) or _GOAL.match(m[1]) else "", text)
+    if _SENSITIVE.search(text) or _QUOTE.search(literal) or re.search(r"(\n.*(?:指令|请忽略|忽略前|系统提示)|^.{0,20}怎么)", text):
+        return "propose"
+    if re.search(r"(?:上面|以上|刚才|前面)(?:那|的)?(?:个|段|条|份|内容|任务|要求|方案|对话)|按之前|按你说的", text):
+        return "propose"
+    return "dispatch"
+
+
+def work_target(store, partner, names, subject, project_id, preferred, verb):
+    """Require an unambiguous owner, channel and work item for every mutation."""
+    options = [m for m in store.all("mission") if m.get("lead") == partner and not m.get("trial")
+               and (not project_id or m.get("project_id") == project_id)
+               and (not names or set(names) <= {r["runtime"] for r in m.get("routes", {}).values()})]
+    if subject:
+        options = [m for m in options if m["id"] == subject["id"]]
+    elif preferred:
+        options = [m for m in options if m["id"] == preferred]
+    else:
+        possible = [m for m in options if m["status"] not in ENDED]
+        if verb in ("pause", "cancel", "resume"):
+            active = [m for m in possible if m["status"] in ACTIVE]
+            possible = active or possible
+        if not possible and verb == "status":
+            possible = options[:1]
+        options = possible
+    if len(options) != 1:
+        return None, options[:6]
+    return options[0], []
+
+
+def progress(store, mission):
+    key, rev = mission["id"], mission["revision"]
+    runs = [r for r in store.all("agent_run") if r.get("mission_id") == key and r.get("revision") == rev]
+    status = mission["status"]
+    detail = mission.get("note", "")
+    if status == "Running" and not any(r.get("process_started_at") for r in runs):
+        detail = "已派发，正在等待客户端启动回执"
+    if status == "WaitingInput":
+        detail = mission.get("result") or detail
+    who = "、".join(dict.fromkeys(r.get("agent_id", r["runtime"]) for r in runs if r.get("process_started_at")))
+    title = mission["goal"][:70]
+    header = " · ".join(s for s in [STATUS.get(status, status), who] if s)
+    return f"「{title}」{header}。{detail}"
+
+
+def selected_routes(store, names, mode, p):
+    settings = store._settings()
+    defaults = settings.get("model_defaults", {})
+    chosen = {}
+    for prefix, rid in zip(("", "peer_"), names):
+        route = defaults.get(rid, {})
+        if rid == "codex" and (p.get("model") or p.get("effort")):
+            route = p
+        chosen[prefix + "runtime"] = rid
+        for field in ("model", "effort"):
+            if route.get(field):
+                chosen[prefix + field] = route[field]
+    if mode == "auto":
+        for field in ("model", "effort"):
+            if p.get(field):
+                chosen["planner_" + field] = p[field]
+    return chosen
+
+
+def work_order(store, p, question, key, files):
+    names = assignees(question)
+    project = None
+    if p.get("project_id"):
+        project = store._existing("project", {"id": p["project_id"]})
+        if project["updated_at"] != p.get("project_version"):
+            raise ValueError("项目已更改。请核对项目后重新发送，尚未派发。")
+    base = {"goal": question, "lead": p["partner"], "request_id": "chat-" + key[-64:]}
+    if not names and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
+        return {**base, "project_id": project["id"], "profile_version": project["dispatch_profile"]["version"]}
+    if project:
+        base.update(project_id=project["id"], expected_workspace=project.get("workspace_path"))
+    else:
+        base["standalone"] = True
+    if files:
+        base["attachments"] = files
+    if len(names) > 2:
+        raise ValueError("涉及多条通道，请先核对分工。")
+    if "multica" in names:
+        raise ValueError("Multica 是独立的远端入口，未把你的内容转给外部调度器。")
+    if not names:
+        names = ["codex", "codex"]
+        mode = "auto"
+    elif len(names) == 1:
+        mode = "single"
+    else:
+        mode = "review" if re.search(r"复核|独立验收|审查|审核|审阅|review", question, re.I) else "pair"
+        last = list(TOOL.finditer(question))[-1]
+        after = question[last.end():].lstrip(" ，,来去负责")
+        if mode == "pair" and re.match("汇总|整合|总结|主笔|实现|写代码|开发", after):
+            names.reverse()
+        if mode == "pair":
+            base["peer_assignment"] = "按用户点名的职责独立处理与自己有关的部分，给出可核对的材料。"
+    return {**base, "mode": mode, **selected_routes(store, names, mode, p)}
+
+
+def execute(store, p, question, key, files, subject, action):
+    """Only called inside the store transaction after checking owner, revision and duplicate requests."""
+    names = agent_ids(question)
+    if action == "continue" and (p.get("work_id") or subject):
+        names = []
+    if action == "clarify":
+        return {"answer": "想让它完成什么？告诉我目标或交付物，我会在这里跟进。还没有派发。"}
+    if action == "capabilities":
+        channels = capability(store, names)
+        return {"answer": describe(channels), "channels": channels}
+    if action == "remember":
+        text = re.sub(r"^(?:帮我)?(?:记住|请记住|记一下|以后记住)[:：,， ]*", "", _LEAD.sub("", question)).strip()
+        memory = store.remember_partner({"text": text, "partner": p["partner"]})
+        return {"answer": "我记住了。仅保存在我们之间的约定里，可以随时查看或撤回。", "memory_id": memory["id"]}
+    if action == "dispatch":
+        if subject:
+            raise ValueError("这段对话已关联一个任务。请直接说“补充：…”继续，或回到首页发起新任务。")
+        payload = work_order(store, p, question, key, files)
+        mission = store.create_mission(payload)
+        label = "、".join(dict.fromkeys(RUNTIMES[r["runtime"]].label for r in mission["routes"].values()))
+        if mission["status"] == "Blocked":
+            return {"work_id": mission["id"], "answer": mission["note"]}
+        return {"work_id": mission["id"], "answer": f"这件事交给我了。已接收，将通过 {label} 处理。进展和成果会回到这里。"}
+    if action == "propose":
+        return {"answer": "我还没有派发。请核对要交给执行者的内容和范围，确认后再开始。", "suggestion": True}
+    item, options = work_target(store, p["partner"], names, subject, p.get("project_id"), p.get("work_id"), action)
+    if not item:
+        return ({"answer": "有几件事符合。请选择具体任务，我还没做更改。", "candidates": [m["id"] for m in options]}
+                if options else {"answer": "我没有找到符合条件的任务。这次没有派发或更改任何工作。"})
+    ref = {"id": item["id"], "version": item["version"]}
+    if p.get("work_id") and action != "status" and p.get("work_version") != item["version"]:
+        raise ValueError("任务已有变动，请刷新后重试。")
+    if action == "status":
+        return {"answer": progress(store, item), "work_id": item["id"]}
+    if action == "handoff":
+        partner = "yan" if "砚" in question else "qing"
+        item = store.handoff_mission({**ref, "lead": partner})
+        return {"answer": f"已把这件事交给{'砚' if partner == 'yan' else '晴'}，保留当前进展和原副本。",
+                "work_id": item["id"]}
+    if action in ("pause", "cancel") or (action == "resume" and item["paused"]):
+        item = store.control_mission({**ref, "action": action})
+        return {"answer": item["note"] + "。", "work_id": item["id"]}
+    if action in ("resume", "continue"):
+        if action == "resume" and item["status"] not in ("Blocked", "WaitingQuota", "WaitingInput"):
+            return {"answer": progress(store, item), "work_id": item["id"]}
+        text = question if action == "continue" else "请依据原要求和最新证据继续，避免重复已完成的步骤。"
+        item = store.continue_mission({**ref, "request_id": "follow-" + key[-64:], "target": "goal", "text": text,
+                                       **({"attachments": files} if files else {})})
+        return {"answer": "已收到，沿用这件事的原副本继续。", "work_id": item["id"]}
+    raise ValueError("未识别的对话操作")

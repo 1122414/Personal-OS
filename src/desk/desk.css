@@ -197,7 +197,7 @@
 .s-chat-foot .s-row{padding:7px 0 18px;border-top:1px solid var(--line)}
 .s-chat-foot .s-row>.s-chat-picker{margin-right:auto;flex:1 1 350px}
 .s-chat-picker{display:flex;gap:12px;align-items:center;min-width:0;max-width:100%;font-size:13px;color:var(--muted)}
-.s-chat-picker>span:first-child{flex:none}
+.s-chat-picker>span:not(.model-fields){flex:none}
 .s-chat-picker .model-fields,.s-next-model{width:min(100%,370px);min-width:0}
 .s-chat-picker .model-fields{flex:0 1 370px}
 .s-welcome .s-chat-picker{margin:9px 0 0}
@@ -496,4 +496,40 @@
   .s-tabs,.s-compact-tabs{background:#223132}
   .s-start,.s-editor{border-color:var(--border)}
   .s-people i{background:#75c9ac}
+}
+
+/* An inline receipt belongs to its conversation, even after handoff. */
+.s-desk .s-chat-mode{flex:none;padding-left:0;border:0;background-color:transparent;color:var(--accent);font-weight:600}
+.s-desk .s-chat-scope{display:flex;flex-wrap:wrap;gap:0 6px;align-items:center;justify-content:flex-start;margin:-9px 0 8px}
+.s-chat-scope .s-inline-select{display:flex;align-items:center;min-width:0;max-width:70%}
+.s-chat-scope .s-inline-select select{min-width:0;max-width:200px;border:0;color:var(--muted);font-size:13px}
+.s-chat-scope small{margin-left:auto}
+.s-desk .s-receipt{margin:12px 0 22px;border-left:2px solid var(--accent);padding:3px 0 4px 19px}
+.s-receipt-title,.s-receipt-runs,.s-receipt-tools,.s-desk .s-work-choice{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.s-desk .s-receipt-title{justify-content:space-between;margin-bottom:3px}
+.s-receipt-title .s-link{font-size:15px;text-align:left;overflow-wrap:anywhere;min-width:0}
+.s-receipt-tools,.s-receipt-tools .s-actions{margin:0;gap:8px 16px}
+.s-receipt-tools .s-link{font-size:13px}
+.s-desk .s-receipt-tools{margin-top:14px}
+.s-receipt .s-receipt-note{color:var(--muted);font-size:14px;margin:7px 0;white-space:pre-wrap}
+.s-desk .s-receipt details>summary{cursor:pointer;color:var(--accent);font-size:14px;margin-top:9px}
+.s-desk .s-work-choice{width:100%;padding:9px 0;border-bottom:1px solid var(--line);color:var(--accent);text-align:left}
+.s-work-choice small{margin-left:auto}
+@media(max-width:760px){
+  .s-desk .s-chat-picker{flex-wrap:wrap;gap:4px 10px}
+  .s-desk .s-chat-picker .model-fields{flex:1 0 100%;max-width:100%}
+  .s-chat-scope small{margin-left:0}
+  .s-chat-foot .s-row{flex-wrap:wrap;gap:5px 14px}
+  .s-desk .s-receipt{padding-left:12px}
+}
+
+.s-desk .s-receipt-title .s-link{white-space:normal;max-width:100%}
+.s-desk .s-receipt-title .s-link svg{flex:none}
+@media(max-width:650px){
+  .s-chat-foot .s-chat-picker>span:not(.model-fields){display:none}
+  .s-chat-foot .s-row>.s-chat-picker{flex:1 1 224px}
+  .s-chat-foot .s-chat-picker .model-fields{flex:1 1 175px}
+  .s-chat-foot .s-chat-scope{margin-bottom:5px}
+  .s-chat-foot .s-chat-scope small{font-size:11px}
+  .s-chat-foot .s-row{padding-bottom:10px}
 }

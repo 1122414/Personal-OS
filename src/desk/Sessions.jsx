@@ -40,7 +40,7 @@ function Artifact({ mission, name, close }) {
   </Sheet>
 }
 
-function Proof({ mission, compact = false }) {
+export function Proof({ mission, compact = false }) {
   const [preview, setPreview] = useState(null)
   const [zoom, setZoom] = useState(null)
   const evidence = mission.evidence
@@ -96,7 +96,7 @@ function Run({ run, task, latest }) {
   </article>
 }
 
-function Control({ mission, compact = false }) {
+export function Control({ mission, compact = false }) {
   const { run, openMission } = useDesk()
   const [confirm, setConfirm] = useState(null)
   const active = live.includes(mission.status)

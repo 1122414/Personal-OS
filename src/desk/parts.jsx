@@ -103,6 +103,14 @@ export function useDraft(id) {
     const key = requestId()
     setDrafts(items => ({ ...items, [id]: { ...items[id], text, id: key } }))
   }
+  function bind(target) {
+    const key = requestId()
+    setDrafts(items => ({ ...items, [id]: { ...items[id], target, id: key, mode: target ? 'delegate' : 'auto', projectId: '' } }))
+  }
+  function setMode(mode) {
+    const key = requestId()
+    setDrafts(items => ({ ...items, [id]: { ...items[id], mode, id: key } }))
+  }
   function choose(choice) {
     const key = requestId()
     setDrafts(items => ({ ...items, [id]: { ...items[id], choice, id: key } }))
@@ -119,15 +127,16 @@ export function useDraft(id) {
     setDrafts(items => {
       if (items[id] !== item) return items
       const next = { ...items }
-      delete next[id]
+      if (item?.mode === 'talk') next[id] = { mode: 'talk', choice: item.choice }
+      else delete next[id]
       return next
     })
   }
-  return { text: item?.text || '', request: item?.id, choice: item?.choice, choose, edit, sent,
+  return { text: item?.text || '', request: item?.id, mode: item?.mode || 'auto', setMode, target: item?.target, bind, choice: item?.choice, choose, edit, sent,
     projectId: item?.projectId || '', assignProject, files: item?.files || [], attach }
 }
 
-export function Editor({ draft, placeholder, onSend, disabled, stop, extra, supportsFiles = true }) {
+export function Editor({ draft, placeholder, onSend, disabled, stop, extra, supportsFiles = true, maxLength = 4000 }) {
   const field = useRef(null)
   const inFlight = useRef(false)
   const [sending, setSending] = useState(false)
@@ -149,7 +158,7 @@ export function Editor({ draft, placeholder, onSend, disabled, stop, extra, supp
     {extra}
     {upload.tray}
     {upload.picker}
-    <textarea ref={field} rows={1} maxLength={4000} placeholder={draft.files.length ? '添加说明，留空将简要概括附件。' : placeholder}
+    <textarea ref={field} rows={1} maxLength={maxLength} placeholder={draft.files.length ? '添加说明，留空将简要概括附件。' : placeholder}
       aria-label={placeholder} value={draft.text}
       onChange={e => draft.edit(e.target.value)} onKeyDown={e => {
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit() }

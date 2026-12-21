@@ -85,7 +85,7 @@ function Toolbar() {
   }, [menu])
   const active = index.tasks.get(layout.active)
   const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
-  const titles = { attention: '等你处理', dialog: '和' + people[who].name + '的私聊', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
+  const titles = { attention: '等你处理', dialog: '与' + people[who].name + '对话', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
   const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
   const projectName = ['dispatch', 'attention'].includes(view) ? '工作台' : current?.project_name || project?.name || '工作台'
   const panesOpen = layout.ids.length > 0
