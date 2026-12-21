@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react'
 import ModelField from '../ModelField'
 import { modelDefault, routeChoices } from '../modelChoice'
 import { people, requestId } from './layout'
-import { I, StudioArt, Tool, useDesk } from './parts'
+import { I, ProjectPicker, StudioArt, Tool, useDesk } from './parts'
 
 const options = [
   ['single', '独立完成', '只派一个会话，完成后核对文件条件。'],
@@ -53,11 +53,10 @@ function CheckRow({ check, set, remove }) {
 }
 
 export default function Dispatch() {
-  const { data, assignment: args, project, lead, open, run, openMission, go } = useDesk()
+  const { data, assignment: args, lead, open, run, openMission, go } = useDesk()
   const agents = data.runtime.agents.filter(a => !a.remote)
   const projects = data.projects.filter(p => p.status === 'Active')
-  const existingBlank = projects.find(p => p.empty_start)
-  const [id, setId] = useState(args?.project || project?.id || (!projects.length ? 'new-blank' : ''))
+  const [id, setId] = useState(args?.todo?.project_id || args?.project || '')
   const [who, setWho] = useState(args?.lead || lead)
   const [goal, setGoal] = useState(args?.goal || '')
   const [constraints, setConstraints] = useState(args?.constraints || '')
@@ -76,19 +75,16 @@ export default function Dispatch() {
   const inFlight = useRef(false)
   const request = useRef({})
   const current = projects.find(p => p.id === id)
-  const createBlank = id === 'new-blank' && !existingBlank
-  const blank = createBlank || current?.empty_start
-  function newProject() {
-    open('project', null, p => { setId(p.id); setRefs([]); setRemember(false) })
-  }
+  const standalone = id === ''
+  function selectProject(value) { setId(value); setRefs([]); setRemember(false) }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
-  const ready = (blank || current?.workspace_path) && goal.trim() && runtime && (mode === 'single' || peer)
+  const ready = (standalone || current?.empty_start || current?.workspace_path) && goal.trim() && runtime && (mode === 'single' || peer)
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
     const payload = { remember_routes: remember, lead: who, goal: goal.trim(), mode, runtime, checks, constraints,
       ...routeChoices(mode, model, peerModel, planner),
-      ...(createBlank ? { new_blank: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
+      ...(standalone ? { standalone: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
       todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer }) }
     const body = JSON.stringify(payload)
     if (request.current.body !== body) request.current = { id: requestId(), body }
@@ -105,19 +101,16 @@ export default function Dispatch() {
       <div className="s-start">
         <textarea aria-label="任务目标" value={goal} placeholder="这次想达成什么？" onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required/>
         <div className="s-row">
-          <label className="s-inline-select"><I name="folder"/><select aria-label="所属项目" value={createBlank ? 'new-blank' : current?.id || ''} onChange={e => { setId(e.target.value); setRefs([]); setRemember(false) }} required>
-            <option value="" disabled>选择项目</option>
-            {!existingBlank && !args?.todo?.project_id && <option value="new-blank">从空白开始</option>}
-            {projects.map(p => <option key={p.id} disabled={!!args?.todo?.project_id && args.todo.project_id !== p.id} value={p.id}>{p.name}{p.empty_start && ' · 空白任务'}</option>)}
-          </select></label>
-          <Tool name="plus" label="新建项目" onClick={newProject} />
+          <ProjectPicker label="所属项目" value={id} onChange={selectProject} locked={!!args?.todo?.project_id} disabled={busy}/>
           <span className="s-spacer"/>
           <select value={who} aria-label="本次负责人" onChange={e => setWho(e.target.value)}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
         </div>
       </div>
-      {blank ? <p className="s-muted s-source">使用全新的空白副本，不复制项目文件。{createBlank && '首次派发会创建「日常委派」项目。'}</p> : !current?.workspace_path ?
-        <p className="s-tip"><button type="button" className="s-link" onClick={() => current ? open('project-edit', current) : newProject()}>
-          {current ? '填写项目工作目录' : '新建一个项目'}</button>，选择干净的 Git 仓库根目录或空目录。</p> :
+      {standalone ? <p className="s-muted s-source">为这次任务单独建一个空目录。不会创建项目，也不带入项目文件或约定。</p> :
+        !current ? <p className="s-tip">原项目已不可用。请重新选择项目或返回新建任务。</p> :
+        current.empty_start ? <p className="s-muted s-source">交付归入「{current.name}」。每次任务从空目录开始，沿用项目约定。</p> :
+        !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
+          填写项目工作目录</button>，选择干净的 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
       {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
       {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
@@ -147,10 +140,10 @@ export default function Dispatch() {
         {prior.map(t => <label key={t.id}><input type="checkbox" checked={refs.includes(t.id)} disabled={!refs.includes(t.id) && refs.length >= 3}
           onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
           <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
-      <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
-        <span>记住{createBlank ? '「日常委派」' : current ? '「' + current.name + '」' : '本项目'}的分工，下次可直接交给伙伴
-          <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>
-      <p className="s-muted">选定通道将收到目标、项目约定和引用结果，并可读取副本。自动分工会将目标与条件交给 Codex。按各通道当前登录配置运行，额度未知。</p>
+      {current && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
+        <span>记住「{current.name}」的分工，下次可直接交给伙伴
+          <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>}
+      <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{mode === 'auto' && '自动分工会将目标与条件交给 Codex。'}按各通道当前登录配置运行，额度未知。</p>
     </div>
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
       <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : '派给两个会话'}</button></div></footer>

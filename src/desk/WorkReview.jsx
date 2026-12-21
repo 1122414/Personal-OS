@@ -76,7 +76,7 @@ export function TrialNote({ mission }) {
   const [confirm, setConfirm] = useState(false)
   const profile = project?.dispatch_profile
   const applied = profile?.trial_id === mission.id
-  const canUse = mission.status === 'Accepted' && !profile?.trial_id && profile?.selection.mode !== 'review'
+  const canUse = project && mission.status === 'Accepted' && !profile?.trial_id && profile?.selection.mode !== 'review'
     && (profile?.version ?? null) === mission.trial.profile
   return <div className="s-tip s-trial"><b>单会话试验 · {mission.trial.reason}</b>
     <p>原任务 {mission.trial.calls} 次调用，本次 {mission.calls} 次，仍需核对交付质量。此结果只适用于这一例。</p>

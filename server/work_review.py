@@ -145,11 +145,13 @@ class ReviewMixin:
             return exists
         self._unchanged_delivery(parent)
         writer = parent["routes"]["writer"]
-        profile = (self.get("project", parent["project_id"]) or {}).get("dispatch_profile")
+        project = self.get("project", parent["project_id"]) if parent["project_id"] else None
+        profile = (project or {}).get("dispatch_profile")
         comparison = {"parent": parent["id"], "base_sha": parent["base_sha"], "base_digest": parent["base_digest"],
                       "reason": reason, "calls": parent["calls"], "profile": (profile or {}).get("version"),
                       "parent_digest": parent["evidence"]["digest"]}
         return self.create_mission({"project_id": parent["project_id"], "request_id": request, "lead": parent["lead"],
+                                    "standalone": parent.get("standalone", False),
                                     "goal": parent["goal"], "constraints": parent["constraints"], "checks": parent["checks"],
                                     "mode": "single", **route_fields(writer)},
                                    trial=(parent, comparison))

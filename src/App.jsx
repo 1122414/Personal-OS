@@ -54,6 +54,39 @@ function TaskAgent({ item, agents, settings }) {
   </>
 }
 
+function ProjectFields({ item, editing }) {
+  const [name, setName] = useState(item.name || '')
+  const [path, setPath] = useState(item.workspace_path || '')
+  const [error, setError] = useState('')
+  const picker = window.webkit?.messageHandlers?.chooseProjectDirectory
+  async function choose() {
+    setError('')
+    try {
+      const folder = await picker.postMessage({})
+      if (!folder) return
+      setPath(folder)
+      setName(previous => previous.trim() ? previous : folder.split('/').filter(Boolean).at(-1) || '')
+    } catch {
+      setError('暂时无法打开访达，请手动填写路径。')
+    }
+  }
+  const details = <>
+    <Field label="项目说明"><textarea name="description" rows={3} defaultValue={item.description || ''}/></Field>
+    <Field label="当前阶段"><input name="stage" defaultValue={item.stage || '规划中'}/></Field>
+    {editing && <Field label="状态"><select name="status" defaultValue={item.status}><option value="Active">进行中</option><option value="Paused">已暂停</option><option value="Completed">已完成</option></select></Field>}
+  </>
+  return <>
+    <Field label="项目名称"><input name="name" value={name} onChange={e => setName(e.target.value)} maxLength={120} required autoFocus/></Field>
+    <div className="project-directory">
+      <Field label="本地工作目录（可选）"><input name="workspace_path" value={path} onChange={e => setPath(e.target.value)} placeholder="/path/to/repository"/></Field>
+      {picker && <Button type="button" onClick={choose}>选择文件夹…</Button>}
+    </div>
+    <p className="project-help">{error || (path.trim() ? '工作台会从干净的 Git 仓库或空目录建立副本。' :
+      editing && !item.empty_start ? '未设置目录的旧项目需要补充工作目录才能派发。' : '留空也能派发。任务归入此项目，每次从独立的空目录开始。')}</p>
+    {editing ? details : <details className="project-details"><summary>项目说明与阶段</summary>{details}</details>}
+  </>
+}
+
 function FormModal({ modal, data, run, close }) {
   const item = modal.value || {}
   const kind = modal.kind
@@ -81,6 +114,7 @@ function FormModal({ modal, data, run, close }) {
       operation = 'update_todo'; payload = { id: item.id, title: values.title, note: values.note, project_id: values.project_id || null, priority: values.priority }
     } else if (kind === 'project' || kind === 'project-edit') {
       operation = editing ? 'update_project' : 'create_project'
+      if (!editing && !values.workspace_path.trim()) payload.empty_start = true
       if (editing) payload.id = item.id
     } else if (kind === 'decision' || kind === 'decision-edit') {
       operation = editing ? 'update_decision' : 'create_decision'
@@ -122,7 +156,7 @@ function FormModal({ modal, data, run, close }) {
       {item.long_item_id && <p className="muted">来自阶段事项：{data.long_items?.find(entry => entry.id === item.long_item_id)?.title || '已删除的事项'}</p>}
       <Button type="button" variant="danger" onClick={async () => { if (window.confirm(`删除待办「${item.title}」？删除后无法恢复。`)) { const result = await run('delete_todo', { id: item.id }); if (result) close() } }}>删除待办</Button>
     </>}
-    {(kind === 'project' || kind === 'project-edit') && <><Field label="项目名称"><input name="name" defaultValue={item.name || ''} required autoFocus /></Field><Field label="项目说明"><textarea name="description" rows={3} defaultValue={item.description || ''} /></Field><Field label="当前阶段"><input name="stage" defaultValue={item.stage || '规划中'} /></Field>{editing && <Field label="状态"><select name="status" defaultValue={item.status}><option value="Active">进行中</option><option value="Paused">已暂停</option><option value="Completed">已完成</option></select></Field>}<Field label="本地工作目录（派给 Agent 执行时使用，可选）"><input name="workspace_path" defaultValue={item.workspace_path || ''} placeholder="/path/to/repository" /></Field></>}
+    {(kind === 'project' || kind === 'project-edit') && <ProjectFields item={item} editing={editing}/>}
     {(kind === 'decision' || kind === 'decision-edit') && <><Field label="决策标题"><input name="title" defaultValue={item.title || ''} required autoFocus /></Field><Field label="决定内容"><textarea name="content" rows={4} defaultValue={item.content || ''} required /></Field><Field label="原因"><textarea name="reason" rows={2} defaultValue={item.reason || ''} /></Field>{!editing && <Field label="所属项目"><select name="project_id" defaultValue={item.project_id || ''}><option value="">无项目</option>{data.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></Field>}{editing && <Field label="状态"><select name="status" defaultValue={item.status}><option value="Active">有效</option><option value="Superseded">已替代</option><option value="Archived">已归档</option></select></Field>}</>}
     {kind === 'pulse' && <Field label="项目脉搏"><textarea name="pulse" rows={6} defaultValue={item.pulse || ''} required autoFocus /></Field>}
     {kind === 'log-edit' && <><Field label="今日工作记录"><textarea name="summary" rows={12} defaultValue={item.summary} required autoFocus /></Field>{item.stale && <label><input type="checkbox" name="acknowledge_events" required />我已对照当日时间线核对新增事件</label>}</>}

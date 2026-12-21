@@ -42,7 +42,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
       <div className="s-filter"><I name="search" size={15}/><input id="global-command" placeholder={tasks ? '查找任务' : '查找会话'} aria-label="查找任务与会话"
         value={search} onKeyDown={e => { if (e.key === 'Escape') setSearch('') }} onChange={e => setSearch(e.target.value)} />
         <Tool name={search ? 'close' : 'plus'} label={search ? '清空搜索' : '分派新任务'} onClick={() => search ? setSearch('') : start()} /></div>
-      <div className="s-scroll">{items.map(group => <div key={group.items[0].project_id} className="s-group">
+      <div className="s-scroll">{items.map(group => <div key={group.items[0].project_id ?? ':none'} className="s-group">
         <div className="s-subtitle">{group.project}</div>
         {group.items.map(item => {
           const slot = layout.ids.indexOf(item.id)
@@ -75,7 +75,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
 }
 
 function Toolbar() {
-  const { view, lead, go, who, mission, project, layout, index, openMission, start, sendLayout, setDrawer, selectTask } = useDesk()
+  const { view, lead, go, who, mission, project, assignment, layout, index, openMission, start, sendLayout, setDrawer, selectTask } = useDesk()
   const [menu, setMenu] = useState(false)
   useEffect(() => {
     if (!menu) return
@@ -111,7 +111,7 @@ function Toolbar() {
           <button onClick={() => go('work')}>返回工作台</button>
         </div></>}
       </div>}
-      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go('work')}>取消</button> :
+      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work')}>取消</button> :
         <button className="s-btn primary" onClick={() => start()}><I name="plus" size={16}/>新任务</button>}
     </div>
   </header>
@@ -156,7 +156,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const [target, setTarget] = useState(initial?.id)
   const [who, setWho] = useState(lead)
   const [discussion, setDiscussion] = useState(null)
-  const [projectId, setProjectId] = useState(() => data.projects.find(p => p.status === 'Active')?.id || '')
+  const [projectId, setProjectId] = useState('')
   const [drafts, setDrafts] = useState({})
   const [assignment, setAssignment] = useState(null)
   const [drawer, setDrawer] = useState(false)
@@ -168,8 +168,9 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const section = Object.hasOwn(sections, view) ? view : 'work'
   const active = index.tasks.get(layout.active)
   const mission = view === 'sessions' ? active?.mission : index.missions.get(target)
-  const activeProjectId = view === 'sessions' ? active?.project_id : view === 'summary' ? mission?.project_id : null
-  const project = index.projects.get(activeProjectId || projectId) || data.projects.find(p => p.status === 'Active')
+  const activeProjectId = view === 'sessions' ? active?.project_id : view === 'summary' ? mission?.project_id :
+    view === 'projects' ? projectId : null
+  const project = index.projects.get(activeProjectId)
 
   function go(next, options = {}) {
     setDrawer(false)
@@ -188,7 +189,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   }
 
   function start(options = {}) {
-    setAssignment({ ...options, lead: options.lead || (view === 'dialog' ? who : lead), project: options.project || project?.id })
+    setAssignment({ ...options, origin: view === 'dispatch' ? assignment?.origin : view, lead: options.lead || (view === 'dialog' ? who : lead) })
     go('dispatch', { keep: true })
   }
 

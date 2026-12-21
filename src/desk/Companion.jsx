@@ -3,7 +3,7 @@ import Markdown from '../Markdown'
 import ModelField from '../ModelField'
 import { choiceLabel, modelDefault } from '../modelChoice'
 import { labels, people, routeLabel, short, time } from './layout'
-import { Editor, I, Portrait, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
+import { Editor, I, Portrait, ProjectPicker, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
 
 function useConversation(who) {
   const [state, setState] = useState(null)
@@ -81,13 +81,14 @@ function Memory({ who, state, reload, close, initial }) {
 }
 
 export default function Companion() {
-  const { data, lead, who: selected, go, view, project, setProjectId, start, run, open, themed, openMission, discussion, index } = useDesk()
+  const { data, lead, who: selected, go, view, start, run, themed, openMission, discussion, index } = useDesk()
   const who = view === 'welcome' ? lead : selected
   const { state, error, reload } = useConversation(who)
   const person = people[who]
   const subject = index.missions.get(discussion)
   const invalid = !!discussion && subject?.lead !== who
   const draft = useDraft('private:' + who + (discussion ? ':' + discussion : ''))
+  const project = index.projects.get(draft.projectId)
   const profile = project?.status === 'Active' && project.dispatch_profile
   const route = routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
@@ -103,14 +104,13 @@ export default function Companion() {
   const busy = sending || state?.busy
   const thread = view === 'dialog' && (!!discussion || turns.length > 0 || busy)
   const current = data.missions.find(item => item.lead === who && !['Accepted', 'Canceled'].includes(item.status))
-  const activeProjects = data.projects.filter(p => p.status === 'Active')
   const hour = new Date().getHours()
   const greeting = hour < 5 ? '夜深了' : hour < 12 ? '早' : hour < 18 ? '下午好' : '晚上好'
   const nickname = data.settings.nickname?.trim()
   useEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [turns, thread])
-  const prepare = () => start({ lead: who, goal: draft.text.trim(), planner: choice, onDispatched: draft.sent })
+  const prepare = () => start({ lead: who, project: draft.projectId, goal: draft.text.trim(), planner: choice, onDispatched: draft.sent })
   const picker = <div className="s-chat-picker">
     <span>私聊 · Codex</span>
     <ModelField compact runtime="codex" agent={data.runtime.agents.find(a => a.id === 'codex')}
@@ -199,10 +199,8 @@ export default function Companion() {
             }
           }} aria-label="想聊什么，或交给伙伴的目标"/>
         {picker}
-        <div className="s-row"><Tool name="plus" label="新建项目" onClick={() => open('project', null, p => setProjectId(p.id))} />
-          {activeProjects.length ? <label className="s-inline-select"><I name="folder"/><select aria-label="当前项目" value={project?.id || ''} onChange={e => setProjectId(e.target.value)}>
-            {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}{p.empty_start && ' · 空白任务'}</option>)}</select></label> :
-            <span className="s-muted">从空白开始</span>}
+        <div className="s-row">
+          <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
           <span className="s-spacer"/>
           <button className="s-btn" disabled={busy && !turns.length} onClick={async () => {
             if (!draft.text.trim() || busy) return go('dialog', { who })

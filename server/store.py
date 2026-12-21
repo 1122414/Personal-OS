@@ -399,11 +399,15 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             return dispatch[name](payload)
 
     def create_project(self, p: dict[str, Any]) -> dict[str, Any]:
+        workspace = (p.get("workspace_path") or "").strip()
+        if p.get("empty_start") is True and workspace:
+            raise ValueError("空白项目不能同时指定工作目录")
         item = self.put("project", {
             "name": required_text(p.get("name"), "项目名称", 120),
             "description": (p.get("description") or "").strip()[:2000],
             "status": "Active", "stage": (p.get("stage") or "规划中").strip()[:120],
-            "pulse": "", "workspace_path": (p.get("workspace_path") or "").strip(),
+            "pulse": "", "workspace_path": workspace,
+            **({"empty_start": True} if p.get("empty_start") is True else {}),
         })
         self.event("ProjectCreated", "project", item["id"], item["id"], {"name": item["name"]})
         return item

@@ -97,11 +97,12 @@ export function panes(state, action) {
 export function grouping(items, projects, search) {
   const groups = new Map()
   for (const item of items) {
-    const project = projects.get(item.project_id)?.name || '未归类'
+    const project = item.project_id == null ? '不关联项目' : projects.get(item.project_id)?.name || '未归类'
     const text = [project, item.title, item.goal, item.mission?.goal, item.agent_id].filter(Boolean).join(' ')
     if (!text.toLowerCase().includes(search.trim().toLowerCase())) continue
-    if (!groups.has(item.project_id)) groups.set(item.project_id, { project, items: [] })
-    groups.get(item.project_id).items.push(item)
+    const key = item.project_id ?? null
+    if (!groups.has(key)) groups.set(key, { project, items: [] })
+    groups.get(key).items.push(item)
   }
   return [...groups.values()]
 }

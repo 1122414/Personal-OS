@@ -38,6 +38,27 @@ export function Tool({ name, label, onClick, children, ...props }) {
   return <button className="s-tool" title={label} aria-label={label} type="button" onClick={onClick} {...props}><I name={name} />{children}</button>
 }
 
+export function ProjectPicker({ label, value, onChange, locked = false, disabled = false }) {
+  const { data, open } = useDesk()
+  const projects = data.projects.filter(p => p.status === 'Active')
+  const missing = value && !projects.some(p => p.id === value)
+  function add() { open('project', null, p => onChange(p.id)) }
+  return <>
+    <label className="s-inline-select"><I name="folder"/>
+      <select aria-label={label} value={value} disabled={disabled || locked}
+        onChange={e => e.target.value === ':add' ? add() : onChange(e.target.value)}>
+        {!locked && <option value="">不关联项目</option>}
+        {!locked && <option value=":add">＋ 添加项目…</option>}
+        {missing && <option disabled value={value}>原项目不可用</option>}
+        {projects.length > 0 && <optgroup label="进行中的项目">
+          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </optgroup>}
+      </select>
+    </label>
+    {!locked && <Tool name="plus" label="添加项目" onClick={add} disabled={disabled}/>}
+  </>
+}
+
 export function Portrait({ who, small = false }) {
   const { themed } = useDesk()
   const url = themed && images['Qing-Yan']
@@ -84,6 +105,10 @@ export function useDraft(id) {
     const key = requestId()
     setDrafts(items => ({ ...items, [id]: { ...items[id], choice, id: key } }))
   }
+  function assignProject(projectId) {
+    const key = requestId()
+    setDrafts(items => ({ ...items, [id]: { ...items[id], projectId, id: key } }))
+  }
   function sent() {
     setDrafts(items => {
       if (items[id] !== item) return items
@@ -92,7 +117,8 @@ export function useDraft(id) {
       return next
     })
   }
-  return { text: item?.text || '', request: item?.id, choice: item?.choice, choose, edit, sent }
+  return { text: item?.text || '', request: item?.id, choice: item?.choice, choose, edit, sent,
+    projectId: item?.projectId || '', assignProject }
 }
 
 export function Editor({ draft, placeholder, onSend, disabled, stop, extra }) {

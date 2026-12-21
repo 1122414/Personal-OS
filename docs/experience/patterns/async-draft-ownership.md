@@ -31,3 +31,8 @@ Verified once in 8 deterministic cases in [workspace-requests.test.js](../../../
 ## A visible peer answer can arrive before the writer finishes (2026-12-21)
 
 A browser check saw a completed peer message, typed a follow-up and pressed Return while the writer was still integrating. The draft remained unsent. Treat the enabled send control as the condition for delivery, keep the draft by session, and explain why it is still waiting. Do not silently auto-send after the user may have changed their mind. Verified once in the browser at `6b4ba8e`, including Return during work, explicit send when ready, and unchanged writer evidence. See [Sessions](../../../src/desk/Sessions.jsx) and [P03](../../mission/verification.md).
+## The selected project belongs to the draft (2026-12-21)
+
+A first-project fallback made independent work impossible whenever the user already had registered projects. The previous empty-start action still registered a project. The main composer now stores an explicit selection per partner draft. Starting a task without a project requires a distinct scope checked by the server. Clearing the selection removes references and saved routing. Project-linked tasks keep their original scope.
+
+Browser verification initially showed Cancel navigating to a previously opened session. Returning to the dispatch origin preserved the current text and project on retest. Also verified adding and canceling a project, switching back to independent work with registered projects, and independent native execution against a local reply. [Mission tests](../../../tests/test_missions.py) cover rejection of conflicting inputs and continuation after restart. Drafts remain in memory only.

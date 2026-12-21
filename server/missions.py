@@ -185,6 +185,10 @@ class MissionMixin:
         return str(source)
 
     def _require_project(self, item):
+        if item.get("standalone") is True:
+            if item["project_id"] is not None or item["source"] is not None or item["decisions"] or item["references"]:
+                raise ValueError("独立任务不能使用项目资料")
+            return
         project = self.get("project", item["project_id"])
         if self._project_source(project) != item["source"]:
             raise ValueError("项目路径或状态已改变，请核对目标归属")
@@ -196,6 +200,13 @@ class MissionMixin:
             if existing["request_digest"] != self._request_digest(p):
                 raise ValueError("相同请求编号对应不同目标")
             return existing
+        if not isinstance(p.get("standalone", False), bool):
+            raise ValueError("请选择是否关联项目")
+        if p.get("standalone"):
+            if (p.get("project_id") is not None or p.get("new_blank") or p.get("reference_ids")
+                    or p.get("remember_routes") or "expected_workspace" in p or "profile_version" in p):
+                raise ValueError("独立任务不能关联项目、目录、项目分工或会话引用")
+            return self._create_for_project(key, None, p, trial=trial)
         if p.get("new_blank") is True:
             if trial or p.get("project_id") or p.get("reference_ids") or p.get("profile_version"):
                 raise ValueError("空白任务不接收其他项目或会话引用")
@@ -212,13 +223,14 @@ class MissionMixin:
         goal = required_text(p.get("goal"), "目标", 6000)
         settings = self._settings()
         lead = partner_id(p.get("lead", settings["partner_lead"]))
-        source = self._project_source(project)
+        project_id = project["id"] if project else None
+        source = self._project_source(project) if project else None
         if "expected_workspace" in p and project.get("workspace_path") != p["expected_workspace"]:
             raise ValueError("项目工作目录已变化，请核对后再派发")
         if source and self._workspace_busy(Path(source)):
             raise ValueError("原目录有任务在运行，请等待结束后再复制")
         quick = p.get("profile_version")
-        profile = project.get("dispatch_profile")
+        profile = project.get("dispatch_profile") if project else None
         if quick is not None:
             if (not profile or quick != profile["version"] or profile["source"] != source
                     or set(p) - {"project_id", "request_id", "goal", "lead", "profile_version"}):
@@ -249,11 +261,11 @@ class MissionMixin:
         todo_id = p.get("todo_id") or None
         if todo_id:
             todo = self._existing("todo", {"id": todo_id})
-            if todo.get("archived_at") or todo.get("done_at") or todo.get("project_id") not in (None, project["id"]):
+            if todo.get("archived_at") or todo.get("done_at") or todo.get("project_id") not in (None, project_id):
                 raise ValueError("请选择同项目下未完成的待办")
         constraints = required_text(p["constraints"], "约束", 3000) if p.get("constraints") else ""
         decisions = [{"title": d["title"], "content": d["content"]} for d in self.all("decision")
-                     if d.get("project_id") == project["id"] and d["status"] == "Active"]
+                     if d.get("project_id") == project_id and d["status"] == "Active"] if project else []
         if len(json.dumps(decisions, ensure_ascii=False)) > 16000:
             raise ValueError("项目约定过长，请先整理")
         assignment = required_text(p["peer_assignment"], "协作分工", 1200) if p.get("peer_assignment") else ""
@@ -265,7 +277,7 @@ class MissionMixin:
         references = []
         for task_id in dict.fromkeys(refs):
             task = self._existing("task", {"id": task_id})
-            if (task.get("project_id") != project["id"] or task["status"] not in ("Done", "Review")
+            if (not project or task.get("project_id") != project_id or task["status"] not in ("Done", "Review")
                     or task.get("archived_at") or not task.get("result")):
                 raise ValueError("只能引用同项目可查看的会话结果")
             references.append({"id": task_id, "title": task["title"], "result": task["result"][:4000],
@@ -273,8 +285,9 @@ class MissionMixin:
         checks = criteria(p.get("checks", []))
         if any(c["op"] == "switch" for c in checks) and not web_helper():
             raise ValueError("当前没有可用的 WebKit 页面检查器")
-        mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project["id"],
-                   "project_name": project["name"], "source": source, "goal": goal, "constraints": constraints,
+        mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project_id,
+                   "project_name": project["name"] if project else "不关联项目", "standalone": project is None,
+                   "source": source, "goal": goal, "constraints": constraints,
                    "decisions": decisions, "references": references, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,
                    "checks": checks, "status": "Preparing", "version": 1, "revision": 1,
                    "strategy": mode, "reason": "", "peer_assignment": assignment, "sessions": {}, "handoffs": [],
@@ -287,7 +300,7 @@ class MissionMixin:
                     any(mission[k] != parent[k] for k in ("project_id", "source", "goal", "constraints", "decisions", "checks"))):
                 raise ValueError("原始目标、项目约定或主通道发生变化，不能试验")
             mission.update(trial=comparison, policy="single-trial-v1")
-        if p.get("remember_routes") is True:
+        if project and p.get("remember_routes") is True:
             choice = {"mode": mode, **route_fields(routes["writer"])}
             if "peer" in routes:
                 choice.update(route_fields(routes["peer"], "peer_"))

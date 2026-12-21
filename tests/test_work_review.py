@@ -49,6 +49,16 @@ class WorkReviewTests(unittest.TestCase):
     def profile(self):
         return self.store.get("project", self.project).get("dispatch_profile")
 
+    def test_standalone_comparison_cannot_adopt_a_project_profile(self):
+        parent = self.baseline(standalone=True, project_id=None, remember_routes=False)
+        trial = self.wait(self.action("try_simple_route", parent))
+        self.assertEqual((trial["status"], trial["project_id"], trial["source"]), ("Ready", None, None))
+        checked = self.action("accept_mission", trial, digest=trial["evidence"]["digest"])
+        with self.assertRaises(ValueError):
+            self.action("adopt_trial", checked)
+        self.assertIsNone(self.profile())
+        self.assertEqual(len(self.store.all("project")), 1)
+
     def test_trial_has_separate_candidate_and_adoption_requires_verified_deliveries_and_rollback(self):
         self.writer.model_flag, self.writer.efforts = "--model", ("low", "high")
         parent = self.baseline(model="writer", effort="high")

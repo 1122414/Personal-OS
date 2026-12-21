@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -158,6 +159,59 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(len(self.store.all("project")), 1)
         self.assertFalse(self.store.all("mission"))
         self.assertFalse(self.writer.invocations)
+
+    def test_standalone_pair_has_no_project_files_or_decisions_and_can_resume(self):
+        for project in (self.project["id"], None):
+            self.store.action("create_decision", {"project_id": project, "title": "范围", "content": "不能带入的约定"})
+        (self.source / "private.txt").write_text("不要复制")
+        todo = self.store.action("create_todo", {"title": "找资料"})
+        request = {"standalone": True, "project_id": None, "mode": "pair", "peer_runtime": self.peer.id,
+                   "todo_id": todo["id"]}
+        with patch("server.missions.snapshot", side_effect=AssertionError("must not read any project")):
+            m = self.wait(self.create(**request)["id"])
+            self.assertEqual(self.create(**request)["id"], m["id"])
+            self.assertEqual((m["status"], m["project_id"], m["source"], m["base_sha"]),
+                             ("Ready", None, None, "empty"), m["note"])
+            self.assertFalse(m["decisions"] or m["references"])
+            self.assertFalse((Path(m["work_path"]) / "private.txt").exists())
+            self.assertEqual(len(m["sessions"]), 2)
+            self.assertTrue(all(t["project_id"] is None for t in self.store.all("task")))
+            self.assertTrue(all("不能带入的约定" not in prompt for _, prompt, _ in self.writer.invocations + self.peer.invocations))
+            self.store.close()
+            self.store = Store(self.path)
+            self.change("continue", m, request_id="standalone-follow", target="writer", text="保留这次结果")
+            updated = self.wait(m["id"])
+            self.assertEqual((updated["status"], updated["work_path"]), ("Ready", m["work_path"]), updated["note"])
+            self.assertEqual(self.writer.invocations[-1][2], "native-writer")
+            self.change("accept", updated, digest=updated["evidence"]["digest"])
+            (Path(m["work_path"]) / "first.txt").write_text("另一份交付")
+            other = self.wait(self.create(standalone=True, project_id=None, request_id="separate-goal")["id"])
+            self.assertNotEqual(other["work_path"], m["work_path"])
+            self.assertEqual(list(inventory(Path(other["work_path"]))), ["page.txt"])
+        self.assertEqual(len(self.store.state()["projects"]), 1)
+        self.assertFalse(self.store.get("todo", todo["id"]).get("done_at"))
+
+    def test_standalone_rejects_conflicting_project_inputs(self):
+        todo = self.store.action("create_todo", {"title": "原项目", "project_id": self.project["id"]})
+        for extra in ({"project_id": self.project["id"]}, {"new_blank": True}, {"remember_routes": True},
+                      {"profile_version": "old"}, {"expected_workspace": str(self.source)}, {"reference_ids": ["prior"]},
+                      {"todo_id": todo["id"]}, {"standalone": "true"}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.create(**{"standalone": True, "project_id": None, **extra})
+        self.assertFalse(self.store.all("mission") or self.writer.invocations)
+        self.assertEqual(len(self.store.all("project")), 1)
+
+    def test_standalone_on_empty_install_and_optional_named_project(self):
+        with closing(Store(self.path.parent / "fresh.sqlite3")) as fresh:
+            item = fresh.action("create_mission", {**self.request, "project_id": None, "standalone": True})
+            self.assertIsNone(item["project_id"])
+            self.assertFalse(fresh.all("project"))
+        project = self.store.action("create_project", {"name": "文案", "empty_start": True})
+        m = self.wait(self.create(project_id=project["id"], remember_routes=True)["id"])
+        self.assertEqual((m["status"], m["project_id"], m["source"]), ("Ready", project["id"], None))
+        self.assertIn("dispatch_profile", self.store.get("project", project["id"]))
+        with self.assertRaises(ValueError):
+            self.store.action("create_project", {"name": "冲突", "empty_start": True, "workspace_path": str(self.source)})
 
     def test_duplicate_failure_stops_and_legacy_approval_cannot_bypass(self):
         self.writer.scenario = "never"

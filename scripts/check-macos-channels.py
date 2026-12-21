@@ -106,20 +106,20 @@ def exercise(store, server):
     assert chat["status"] == "Finished" and chat["answer"] == ANSWERS["codex"], "Codex app-server chat failed"
     assert server.choices == [(astra, "low")], server.choices
     print("PASS private chat using the local Responses fixture, Low")
-    project, sessions = None, []
+    sessions = []
     for main, peer in [("codex", "kimi"), ("kimi", "codex")]:
         if main == "codex":
             inputs = {"new_blank": True, "mode": "auto", "planner_model": astra, "planner_effort": "high",
                       "model": astra, "effort": "persistent", "peer_model": "fixture-k3", "peer_effort": "high"}
         else:
-            inputs = {"project_id": project, "mode": "pair", "model": "fixture-k3", "effort": "max",
+            inputs = {"standalone": True, "mode": "pair", "model": "fixture-k3", "effort": "max",
                       "peer_model": astra, "peer_effort": "ultra"}
         mission = store.action("create_mission", {
             **inputs, "request_id": "test-" + main, "goal": "讨论用词，只回复一句话，不调用工具。",
             "runtime": main, "peer_runtime": peer,
         })
         item = wait(mission["id"])
-        project = item["project_id"]
+        assert (item["project_id"] is None) == (main == "kimi") and len(store.all("project")) == 1
         assert item["status"] == "NeedsReview" and item["strategy"] == "pair", (main, item["status"], item["note"])
         runs = [r for r in store.all("agent_run") if r.get("mission_id") == item["id"]]
         assert len(runs) == 3 and all(r["status"] == "Finished" and r["process_started_at"] for r in runs)

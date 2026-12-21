@@ -16,7 +16,7 @@ struct PersonalOSMain {
 }
 
 final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
-                             WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+                             WKScriptMessageHandler, WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView?
     private var server: Process?
@@ -289,6 +289,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(self, name: "notify")
         configuration.userContentController.add(self, name: "revealMission")
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseProjectDirectory")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -368,10 +369,31 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         }
     }
 
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    private func isDesktopPage(_ message: WKScriptMessage) -> Bool {
         let origin = message.frameInfo.securityOrigin
-        guard message.webView === webView, message.frameInfo.isMainFrame,
-              origin.protocol == "http", origin.host == "127.0.0.1", origin.port == baseURL?.port else { return }
+        return message.webView === webView && message.frameInfo.isMainFrame &&
+            origin.protocol == "http" && origin.host == "127.0.0.1" && origin.port == baseURL?.port
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard isDesktopPage(message), message.name == "chooseProjectDirectory",
+              window.attachedSheet == nil else { replyHandler(nil, "无法选择目录"); return }
+        let panel = NSOpenPanel()
+        panel.title = "选择项目工作目录"
+        panel.prompt = "选择此文件夹"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let folder = panel.url, folder.isFileURL,
+                  self?.isDesktopPage(message) == true else { replyHandler(nil, nil); return }
+            replyHandler(folder.path, nil)
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard isDesktopPage(message) else { return }
         if message.name == "revealMission" {
             guard let key = message.body as? String, key.utf8.count == 72,
                   key.range(of: "^mission-[a-f0-9]{64}$", options: .regularExpression) != nil,

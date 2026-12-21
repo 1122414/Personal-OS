@@ -43,6 +43,13 @@ test('workbench swaps panes, focuses one, keeps its identity and never duplicate
   assert.deepEqual(value.ids, ['a1'])
 })
 
+test('independent work stays separate from registered projects in task and session search', () => {
+  const projects = new Map([['named', { name: '不关联项目' }]])
+  const items = [{ id: 'a', project_id: null }, { id: 'b' }, { id: 'c', project_id: 'named' }]
+  const matches = grouping(items, projects, '不关联项目')
+  assert.deepEqual(matches.map(g => g.items.map(t => t.id)), [['a', 'b'], ['c']])
+})
+
 test('same name projects remain separate and a goal finds the two related sessions', () => {
   const { tasks, projects } = indexDesk(data)
   const found = query => grouping([...tasks.values()], projects, query)
