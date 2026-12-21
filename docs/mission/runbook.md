@@ -11,6 +11,18 @@
 5. 在「工作台」旁有数字时，点它处理待回复、待验收和受阻的事项。查看检查证据，打开「在访达显示」找到副本。文字检查只能证明所填的条件，语气是否合适由你判断。单击接受只记录决定。
 6. 想减少下次操作时，派发前勾选「记住…的分工」。同项目下次可从输入框直接派发，仍可改用「自己指定会话」。没有勾选时不会默认沿用上一次的目标、要求或引用。
 
+## 选择模型和思考强度
+
+常规版与 Preview 的工作台都有这些控件，两个版本分别保存偏好。访达中选中应用，按 ⌘I 可核对版本号 0.2.0。常规版打开原来的本机资料库，Preview 保留独立测试库。
+
+1. 在「设置 → 执行通道」展开通道，选择模型和档位，点击「保存为默认」。都切回默认再保存，即可清除该通道的偏好。它只预填新分工，不会改写服务商的配置、历史任务或常用分工。
+2. 新任务的主会话、协作或复核会话分别选择。选「由负责人安排」时还可单独选择统筹用的 Codex 模型。勾选记住分工后，项目快捷派发会使用这组选择。只改本轮请用「自己指定会话」。
+3. 私聊和学习使用只读 Codex。各伙伴的私聊和每个学习主题分别沿用最近的选择。要换档直接在输入框边选择。任务进行时不改当前进程，等回复后可以为下一条消息换档。切换模型或清除原生会话的强度覆盖时，会带上最近的文字另开会话。新档位不会修改项目的快捷分工。
+4. Codex 和 Kimi 从本地模型配置读取档位。若选择客户端默认模型并手选档位，工作台会一并固定当前模型，防止下次默认模型变化使档位失效。没有列出档位的模型保持默认。模型可手填 ID。账号通道可能联网，按「读取模型」再查。Cursor 的参数化模型、WorkBuddy、Claude Code、兼容的 GLM 专用启动器和 Antigravity 会按客户端参数传递，实际可用组合以对应客户端回执为准。Multica 的远端模型由其自身配置。
+5. Persistent 是客户端的持续模式，仍受本机停止、退出、时限及额度约束。私聊、学习和分工的单轮上限是 5 分钟。任务每轮最多 8 次调用和 45 分钟主动工作时间。档位越高可能消耗越多额度。
+
+参考 [Codex App Server](https://learn.chatgpt.com/docs/app-server)、[Codex 配置](https://developers.openai.com/codex/config-reference/)、[Kimi 模型配置](https://moonshotai.github.io/kimi-code/en/configuration/config-files.html)、[Kimi 临时环境变量](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 和 [Antigravity 无界面模式](https://antigravity.google/docs/cli/headless/)。本机命令与模型清单会随版本变化。核心客户端验证方式见[模型与原生会话](../experience/patterns/model-selection.md)。
+
 ## 验收前遇到问题
 
 | 表现 | 应对 |

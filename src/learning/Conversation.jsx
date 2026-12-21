@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown.jsx'
+import ModelField from '../ModelField'
+import { modelDefault } from '../modelChoice'
 import { Button, Empty, dateLabel, timeLabel } from '../ui.jsx'
 
 const RUN_LABELS = {
@@ -92,12 +94,13 @@ function LearningMessage({ message, run, reload }) {
   )
 }
 
-export default function Conversation({ topic, detail, run, reload, draft }) {
+export default function Conversation({ topic, detail, run, reload, draft, settings }) {
   const end = useRef(null)
   const composer = useRef(null)
   const [follow, setFollow] = useState(true)
   const active = detail.runs.find(item => item.status === 'Running')
   const latest = detail.runs[0]
+  const choice = draft.choice || topic.model_choice || modelDefault(settings, 'codex')
   const failed = latest && !['Completed', 'Running'].includes(latest.status)
   const messageLengths = detail.messages.map(message => message.content.length).join(',')
 
@@ -119,11 +122,11 @@ export default function Conversation({ topic, detail, run, reload, draft }) {
   }, [detail.messages.length])
 
   async function send() {
-    if (!active && await draft.send()) setFollow(true)
+    if (!active && await draft.send(choice)) setFollow(true)
   }
 
   async function retry(resetSession = false) {
-    if (await run('retry_learning', { id: latest.user_message_id, reset_session: resetSession })) await reload()
+    if (await run('retry_learning', { id: latest.user_message_id, reset_session: resetSession, ...choice })) await reload()
   }
 
   return (
@@ -185,6 +188,7 @@ export default function Conversation({ topic, detail, run, reload, draft }) {
             }
           }}
         />
+        <ModelField compact label="学习" runtime="codex" value={choice} onChange={draft.choose} disabled={draft.sending}/>
         <div className="chat-composer-actions">
           <span className="muted">Codex · {topic.mode === 'guided' ? '带着学' : '随问随答'} · ⌘ Enter 发送</span>
           <div className="workspace-actions">

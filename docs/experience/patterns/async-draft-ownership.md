@@ -10,6 +10,8 @@ Keep text, selected material IDs, request IDs and draft revisions at the keyed t
 
 ## Supporting case and verification
 
+Model and effort are part of a draft too. The same text with a different selection needs a new request ID. Switching partners should restore each draft and its own selection. A delayed model-list request must not overwrite the choices for another runtime. Verified 2026-12-21 with two independent chat drafts, a two-pane follow-up, reloaded channel defaults and [learning reducer regression](../../../tests/frontend/model-choice.test.js).
+
 The browser reproduced the old “type → materials → chat → empty input” path on 2026-09-29. After the repair, “chat → materials → summary → chat” retained both the question and its selected material. Deterministic cases in [learning-state.test.js](../../../tests/frontend/learning-state.test.js) cover successful/failed sends, edits while waiting, changes away and back, unlinking selected materials, reversed response order, obsolete errors and stopped/restarted loaders.
 
 Verification: unit scenarios and the tab-switch UI path verified once. The resumed in-app browser check on 2026-09-29 held a successful send response, entered a second question, and verified the second question survived. A simulated HTTP 503 retained that input; retry produced one saved question and then cleared the composer. Page identity, screenshot, DOM and console checks passed with fixed offline Agent replies. The earlier browser restoration blocker is resolved. This pattern was first applied to the learning workspace. The global workspace snapshot path is covered by the extension below; other editors still require their own draft-lifetime checks.

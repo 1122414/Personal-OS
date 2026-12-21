@@ -1,4 +1,6 @@
 import React, { useRef, useState } from 'react'
+import ModelField from '../ModelField'
+import { modelDefault, routeChoices } from '../modelChoice'
 import { people, requestId } from './layout'
 import { I, StudioArt, Tool, useDesk } from './parts'
 
@@ -10,14 +12,19 @@ const options = [
 ]
 const initialSteps = () => [{ click: '', target: '', text: '' }, { click: '', target: '', text: '' }]
 
-function Channel({ label, value, agents, update, model, changeModel }) {
+function Channel({ label, value, agents, update, model, changeModel, settings }) {
   const selected = agents.find(a => a.id === value)
   return <div className="s-channel">
-    <label>{label}<select aria-label={label} value={value} onChange={e => { update(e.target.value); changeModel('') }} required>
-      <option value="" disabled>选择执行通道</option>{agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>{a.label}{!a.available && ' · 未配置'}</option>)}
-    </select></label>
-    {selected?.model_select && <input placeholder="使用通道默认模型" value={model} maxLength={100} aria-label={label + '模型'} onChange={e => changeModel(e.target.value)}/>}
-    <small>{selected?.last_response_at ? '有运行回执 · ' + selected.last_response_at.slice(0, 10) : '登录和额度未验证'}</small>
+    <div className="s-role"><b>{label}</b><small>{!update ? '判断如何分工' : selected?.last_response_at ?
+      '最近返回 ' + selected.last_response_at.slice(5, 10) : '登录未验证'}</small></div>
+    <label className="model-cell"><span className="model-caption">执行通道</span>
+      <select aria-label={label} disabled={!update} value={value} onChange={e => {
+        update(e.target.value); changeModel(modelDefault(settings, e.target.value))
+      }} required>
+        <option value="" disabled>选择执行通道</option>{agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>{a.label}{!a.available && ' · 未配置'}</option>)}
+      </select>
+    </label>
+    {selected?.model_select && <ModelField agent={selected} label={label} runtime={value} value={model} onChange={changeModel}/>}
   </div>
 }
 
@@ -56,9 +63,11 @@ export default function Dispatch() {
   const [constraints, setConstraints] = useState(args?.constraints || '')
   const [mode, setMode] = useState('single')
   const [runtime, setRuntime] = useState(agents.find(a => a.available)?.id || '')
-  const [model, setModel] = useState('')
+  const [model, setModel] = useState(() => modelDefault(data.settings, runtime))
   const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
-  const [peerModel, setPeerModel] = useState('')
+  const [peerModel, setPeerModel] = useState(() => modelDefault(data.settings, peer))
+  const [planner, setPlanner] = useState(() => args?.planner || modelDefault(data.settings, 'codex'))
+  const persistent = [model, mode !== 'single' && peerModel, mode === 'auto' && planner].some(v => v?.effort === 'persistent')
   const [peerAssignment, setPeerAssignment] = useState('')
   const [remember, setRemember] = useState(false)
   const [checks, setChecks] = useState([])
@@ -77,9 +86,10 @@ export default function Dispatch() {
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
-    const payload = { remember_routes: remember, lead: who, goal: goal.trim(), mode, runtime, model, checks, constraints,
+    const payload = { remember_routes: remember, lead: who, goal: goal.trim(), mode, runtime, checks, constraints,
+      ...routeChoices(mode, model, peerModel, planner),
       ...(createBlank ? { new_blank: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
-      todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer, peer_model: peerModel }) }
+      todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer }) }
     const body = JSON.stringify(payload)
     if (request.current.body !== body) request.current = { id: requestId(), body }
     inFlight.current = true; setBusy(true)
@@ -115,8 +125,11 @@ export default function Dispatch() {
         <select aria-label="协作方式" value={mode} onChange={e => setMode(e.target.value)}>{options.map(([key, label]) =>
           <option key={key} value={key} disabled={key === 'auto' && !data.runtime.codex_available}>{label}</option>)}</select></div>
       <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
-      <Channel agents={agents} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>
-      {mode !== 'single' && <Channel agents={agents} label="协作会话" value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
+      <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>
+      {mode !== 'single' && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
+        value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
+      {mode === 'auto' && <Channel agents={agents} label="负责人" value="codex" model={planner} changeModel={setPlanner}/>}
+      {persistent && <p className="s-muted">Persistent 会启用客户端的持续模式。每轮委派仍限 45 分钟、最多 8 次调用，可随时停止。</p>}
       {!runtime && <button type="button" className="s-link" onClick={() => go('settings')}>设置本地订阅通道</button>}
       {mode === 'pair' && <label className="s-job">交给协作会话的事
         <textarea rows={2} maxLength={1200} aria-label="协作分工" value={peerAssignment} onChange={e => setPeerAssignment(e.target.value)}
@@ -136,7 +149,7 @@ export default function Dispatch() {
           <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
       <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
         <span>记住{createBlank ? '「日常委派」' : current ? '「' + current.name + '」' : '本项目'}的分工，下次可直接交给伙伴
-          <small>仅记住通道、模型和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>
+          <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>
       <p className="s-muted">选定通道将收到目标、项目约定和引用结果，并可读取副本。自动分工会将目标与条件交给 Codex。按各通道当前登录配置运行，额度未知。</p>
     </div>
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>

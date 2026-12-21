@@ -77,8 +77,12 @@ export function useDraft(id) {
   const { drafts, setDrafts } = useDesk()
   const item = drafts[id]
   function edit(text) {
-    const next = { text, id: requestId() }
-    setDrafts(items => ({ ...items, [id]: next }))
+    const key = requestId()
+    setDrafts(items => ({ ...items, [id]: { ...items[id], text, id: key } }))
+  }
+  function choose(choice) {
+    const key = requestId()
+    setDrafts(items => ({ ...items, [id]: { ...items[id], choice, id: key } }))
   }
   function sent() {
     setDrafts(items => {
@@ -88,7 +92,7 @@ export function useDraft(id) {
       return next
     })
   }
-  return { text: item?.text || '', request: item?.id, edit, sent }
+  return { text: item?.text || '', request: item?.id, choice: item?.choice, choose, edit, sent }
 }
 
 export function Editor({ draft, placeholder, onSend, disabled, stop, extra }) {

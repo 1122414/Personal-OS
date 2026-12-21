@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
+import ModelField from '../ModelField'
+import { choiceLabel, modelChoice } from '../modelChoice'
 import { TrialNote } from './WorkReview'
 import { assignmentText, labels, live, other, people, short, styles, time } from './layout'
 import { Editor, I, Portrait, Sheet, Status, Tool, useDesk, useDraft } from './parts'
@@ -80,7 +82,8 @@ function Run({ run, task, latest }) {
     <p className="s-text">{assignment}</p>
     {task.mission && run.message && run.message !== assignment && !latest &&
       <details className="s-tools"><summary>查看分工原文</summary><p className="s-text">{run.message}</p></details>}
-    <div className="s-speaker"><b>{run.agent_id}</b><small>{waiting && !run.process_started_at ? '等待进程回执' : labels[run.status]}</small>
+    <div className="s-speaker"><b>{run.agent_id}</b><small>{[choiceLabel(run),
+      waiting && !run.process_started_at ? '等待进程回执' : labels[run.status]].filter(Boolean).join(' · ')}</small>
       <time>{time(run.finished_at)}</time></div>
     {tools.length > 0 && <details className="s-tools"><summary>{tools.length} 项操作 · {short(tools.at(-1).text, 40)}</summary>
       {tools.map((item, i) => <p key={i}>{item.text}</p>)}</details>}
@@ -121,8 +124,20 @@ function Control({ mission, compact = false }) {
   </div>
 }
 
-function follow(run, mission, target, text, requestId) {
-  return run('continue_mission', { id: mission.id, version: mission.version, text, target, request_id: requestId })
+function follow(run, mission, target, text, requestId, choice) {
+  return run('continue_mission', { id: mission.id, version: mission.version, text, target, request_id: requestId, ...choice })
+}
+
+function NextModel({ route, draft, label }) {
+  const { data } = useDesk()
+  const agent = data.runtime.agents.find(a => a.id === route?.runtime)
+  if (!agent?.model_select) return null
+  const choice = draft.choice || modelChoice(route)
+  const fresh = choice.model !== (route.model || '') || (route.effort && !choice.effort)
+  return <div className="s-next-model">
+    <ModelField compact label={label} runtime={agent.id} agent={agent} value={choice} onChange={draft.choose}/>
+    {fresh && <small>将带上最近对话，新开原生会话。</small>}
+  </div>
 }
 
 function Pane({ task, single }) {
@@ -195,17 +210,19 @@ function Pane({ task, single }) {
       </div>
       {blocked && draft.text.trim() && (live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <small role="status" className="s-draft-note">草稿还没发出。等本轮结束，再按回车发送。</small>}
+      {!blocked && <NextModel route={mission?.routes[task.role] || task} label={task.role === 'peer' ? '协作会话' : '主会话'} draft={draft}/>}
       {(!blocked || live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <Editor draft={draft} placeholder={'只发给 ' + label} disabled={blocked}
           onSend={async (text, key) => {
-            const sent = await (mission ? follow(run, mission, task.role, text, key) : run('send_agent_message', { task_id: task.id, text }))
+            const sent = await (mission ? follow(run, mission, task.role, text, key, draft.choice)
+              : run('send_agent_message', { task_id: task.id, text, ...draft.choice }))
             if (sent) end.current = true
             return !!sent
           }}/>}
     </footer>
     {info && <Sheet title="会话信息" close={() => setInfo(false)}>
       <h3>{label} · {task.title}</h3>
-      <p>{task.model || '通道默认模型'} · {task.runs.length} 轮</p>
+      <p>{choiceLabel(task, '通道默认模型')} · {task.runs.length} 轮</p>
       <p className="s-muted">本地会话 {task.id}</p>
       {latest?.external_id && <p className="s-muted">原生会话 {latest.external_id}</p>}
       <p className="s-muted s-source">{latest?.workspace_path || data.projects.find(p => p.id === task.project_id)?.workspace_path}</p>
@@ -279,6 +296,7 @@ export function Overview() {
         <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button>
         {!m.trial && !['Accepted','Canceled'].includes(m.status) && <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}</div>
       {m.reason && <p className="s-muted">{m.reason}</p>}
+      {m.planner_choice && <p className="s-muted">自动分工 · {choiceLabel(m.planner_choice)}</p>}
       {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
       {m.evidence && <><h3 className="s-chapter">验收证据</h3><Proof mission={m}/>
         <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)} · 第 {m.revision} 版</p></>}
@@ -286,7 +304,8 @@ export function Overview() {
       <div className="s-row s-chapter"><h3>参与会话</h3>
         {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
       {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
-        <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b><span>{t.role === 'writer' ? '主会话' : '协作会话'} · {t.runs[0]?.step}</span>
+        <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b>
+        <span>{[t.role === 'writer' ? '主会话' : '协作会话', choiceLabel(t), t.runs[0]?.step].filter(Boolean).join(' · ')}</span>
         <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
       {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
       <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>
@@ -304,8 +323,9 @@ export function Overview() {
     </div>
     {editable && <footer className="s-fixed"><div>
       {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
+      <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>
       <Editor draft={draft} placeholder={'和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
-        const next = await follow(run, m, 'goal', text, key)
+        const next = await follow(run, m, 'goal', text, key, draft.choice)
         if (next) openMission(next)
         return !!next
       }}/>

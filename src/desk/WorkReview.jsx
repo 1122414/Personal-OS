@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { labels, short } from './layout'
+import { choiceLabel } from '../modelChoice'
 import { I, Sheet, Status, useDesk } from './parts'
 
 export function WorkReview() {
@@ -43,11 +44,11 @@ export function WorkReview() {
         <small>{labels[m.status]}</small><I name="right" size={14}/></button>)}</>}
     <h3 className="s-chapter">检查模型变化</h3>
     <p className="s-muted">打开工作台时只检查本机命令和缓存的变化。手动查询会使用所选通道的模型列表功能，可能联系该服务。能列出名字不能说明效果更好。</p>
-    {data.runtime.agents.filter(a => a.available && a.model_select && !a.remote && !['gemini','glm'].includes(a.id)).map(a =>
+    {data.runtime.agents.filter(a => a.available && a.model_select && !a.remote && a.id !== 'glm').map(a =>
       <Catalog key={a.id} agent={a}/>)}
     {choice && <Sheet title="在新副本里试一次" close={() => setChoice(null)}>
       <p><b>{short(choice.goal, 70)}</b></p>
-      <p>保持原始输入、主通道和 {choice.checks.length} 项验收检查，只调用一次 {choice.routes.writer.runtime}（{choice.routes.writer.model || '沿用通道默认模型'}）。失败后不返修。</p>
+      <p>保持原始输入、主通道和 {choice.checks.length} 项验收检查，只调用一次 {choice.routes.writer.runtime}（{choiceLabel(choice.routes.writer, '沿用通道默认模型')}）。失败后不返修。</p>
       <p className="s-muted">需要使用该通道的额度。不会修改原交付或自动替换分工。默认模型的实际版本可能变化，单次比较只说明这一例。</p>
       <div className="s-end"><button className="s-btn" onClick={() => setChoice(null)}>取消</button>
         <button className="s-btn primary" disabled={pending} onClick={compare}>运行一次试验</button></div></Sheet>}

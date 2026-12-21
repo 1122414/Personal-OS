@@ -37,7 +37,7 @@ function TopicWorkspace({ topic, data, run, navigate }) {
   } else if (detail && tab === 'chat') {
     content = (
       <div className={hasRelated ? 'conversation-layout has-related' : 'conversation-layout'}>
-        <Conversation topic={current} detail={detail} run={run} reload={reload} draft={draft} />
+        <Conversation topic={current} detail={detail} run={run} reload={reload} draft={draft} settings={data.settings} />
         {hasRelated && (
           <aside className="chat-related">
             <RelatedRecords detail={detail} data={data} run={run} reload={reload} topicId={topic.id} />

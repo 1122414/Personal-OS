@@ -1,3 +1,5 @@
+import { effortLabel } from '../modelChoice.js'
+
 export const people = { qing: { name: '晴', alias: '海风' }, yan: { name: '砚', alias: '观潮' } }
 export const other = key => key === 'yan' ? 'qing' : 'yan'
 export const labels = {
@@ -114,7 +116,8 @@ export function assignmentText(task, run) {
 }
 export function routeLabel(profile, agents) {
   if (!profile?.selection) return ''
-  const { runtime, peer_runtime, mode, model, peer_model } = profile.selection
-  const label = (id, name) => [agents.find(a => a.id === id)?.label || id, name].filter(Boolean).join(' ')
-  return [styles[mode], label(runtime, model), peer_runtime && label(peer_runtime, peer_model)].filter(Boolean).join(' · ')
+  const { runtime, peer_runtime, mode, model, peer_model, planner_model, effort, peer_effort, planner_effort } = profile.selection
+  const label = (id, name, level) => [agents.find(a => a.id === id)?.label || id, name, effortLabel(level)].filter(Boolean).join(' ')
+  return [styles[mode], label(runtime, model, effort), peer_runtime && label(peer_runtime, peer_model, peer_effort),
+    planner_model && label('负责人', planner_model, planner_effort)].filter(Boolean).join(' · ')
 }

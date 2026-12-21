@@ -1,5 +1,7 @@
 import React, { useState } from 'react'
 import Markdown from '../Markdown'
+import ModelField from '../ModelField'
+import { choiceLabel, modelDefault } from '../modelChoice'
 import { todoOrder } from '../todos'
 import { GuestPreview } from './GuestPreview'
 import LocalCommands from './LocalCommands'
@@ -162,6 +164,28 @@ export function Library() {
       }}>保存记录</button></div></Sheet>}
   </Page>
 }
+function ChannelDefault({ agent }) {
+  const { data, run } = useDesk()
+  const [choice, setChoice] = useState(() => modelDefault(data.settings, agent.id))
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  async function save() {
+    setSaving(true)
+    try {
+      const result = await run('save_settings', { model_default: { runtime: agent.id, ...choice } })
+      setSaved(!!result)
+    } finally { setSaving(false) }
+  }
+  return <div className="s-channel-default">
+    <ModelField agent={agent} label={agent.label + '默认'} runtime={agent.id} value={choice} disabled={saving}
+      onChange={next => { setChoice(next); setSaved(false) }}/>
+    <div className="s-row">
+      <small role="status">{saved ? '已保存 · ' + choiceLabel(choice, '沿用客户端配置') : '用于新分工，不改已有会话和项目分工。'}</small>
+      <button className="s-btn" type="button" disabled={saving} onClick={save}>保存为默认</button>
+    </div>
+  </div>
+}
+
 export function Settings() {
   const { data, lead, run, navigate, go, themed, setThemed } = useDesk()
   const [values, setValues] = useState({})
@@ -194,9 +218,11 @@ export function Settings() {
       {agents.map(agent => <div key={agent.id} className="s-channel-item">
         <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
           <Status value={agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
-          <span>{agent.last_response_at ? '最近返回 ' + agent.last_response_at.slice(0,10) : agent.available ? '已找到命令 · 未验证' : '未配置'}</span><I name="down"/>
+          <span>{choiceLabel(data.settings.model_defaults?.[agent.id]) ||
+            (agent.last_response_at ? '最近返回 ' + agent.last_response_at.slice(0,10) : agent.available ? '已找到命令 · 未验证' : '未配置')}</span><I name="down"/>
         </button>
         {info === agent.id && <div className="s-tip">
+          {agent.model_select && <ChannelDefault agent={agent}/>}
           <p>{agent.id === 'glm' ? '只接受独立的 GLM Coding Plan 启动器，需兼容 Claude Code 的输出格式。不要填写密钥或默认 Claude 路径。' :
             agent.id === 'gemini' ? '使用已登录的 Antigravity CLI（agy）。安装桌面应用并不保证命令可用。' :
             agent.resumable ? '支持按执行回执续接。请填写本机命令名或绝对路径。' : '请填写本机命令名或绝对路径。'}</p>

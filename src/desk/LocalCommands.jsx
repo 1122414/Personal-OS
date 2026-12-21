@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
 import { I, useDesk } from './parts'
 import { people } from './layout'
+import ModelField from '../ModelField'
+import { choiceLabel, modelDefault, routeChoices } from '../modelChoice'
 
 export default function LocalCommands() {
   const { data, run, openMission, index, lead } = useDesk()
@@ -8,6 +10,8 @@ export default function LocalCommands() {
   const [project, setProject] = useState('')
   const [main, setMain] = useState('')
   const [peer, setPeer] = useState('')
+  const [writerChoice, setWriterChoice] = useState(null)
+  const [peerChoice, setPeerChoice] = useState(null)
   const [pending, setPending] = useState(false)
   const agents = data.runtime.agents.filter(a => a.available && !a.remote)
   const projects = data.projects.filter(p => p.status === 'Active' && p.workspace_path)
@@ -16,7 +20,8 @@ export default function LocalCommands() {
   async function configure(enabled) {
     if (pending) return
     setPending(true)
-    try { await run('configure_commands', enabled ? { enabled, project_id: project, runtime: main, peer_runtime: peer } : { enabled }) }
+    try { await run('configure_commands', enabled ? { enabled, project_id: project, runtime: main, peer_runtime: peer,
+      ...routeChoices(peer ? 'pair' : 'single', writerChoice, peerChoice) } : { enabled }) }
     finally { setPending(false) }
   }
   return <div className="s-local">
@@ -24,7 +29,8 @@ export default function LocalCommands() {
     <p className="s-muted">这里只连接这台 Mac 上的程序。手机和 dot 尚未连接。</p>
     {!bridge ? <p className="s-tip">需要在 Mac 桌面应用中启用。</p> : bridge.enabled ? <>
       <div className="s-line"><I name="folder"/><b>{bridge.project_name}</b><span>{people[bridge.lead].name}接收</span></div>
-      <div className="s-line"><I name="split"/><b>{[bridge.runtime, bridge.peer_runtime].filter(Boolean).join(' · ')}</b>
+      <div className="s-line"><I name="split"/><b>{[bridge.runtime, choiceLabel(bridge), bridge.peer_runtime,
+        choiceLabel({ model: bridge.peer_model, effort: bridge.peer_effort })].filter(Boolean).join(' · ')}</b>
         <span>{bridge.mission_id ? '已接收 · 还可追加 ' + bridge.steers_left + ' 次' : '等候一个目标'}</span></div>
       {mission && <button className="s-line" onClick={() => openMission(mission, true)}><span>{mission.goal}</span><I name="right"/></button>}
       <p className="s-tip">在 Mac 的项目目录运行 <code>python3 -m server.mission_cli doctor</code> 核对本次权限。</p>
@@ -36,11 +42,17 @@ export default function LocalCommands() {
         <option value="">请选择项目</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select></label>
       {current && <p className="s-muted s-source">{current.workspace_path}</p>}
-      {[[main, setMain, '主通道'], [peer, setPeer, '协作通道']].map(([id, onChange, name]) =>
-        <label key={name} className="s-line">{name}<select aria-label={name} value={id} onChange={e => onChange(e.target.value)}>
-          <option value="">{name === '主通道' ? '请选择通道' : '不使用'}</option>
-          {agents.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
-        </select></label>)}
+      {[[main, setMain, '主通道', writerChoice, setWriterChoice], [peer, setPeer, '协作通道', peerChoice, setPeerChoice]].map(([id, onChange, name, choice, choose]) =>
+        <div key={name} className="s-grant">
+          <label className="s-line">{name}<select aria-label={name} value={id} onChange={e => {
+            onChange(e.target.value); choose(modelDefault(data.settings, e.target.value))
+          }}>
+            <option value="">{name === '主通道' ? '请选择通道' : '不使用'}</option>
+            {agents.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
+          </select></label>
+          {id && <ModelField runtime={id} agent={agents.find(a => a.id === id)} value={choice} onChange={choose} label={name}/>}
+        </div>)}
+      {[main, peer].includes('codex') && <small>自动分工沿用首个 Codex 通道的模型和强度。</small>}
       <p className="s-muted">仅供可信的本机程序使用。新目标由{people[lead].name}接收，最终验收留在工作台。</p>
       <button disabled={pending || !current || !main} className="s-btn primary" onClick={() => configure(true)}>仅允许本次接收</button>
     </>}

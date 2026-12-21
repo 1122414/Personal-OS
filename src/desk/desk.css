@@ -195,7 +195,17 @@
 .s-talk .s-faint{font-size:12px;color:var(--muted)}
 .s-chat-foot{width:min(770px,100% - 2 * var(--pad));padding:5px 0 28px;flex:none}
 .s-chat-foot .s-row{padding:7px 0 18px;border-top:1px solid var(--line)}
-.s-chat-foot .s-row span{margin-right:auto}
+.s-chat-foot .s-row>.s-chat-picker{margin-right:auto;flex:1 1 350px}
+.s-chat-picker{display:flex;gap:12px;align-items:center;min-width:0;max-width:100%;font-size:13px;color:var(--muted)}
+.s-chat-picker>span:first-child{flex:none}
+.s-chat-picker .model-fields,.s-next-model{width:min(100%,370px);min-width:0}
+.s-chat-picker .model-fields{flex:0 1 370px}
+.s-welcome .s-chat-picker{margin:9px 0 0}
+.s-welcome .s-chat-picker+.s-row{margin-top:9px}
+.s-desk .s-next-model{margin:0 0 10px}
+.s-chat-picker .s-next-model{margin:0}
+.s-overview .s-chat-picker{margin:0 0 8px}
+.s-speaker small,.s-desk .s-hint>span,.s-channel-item .s-line>span{overflow-wrap:anywhere;min-width:0}
 .s-editor{min-height:65px;display:flex;align-items:center;gap:10px;padding:14px 16px}
 .s-editor textarea{font-size:15px;flex:1;min-height:26px!important;max-height:140px}
 .s-editor .s-tool{color:var(--accent);background:var(--hint);border-radius:50%}
@@ -219,11 +229,29 @@
 .s-dispatch .s-start{padding:19px 20px 13px}
 .s-dispatch .s-start .s-row{padding-top:10px;margin-top:16px}
 .s-dispatch .s-muted{line-height:1.7;margin:13px 0}
-.s-channel{display:flex;gap:20px;border-block-start:1px solid var(--line);align-items:center;padding:14px 0}
-.s-channel label{display:flex;align-items:center;gap:15px;min-width:0;font-weight:550;white-space:nowrap}
-.s-channel label select{min-width:124px;max-width:220px}
-.s-channel input{flex:1;max-width:240px;font-size:13px!important;padding-block:6px!important}
-.s-channel small{margin-left:auto}
+.s-channel{display:grid;gap:16px;grid-template-columns:minmax(104px,.62fr) minmax(126px,1.05fr) minmax(0,2.6fr);border-block-start:1px solid var(--line);align-items:start;padding:15px 0 18px}
+.s-role{display:flex;flex-direction:column;gap:4px;align-self:center}
+.s-role small{font-size:12px;white-space:nowrap}
+.s-channel>.model-cell select{height:36px;width:100%;font-size:13px;text-overflow:ellipsis}
+.s-channel-default,.s-grant{padding:2px 0 16px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.s-channel-default .s-row{gap:14px;margin-top:12px;flex-wrap:wrap}
+.s-channel-default .s-row small{flex:1;min-width:135px}
+@media(min-width:761px){
+  .s-dispatch>.s-page{padding-top:clamp(24px,4vh,42px)}
+  .s-dispatch .s-title{margin-bottom:20px}
+  .s-dispatch .s-title .s-scene{width:auto;height:clamp(76px,11vh,118px)}
+  .s-dispatch .s-channel+.s-channel{padding-block:14px}
+  .s-dispatch .s-channel+.s-channel .model-caption{display:none}
+}
+@media(min-width:761px) and (max-height:840px){
+  .s-dispatch>.s-page{padding-top:20px}
+  .s-dispatch .s-start textarea{height:62px;min-height:62px}
+  .s-dispatch .s-start .s-row{margin-top:6px;padding-top:8px}
+  .s-dispatch .s-start{padding:14px 17px 10px}
+  .s-dispatch .s-muted{margin-block:8px}
+  .s-dispatch .s-chapter{margin-block:17px 9px}
+  .s-dispatch .s-channel,.s-dispatch .s-channel+.s-channel{padding-block:10px}
+}
 .s-check{margin:14px 0 0;padding:16px;background:var(--hint);border-radius:8px}
 .s-check input,.s-channel-item input{flex:1;min-width:0}
 .s-check .s-row+.s-row{margin-top:10px}
@@ -364,7 +392,7 @@
   .s-people b{font-size:18px}
   .s-toolbar .s-actions{gap:12px}
   .s-pane-head{gap:8px}
-  .s-channel{flex-wrap:wrap;gap:10px}
+  .s-channel{gap:10px}
   .s-desk .s-page .s-title{flex-wrap:wrap}
   .s-title>div:first-child{flex:1}
 }
@@ -418,7 +446,13 @@
   .s-desk .s-title{margin-bottom:16px}
   .s-title>div:first-child{flex-basis:100%}
   .s-dispatch .s-title .s-scene{display:none}
-  .s-channel label{width:100%;justify-content:space-between}
+  .s-channel{grid-template-columns:1fr 1.25fr;align-items:end}
+  .s-channel>.model-fields{grid-column:1/-1}
+  .s-role{align-self:end;padding-bottom:2px}
+  .s-chat-picker{gap:4px;flex-wrap:wrap}
+  .s-chat-picker .model-fields{flex-basis:100%}
+  .s-welcome .s-chat-picker>span:first-child,.s-chat-foot .s-chat-picker>span:first-child{font-size:12px}
+  .s-welcome .s-chat-picker+.s-row{flex-wrap:wrap}
   .s-channel-item .s-line{flex-wrap:wrap}
   .s-channel-item .s-line>span{min-width:105px}
   .s-desk .s-line{gap:10px;flex-wrap:wrap}

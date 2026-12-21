@@ -2,18 +2,19 @@ import React, { useEffect, useState } from 'react'
 import { Button, Empty, Panel, STATUS, runDuration, taskState, timeLabel } from '../ui.jsx'
 import { Changes, Composer, Conversation, RUN_STATUS } from './AgentChat.jsx'
 import ModelField from '../ModelField.jsx'
+import { choiceLabel, modelChoice, modelDefault } from '../modelChoice'
 
 const tabs = [['all', '全部'], ['Inbox', '待派出'], ['Running', '运行中'], ['Reply', '等你回复'], ['Review', '待验收'], ['Done', '已完成'], ['Blocked', '失败或取消'], ['archived', '已归档']]
 const COLUMNS = [['Inbox', '待派出'], ['Running', '运行中'], ['Reply', '等你回复'], ['Review', '待验收'], ['Done', '已完成'], ['Blocked', '失败或取消']]
 const DONE_LIMIT = 12
-function Dispatch({ task, agents, latest, run }) {
+function Dispatch({ task, agents, latest, run, settings }) {
   const available = agents.filter(agent => agent.available)
   const [choice, setChoice] = useState('')
   const [model, setModel] = useState(null)
   if (!available.length) return <span className="muted">本机未找到可用 Agent，请在设置中填写命令路径</span>
   const value = choice || (available.some(agent => agent.id === task.runtime) ? task.runtime : available[0].id)
-  const chosen = model ?? (value === task.runtime ? task.model || '' : '')
-  return <span className="dispatch"><select aria-label="执行通道" value={value} onChange={event => { setChoice(event.target.value); setModel('') }}>{available.map(agent => <option key={agent.id} value={agent.id}>{agent.label}</option>)}</select><ModelField runtime={value} value={chosen} onChange={setModel} /><Button variant="primary" onClick={() => run('start_agent', { task_id: task.id, runtime: value, model: chosen })}>{latest && latest.status !== 'Finished' ? '重试' : '派出'}</Button></span>
+  const chosen = model ?? (value === task.runtime ? modelChoice(task) : modelDefault(settings, value))
+  return <span className="dispatch"><select aria-label="执行通道" value={value} onChange={event => { setChoice(event.target.value); setModel(modelDefault(settings, event.target.value)) }}>{available.map(agent => <option key={agent.id} value={agent.id}>{agent.label}</option>)}</select><ModelField compact agent={available.find(a => a.id === value)} runtime={value} value={chosen} onChange={setModel} /><Button variant="primary" onClick={() => run('start_agent', { task_id: task.id, runtime: value, ...chosen })}>{latest && latest.status !== 'Finished' ? '重试' : '派出'}</Button></span>
 }
 
 function Board({ tasks, projects, allRuns, latestRun, selectedId, select }) {
@@ -63,14 +64,14 @@ export default function Tasks({ data, run, open, focus, navigate }) {
       </Panel>}
       <Panel className="detail-panel">
         {selected ? <><div className="detail-title"><div><span className="overline">TASK DETAIL</span><h2>{selected.title}</h2></div><span className={`status status-${taskState(selected, runs)}`}>{STATUS[taskState(selected, runs)]}</span></div>
-          <div className="meta-grid"><div><small>项目目录</small><strong>{project?.name || '未关联项目'}</strong></div><div><small>执行通道</small><strong>{selected.agent_id || '未选择'}{selected.model ? ` · ${selected.model}` : ''}</strong></div><div><small>对话</small><strong>{runs.length} 轮</strong></div><div><small>最近一次</small><strong>{runs[0] ? `${RUN_STATUS[runs[0].status] || runs[0].status} · ${runDuration(runs[0])}` : '尚未派出'}</strong></div></div>
+          <div className="meta-grid"><div><small>项目目录</small><strong>{project?.name || '未关联项目'}</strong></div><div><small>执行通道</small><strong>{selected.agent_id || '未选择'}{choiceLabel(selected) ? ` · ${choiceLabel(selected)}` : ''}</strong></div><div><small>对话</small><strong>{runs.length} 轮</strong></div><div><small>最近一次</small><strong>{runs[0] ? `${RUN_STATUS[runs[0].status] || runs[0].status} · ${runDuration(runs[0])}` : '尚未派出'}</strong></div></div>
           {selected.created_by === 'assistant' && <p className="task-origin">助手派出 · 理由：{selected.assistant_reason || '未写明'}</p>}
           {selected.record_id && <a href={`#records/${selected.record_id}`}>查看来源记录 →</a>}
           <Conversation task={selected} runs={runs} agents={agents} />
           <Changes artifacts={artifacts} />
           <details className="detail-section"><summary>活动记录</summary>{events.length ? events.map(event => <div className="activity-row" key={event.id}><span>{timeLabel(event.created_at)}</span><span>{event.type}</span></div>) : <p>暂无活动。</p>}</details>
-          <div className="detail-actions wrap"><Button onClick={() => open('task-edit', selected)}>编辑</Button>{!['Running','Review'].includes(selected.status) && <Button onClick={() => run('archive_task', { id: selected.id, restore: !!selected.archived_at })}>{selected.archived_at ? '取消归档' : '归档'}</Button>}{selected.status === 'Done' && <Button onClick={() => run('reopen_task', { id: selected.id })}>重新打开</Button>}{!selected.archived_at && (['Inbox','Planned'].includes(selected.status) || (selected.status === 'Blocked' && !runs.length)) && <Dispatch key={selected.id} task={selected} agents={agents} latest={runs[0]} run={run} />}{selected.status === 'Done' && <Button onClick={() => open('knowledge', selected)}>沉淀为知识</Button>}</div>
-          {!selected.archived_at && runs.length > 0 && ['Running', 'Review', 'Blocked'].includes(selected.status) && <Composer key={selected.id} task={selected} runs={runs} run={run} />}
+          <div className="detail-actions wrap"><Button onClick={() => open('task-edit', selected)}>编辑</Button>{!['Running','Review'].includes(selected.status) && <Button onClick={() => run('archive_task', { id: selected.id, restore: !!selected.archived_at })}>{selected.archived_at ? '取消归档' : '归档'}</Button>}{selected.status === 'Done' && <Button onClick={() => run('reopen_task', { id: selected.id })}>重新打开</Button>}{!selected.archived_at && (['Inbox','Planned'].includes(selected.status) || (selected.status === 'Blocked' && !runs.length)) && <Dispatch key={selected.id} settings={data.settings} task={selected} agents={agents} latest={runs[0]} run={run} />}{selected.status === 'Done' && <Button onClick={() => open('knowledge', selected)}>沉淀为知识</Button>}</div>
+          {!selected.archived_at && runs.length > 0 && ['Running', 'Review', 'Blocked'].includes(selected.status) && <Composer agent={agents.find(a => a.id === selected.runtime)} key={selected.id} task={selected} runs={runs} run={run} />}
         </> : <Empty title="选择一个 Agent 任务" detail="要求、执行记录与产物会在这里呈现。" />}
       </Panel>
     </div>

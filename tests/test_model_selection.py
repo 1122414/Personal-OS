@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -118,6 +119,29 @@ support_efforts = ["max"]
         with patch("server.runtime._cli_output", return_value="* gemini-demo (default)\n  claude-sample - Test"):
             rows = RUNTIMES["gemini"].models("agy")["models"]
         self.assertEqual([m["id"] for m in rows], ["gemini-demo", "claude-sample"])
+
+    def test_learning_level_retained_for_retry_and_invalid_choice_never_saves_a_question(self):
+        store = Store(self.root / "db.sqlite3")
+        self.addCleanup(store.close)
+        topic = store.action("create_learning_topic", {"title": "对话测试"})
+        payload = {"id": topic["id"], "text": "怎么用？", "request_id": "local-selection", "model": "astra"}
+        with self.assertRaises(ValueError):
+            store.action("send_learning_message", {**payload, "effort": "bogus"})
+        self.assertFalse(store.all("learning_message"))
+        with patch("server.learning.CodexLearningSession") as client:
+            client.return_value.run.side_effect = ValueError("synthetic failure")
+            question = store.action("send_learning_message", {**payload, "effort": "ultra"})
+            for attempt in range(2):
+                if attempt:
+                    store.action("retry_learning", {"id": question["id"]})
+                for _ in range(100):
+                    if not store._workers:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(store._workers)
+                self.assertEqual(client.return_value.run.call_count, attempt + 1)
+                kwargs = client.return_value.run.call_args.kwargs
+                self.assertEqual((kwargs["model"], kwargs["effort"]), ("astra", "ultra"))
 
     def test_explicit_channel_defaults_merge_and_reset_only_the_requested_channel(self):
         store = Store(self.root / "db.sqlite3")

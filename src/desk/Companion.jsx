@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
+import ModelField from '../ModelField'
+import { choiceLabel, modelDefault } from '../modelChoice'
 import { labels, people, routeLabel, short, time } from './layout'
 import { Editor, I, Portrait, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
 
@@ -94,6 +96,9 @@ export default function Companion() {
   const follow = useRef(true)
   const sendingRef = useRef(false)
   const turns = (state?.turns || []).filter(t => (t.mission_id || null) === discussion)
+  const previous = turns.at(-1)
+  const choice = draft.choice || (previous?.requested_model !== undefined ?
+    { model: previous.requested_model, effort: previous.effort } : modelDefault(data.settings, 'codex'))
   const answering = state?.turns.find(t => t.status === 'Running')
   const busy = sending || state?.busy
   const thread = view === 'dialog' && (!!discussion || turns.length > 0 || busy)
@@ -105,7 +110,12 @@ export default function Companion() {
   useEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [turns, thread])
-  const prepare = () => start({ lead: who, goal: draft.text.trim(), onDispatched: draft.sent })
+  const prepare = () => start({ lead: who, goal: draft.text.trim(), planner: choice, onDispatched: draft.sent })
+  const picker = <div className="s-chat-picker">
+    <span>私聊 · Codex</span>
+    <ModelField compact runtime="codex" agent={data.runtime.agents.find(a => a.id === 'codex')}
+      label="私聊" value={choice} onChange={draft.choose} disabled={sending}/>
+  </div>
   async function delegate() {
     if (!profile || !draft.text.trim()) return prepare()
     if (sendingRef.current) return
@@ -120,7 +130,7 @@ export default function Companion() {
     if (sendingRef.current || !text || state?.busy || invalid) return false
     sendingRef.current = true; setSending(true)
     try {
-      const result = await run('chat_partner', { partner: who, question: text, request_id: request,
+      const result = await run('chat_partner', { partner: who, question: text, request_id: request, ...choice,
         ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } : {}) })
       if (!result) return false
       follow.current = true
@@ -148,7 +158,7 @@ export default function Companion() {
             <div className="s-speaker"><b>我</b><time title={turn.created_at}>{time(turn.created_at)}</time></div>
             {turn.subject && <small><I name="folder" size={14}/>{short(turn.subject, 38)} · 第 {turn.revision} 版</small>}
             <p className="s-text">{turn.question}</p>
-            <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{turn.model}</small>
+            <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{choiceLabel(turn)}</small>
               <time>{time(turn.finished_at)}</time></div>
             {turn.answer && <Markdown text={turn.answer}/>}
             {turn.status === 'Running' && !turn.answer && <p role="status">正在想…</p>}
@@ -170,7 +180,7 @@ export default function Companion() {
             <Tool name="close" label="结束任务讨论" onClick={() => go('dialog', { who })}/></div>
           {!invalid && <small>发送时向 Codex 提供目标、要求、进度、检查结论，以及各不超过 1600 字的任务补充和结果。私聊不会改动任务。</small>}
         </div>}
-        <div className="s-row s-muted"><span><I name="lock" size={14}/> 与{person.name}私聊 · 由 Codex 回复</span>
+        <div className="s-row s-muted">{picker}
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : draft.text.trim() ?
             <button className="s-link" onClick={prepare}>用这句话准备派发</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
@@ -188,6 +198,7 @@ export default function Companion() {
               if (await send(draft.text.trim(), draft.request)) draft.sent()
             }
           }} aria-label="想聊什么，或交给伙伴的目标"/>
+        {picker}
         <div className="s-row"><Tool name="plus" label="新建项目" onClick={() => open('project', null, p => setProjectId(p.id))} />
           {activeProjects.length ? <label className="s-inline-select"><I name="folder"/><select aria-label="当前项目" value={project?.id || ''} onChange={e => setProjectId(e.target.value)}>
             {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}{p.empty_start && ' · 空白任务'}</option>)}</select></label> :
@@ -200,7 +211,7 @@ export default function Companion() {
           <button className="s-btn primary" disabled={sending} onClick={delegate}><I name="arrow" size={16}/>{profile && draft.text.trim() ? '直接交给' : '交给'}{person.name}</button>
         </div>
       </div>
-      <div className="s-row s-hint"><span><I name="lock" size={14}/>{route || '私聊使用 Codex，委派前确认分工'}</span>
+      <div className="s-row s-hint"><span><I name="lock" size={14}/>{route || '私聊与派发分开，委派前确认分工'}</span>
         {memory}<button className="s-link" onClick={prepare}>自己指定会话<I name="right" size={13}/></button>
       </div>
     </div>}

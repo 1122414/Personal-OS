@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown.jsx'
+import ModelField from '../ModelField'
+import { choiceLabel, modelChoice } from '../modelChoice'
 import { Button, runDuration, timeLabel } from '../ui.jsx'
 
 export const RUN_STATUS = { Running: '运行中', Finished: '已回复', Failed: '失败', Canceled: '已取消', Interrupted: '已中断' }
@@ -50,7 +52,7 @@ function AgentTurn({ run }) {
   const entries = run.transcript || []
   const lastTool = entries.findLast(entry => entry.type === 'tool')?.text
   return <article className="chat-turn agent">
-    <div className="chat-meta"><strong>{run.agent_id}</strong><span className={`run-status run-${run.status}`}>{RUN_STATUS[run.status] || run.status}</span>{run.resumed && <span className="chat-tag">接着原会话</span>}{run.resume_failed && <span className="chat-tag">原会话无法续接，已开新会话</span>}{run.needs_reply && <span className="chat-tag ask">在等你回复</span>}<span className="chat-time">{timeLabel(run.started_at)} · {runDuration(run)}</span></div>
+    <div className="chat-meta"><strong>{run.agent_id}</strong>{choiceLabel(run) && <span>{choiceLabel(run)}</span>}<span className={`run-status run-${run.status}`}>{RUN_STATUS[run.status] || run.status}</span>{run.resumed && <span className="chat-tag">接着原会话</span>}{run.resume_failed && <span className="chat-tag">原会话无法续接，已开新会话</span>}{run.needs_reply && <span className="chat-tag ask">在等你回复</span>}<span className="chat-time">{timeLabel(run.started_at)} · {runDuration(run)}</span></div>
     {entries.length ? <Transcript entries={entries} /> : !running && (run.result ? <Markdown text={run.result} /> : !run.error && <p className="muted">没有回复。</p>)}
     {running && <p className="chat-live">正在执行{lastTool ? ` · 最近一步：${lastTool}` : '…'}</p>}
     {!running && run.error && <p className="notice chat-error">{run.error}</p>}
@@ -94,7 +96,8 @@ export function Conversation({ task, runs, agents }) {
   </div>
 }
 
-export function Composer({ task, runs, run }) {
+export function Composer({ task, runs, run, agent }) {
+  const [choice, setChoice] = useState(null)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const running = task.status === 'Running'
@@ -102,7 +105,7 @@ export function Composer({ task, runs, run }) {
     const value = text.trim()
     if (!value || sending) return
     setSending(true)
-    const result = await run('send_agent_message', { task_id: task.id, text: value })
+    const result = await run('send_agent_message', { task_id: task.id, text: value, ...choice })
     setSending(false)
     if (result) setText('')
   }
@@ -114,6 +117,7 @@ export function Composer({ task, runs, run }) {
       placeholder={running ? 'Agent 正在执行，回复后再接着说…' : runs[0]?.needs_reply ? '回答 Agent 的问题，Enter 发送，Shift+Enter 换行' : '接着说，Enter 发送，Shift+Enter 换行'}
       onChange={event => setText(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} />
+    {agent?.model_select && !running && <ModelField runtime={task.runtime} agent={agent} value={choice || modelChoice(task)} onChange={setChoice} disabled={sending} compact/>}
     <div className="chat-actions">{running
       ? runs[0] && <Button onClick={() => run('cancel_agent', { id: runs[0].id })}>取消执行</Button>
       : <><Button onClick={finish}>结束并验收</Button><Button variant="primary" disabled={!text.trim() || sending} onClick={send}>{sending ? '发送中…' : '发送'}</Button></>}</div>

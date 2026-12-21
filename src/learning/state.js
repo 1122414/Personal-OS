@@ -8,6 +8,8 @@ export const EMPTY_DRAFT = {
 
 export function learningDraftReducer(draft, event) {
   switch (event.type) {
+    case 'choice':
+      return { ...draft, choice: event.choice, revision: draft.revision + 1, requestId: null }
     case 'text':
       if (event.text === draft.text) return draft
       return { ...draft, text: event.text, revision: draft.revision + 1, requestId: null }
