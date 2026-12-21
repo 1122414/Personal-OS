@@ -2,7 +2,7 @@
 
 | Mechanism | Applicability signals | Validation | Entry |
 |---|---|---|---|
-| Shell navigation discards part of a destination | A task opens the wrong view, a nested citation disappears, or an imported collection is absent | Verified once on 0.3.0 with 51 navigation cases and targeted reader checks | [Workbench navigation](patterns/workbench-navigation.md) |
+| Shell navigation discards part of a destination | A task opens the wrong view, a nested citation disappears, or an imported collection is absent | 51 navigation cases on 0.3.0. Delayed member link reproduced and verified on 0.3.1 | [Workbench navigation](patterns/workbench-navigation.md) |
 | Sibling databases share task files | A clean store reuses a request ID and the second candidate directory already exists | Reproduced with sibling databases. Independent roots verified in [the standalone test](../../tests/test_missions.py) | [Data directories](../mission/runbook.md#数据备份与退出) |
 | Slow report directory blocks the workspace | HTML and JS load, no state response, model and partner requests never start | Blocked directory reproduced, UI recovery and simultaneous writes checked 2026-12-21 | [Report directory reads](patterns/report-directory-reads.md) |
 | Generated text lacks an output contract | “Auto-summary” is agreed, but authorship, length, focus, sources, editing, and the reader's next action remain vague | Contract tests, real Codex generation and editing UI verified once, 2026-09-29; long-term quality pending | [Generated summary contracts](patterns/generated-summary-contracts.md) |

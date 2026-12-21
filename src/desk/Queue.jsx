@@ -3,6 +3,7 @@ import { Button, STATUS, runDuration, taskState } from '../ui'
 import ModelField from '../ModelField'
 import { modelChoice, modelDefault } from '../modelChoice'
 import { Changes } from './Changes'
+import { taskLink } from './routes'
 import Markdown from '../Markdown'
 import { I, Status, useDesk } from './parts'
 import { decisions, labels, short } from './layout'
@@ -116,7 +117,7 @@ function Task({ task }) {
 }
 
 export default function Queue() {
-  const { direct: data, tool, openMission, go } = useDesk()
+  const { direct: data, index, refresh, tool, openMission, selectTask, go } = useDesk()
   const waiting = data.missions.filter(m => decisions.includes(m.status))
   const tasks = data.tasks
   const checks = tasks.filter(t => t.status === 'Review' && !t.archived_at)
@@ -125,12 +126,29 @@ export default function Queue() {
   const [filter, setFilter] = useState(tasks.find(t => t.id === tool?.focus)?.archived_at ? 'archived' : 'all')
   const [focus, select] = useState(tool?.focus)
   const [query, search] = useState('')
+  const [checking, setChecking] = useState(false)
   useEffect(() => {
     setMode(tool?.page === 'review' ? 'review' : 'list')
     setFilter(tasks.find(t => t.id === tool?.focus)?.archived_at ? 'archived' : 'all')
     select(tool?.focus)
     search('')
+    const id = tool?.focus
+    if (!id || id === '!' || index.tasks.has(id) || index.missions.has(id) ||
+        tasks.some(t => t.id === id) || notes.some(n => n.id === id)) {
+      setChecking(false)
+      return
+    }
+    let active = true
+    setChecking(true)
+    refresh().catch(() => {}).finally(() => { if (active) setChecking(false) })
+    return () => { active = false }
   }, [tool])
+
+  useEffect(() => {
+    const target = taskLink(tool, focus, index)
+    if (target?.mission) openMission(target.mission, true)
+    if (target?.session) selectTask(target.session)
+  }, [tool, focus, index])
   const reviewing = mode === 'review'
   const list = reviewing ? [...checks, ...notes] : tasks.filter(t =>
     (mode === 'board' ? !t.archived_at : filter === 'archived' ? t.archived_at : !t.archived_at && (filter === 'all' || taskState(t,data.agent_runs) === filter))
@@ -157,7 +175,7 @@ export default function Queue() {
         <Status value={t.status}/><span>{t.title}</span><small>{isNote(t) ? '知识写入' : STATUS[taskState(t,data.agent_runs)]}</small>
       </button>)}</div>}
     {current ? isNote(current) ? <Knowledge note={current}/> : <Task key={current.id} task={current}/> :
-      <div className="s-quiet">{focus ? '此任务已不可用或已移出当前列表，请重新选择。' : reviewing ? waiting.length ? '选中上方任务查看成果' : '没有待审核事项' : query || filter !== 'all' ? '没有匹配的任务' :
+      <div className="s-quiet">{checking && focus === tool?.focus ? '正在核对任务…' : focus ? '此任务已不可用或已移出当前列表，请重新选择。' : reviewing ? waiting.length ? '选中上方任务查看成果' : '没有待审核事项' : query || filter !== 'all' ? '没有匹配的任务' :
         <>还没有手动任务。<button className="s-link" onClick={() => go('welcome')}>直接说目标</button></>}</div>}
   </div></div>
 }

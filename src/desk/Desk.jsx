@@ -180,7 +180,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
 
   function go(next, options = {}) {
     setDrawer(false)
-    if (['library', 'queue', 'todos'].includes(next)) setTool({ page: options.tool, focus: options.focus, anchor: options.anchor })
+    if (['library', 'queue', 'todos'].includes(next)) setTool({ page: options.tool, focus: options.focus, anchor: options.anchor, session: options.session })
     if (options.who) setWho(options.who)
     setDiscussion(next === 'dialog' ? options.discuss || null : null)
     if (options.project) setProjectId(options.project)
@@ -240,7 +240,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
     if (index.missions.has(focus)) openMission(index.missions.get(focus), true)
     else if (index.tasks.has(focus)) selectTask(focus)
     else if (Object.hasOwn(people, focus)) go('dialog', { who: focus })
-    else if (focus && direct.tasks.some(t => t.id === focus)) go('queue', { tool: 'tasks', focus })
+    else if (focus) go('queue', { tool: 'tasks', focus, session: true })
     else go('work')
   }, [request])
 

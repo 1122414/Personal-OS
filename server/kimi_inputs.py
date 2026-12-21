@@ -45,7 +45,7 @@ def prompt_turn(process, workspace: Path, prompt, files, session, model, effort)
 
     try:
         caps = request("initialize", protocolVersion=1, clientCapabilities={},
-                       clientInfo={"name": "Personal OS", "version": "0.3.0"})["agentCapabilities"]
+                       clientInfo={"name": "Personal OS", "version": "0.3.1"})["agentCapabilities"]
         images = [f for f in files if f.meta["mime"].startswith("image/")]
         if images and not caps.get("promptCapabilities", {}).get("image"):
             raise ValueError("此 Kimi 客户端不支持图片")

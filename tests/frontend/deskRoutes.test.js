@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { destination, fromHash, ungrouped } from '../../src/desk/routes.js'
+import { destination, fromHash, taskLink, ungrouped } from '../../src/desk/routes.js'
 
 test('historic links, task alerts and learning citations resolve inside the workbench', () => {
   for (const name of ['records','learning','intelligence','history','traces','assistant','state','sources']) {
@@ -49,4 +49,20 @@ test('one desktop entry point, including notifications, with no website handoff 
   const swift = read('desktop/PersonalOSApp.swift')
   assert.match(swift, /location\.hash = 'desk\//)
   assert.doesNotMatch(swift, /HouseInvitation|personal-os-visit|location\.hash = 'tasks\//)
+})
+
+
+test('late state resolves only the current deep link and respects the notification destination', () => {
+  const index = { tasks: new Map(), missions: new Map() }
+  const link = { focus: 'new-writer', page: 'tasks' }
+  assert.equal(taskLink(link, link.focus, index), null)
+  const mission = { id: 'new-mission' }
+  index.tasks.set(link.focus, { id: link.focus, mission })
+  index.missions.set(mission.id, mission)
+  assert.deepEqual(taskLink(link, link.focus, index), { mission })
+  assert.deepEqual(taskLink({ ...link, session: true }, link.focus, index), { session: link.focus })
+  assert.deepEqual(taskLink({ focus: mission.id }, mission.id, index), { mission })
+  assert.equal(taskLink(link, 'selected-by-user', index), null)
+  assert.equal(taskLink(link, null, index), null)
+  assert.equal(taskLink({ focus: '!' }, '!', index), null)
 })

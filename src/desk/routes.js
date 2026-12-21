@@ -30,3 +30,13 @@ export function ungrouped(data) {
     artifacts: data.artifacts.filter(a => !managed.has(a.task_id)),
   }
 }
+
+
+// A notification may arrive before the next state poll. Only the still-selected link may navigate.
+export function taskLink(tool, selection, index) {
+  if (!selection || selection === '!' || selection !== tool?.focus) return null
+  const task = index.tasks.get(selection)
+  if (task && tool.session) return { session: task.id }
+  const mission = task?.mission || index.missions.get(selection)
+  return mission ? { mission } : null
+}
