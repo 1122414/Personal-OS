@@ -45,7 +45,7 @@ _GOAL = re.compile(r"^(?:" + _INTRO + r"){1,6}"
                    r"实现|完成|制作|生成|构建|创建|分析一下|对比一下|比较一下|翻译一|检查一下|撰写|规划一|总结一|测试一下)")
 _ACTOR = re.compile(_ASSIGN + r"\s*(?:一下|给|我的|本机的|已登录的|一个|两个|团队中)?\s*$|"
                     r"(?:delegate to|ask|assign to|have|let|use)\s+$", re.I)
-_ROLE = re.compile(r"^\s*(?:负责|来|去|帮我|帮忙|做|主笔|执笔|搜集|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立)")
+_ROLE = re.compile(r"^\s*(?:负责|来|去|帮我|帮忙|做|写|主笔|执笔|取材|查|搜|梳理|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立)")
 _QUOTE = re.compile('["“”「」『』‘’]|' + chr(96))
 _LEAD = re.compile(r"^(?:海风|观潮|晴|砚|小晴|阿砚|晴海风|砚观潮)[,，、:：!\s]*")
 _PREFIX = re.compile(r"^(?:请|帮我|替我|麻烦你|把|将|先|现在|立即|马上|你|给我|直接|\s)+")
@@ -224,6 +224,48 @@ def selected_routes(store, names, mode, p):
     return chosen
 
 
+def named_jobs(question, names):
+    """Honor explicit authorship and review requests independent of mention order."""
+    text = unicodedata.normalize("NFKC", question)
+    jobs = {}
+    for match in TOOL.finditer(text):
+        rid = NAMES[match.group().lower()]
+        if rid not in names or rid in jobs:
+            continue
+        part = re.split(r"[,，。;；\n]", text[match.end():].strip(), 1)[0]
+        if not TOOL.search(part) and part.strip():
+            jobs[rid] = part.strip()[:700]
+    review, author = "", ""
+    for name, job in jobs.items():
+        duty = re.sub(r"^(?:负责|进行|来|去|把关|做|最后|独立|再|帮我|\s)+", "", job).lstrip(" :")
+        if re.match("复核|验收|审查|审核|审阅|复查|review", duty, re.I):
+            if review:
+                raise ValueError("请先指定一位最终复核者，其余人可分别提供材料。")
+            review = name
+        elif re.match("汇总|整合|总结|主笔|执笔|实现|写代码|开发|成稿|合并", duty):
+            author = name
+    if not author:
+        author = next(n for n in names if n != review)
+    return author, review, jobs
+
+
+def explicit_team(store, question, names, p):
+    if len(names) > 6:
+        raise ValueError("每项工作最多安排六位执行者。")
+    writer, reviewer, jobs = named_jobs(question, names)
+    rest = [n for n in names if n != writer]
+    if len(names) == 2:
+        mode = "review" if reviewer else "pair"
+        choice = selected_routes(store, [writer, *rest], mode, p)
+        if not reviewer:
+            choice["peer_assignment"] = jobs.get(rest[0]) or "按点名的职责独立取材，给出可核对的依据。"
+        return {"mode": mode, **choice}
+    members = [{**selected_routes(store, [rid], "single", p),
+                "kind": "review" if rid == reviewer else "advise", "assignment": jobs.get(rid, "")}
+               for rid in rest]
+    return {"mode": "team", **selected_routes(store, [writer], "single", p), "members": members}
+
+
 def work_order(store, p, question, key, files):
     names = assignees(question)
     project = None
@@ -232,7 +274,8 @@ def work_order(store, p, question, key, files):
         if project["updated_at"] != p.get("project_version"):
             raise ValueError("项目已更改。请核对项目后重新发送，尚未派发。")
     base = {"goal": question, "lead": p["partner"], "request_id": "chat-" + key[-64:]}
-    if not names and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
+    team = store._settings().get("partner_teams", {}).get(project["id"] if project else "standalone")
+    if not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
         return {**base, "project_id": project["id"], "profile_version": project["dispatch_profile"]["version"]}
     if project:
         base.update(project_id=project["id"], expected_workspace=project.get("workspace_path"))
@@ -240,24 +283,15 @@ def work_order(store, p, question, key, files):
         base["standalone"] = True
     if files:
         base["attachments"] = files
-    if len(names) > 2:
-        raise ValueError("涉及多条通道，请先核对分工。")
     if "multica" in names:
         raise ValueError("Multica 是独立的远端入口，未把你的内容转给外部调度器。")
-    if not names:
-        names = ["codex", "codex"]
-        mode = "auto"
-    elif len(names) == 1:
-        mode = "single"
-    else:
-        mode = "review" if re.search(r"复核|独立验收|审查|审核|审阅|review", question, re.I) else "pair"
-        last = list(TOOL.finditer(question))[-1]
-        after = question[last.end():].lstrip(" ，,来去负责")
-        if mode == "pair" and re.match("汇总|整合|总结|主笔|实现|写代码|开发", after):
-            names.reverse()
-        if mode == "pair":
-            base["peer_assignment"] = "按用户点名的职责独立处理与自己有关的部分，给出可核对的材料。"
-    return {**base, "mode": mode, **selected_routes(store, names, mode, p)}
+    if not names and team:
+        return {**base, "mode": "smart", "team_version": team["version"],
+                "planner_model": p.get("model"), "planner_effort": p.get("effort")}
+    if len(names) > 1:
+        return {**base, **explicit_team(store, question, names, p)}
+    mode = "single" if names else "auto"
+    return {**base, "mode": mode, **selected_routes(store, names or ["codex", "codex"], mode, p)}
 
 
 def execute(store, p, question, key, files, subject, action):
@@ -306,7 +340,8 @@ def execute(store, p, question, key, files, subject, action):
         if action == "resume" and item["status"] not in ("Blocked", "WaitingQuota", "WaitingInput"):
             return {"answer": progress(store, item), "work_id": item["id"]}
         text = question if action == "continue" else "请依据原要求和最新证据继续，避免重复已完成的步骤。"
-        item = store.continue_mission({**ref, "request_id": "follow-" + key[-64:], "target": "goal", "text": text,
+        item = store.continue_mission({**ref, "request_id": "follow-" + key[-64:], "target": "goal", "text": text, "queue": True,
                                        **({"attachments": files} if files else {})})
-        return {"answer": "已收到，沿用这件事的原副本继续。", "work_id": item["id"]}
+        answer = "已保存补充，当前步骤结束后接着做。" if item.get("pending_update") else "已收到，沿用这件事的原副本继续。"
+        return {"answer": answer, "work_id": item["id"]}
     raise ValueError("未识别的对话操作")

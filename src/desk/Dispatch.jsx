@@ -10,6 +10,7 @@ const options = [
   ['single', '独立完成', '只派一个会话，完成后核对文件条件。'],
   ['auto', '由负责人安排', '由 Codex 判断是否需要第二个会话，最多使用下面两条通道。'],
   ['pair', '并行协作', '两个会话各用一份副本，主会话整合另一个会话的建议。'],
+  ['team', '多人分工', '最多六个会话。取材者分批独立工作，主会话汇总，最后可安排一人复核。'],
   ['review', '独立复核', '主会话交付后，另一会话独立复核。发现反例则交回返修。'],
 ]
 const initialSteps = () => [{ click: '', target: '', text: '' }, { click: '', target: '', text: '' }]
@@ -68,7 +69,19 @@ export default function Dispatch() {
   const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
   const [peerModel, setPeerModel] = useState(() => modelDefault(data.settings, peer))
   const [planner, setPlanner] = useState(() => args?.planner || modelDefault(data.settings, 'codex'))
-  const persistent = [model, mode !== 'single' && peerModel, mode === 'auto' && planner].some(v => v?.effort === 'persistent')
+  const [members, setMembers] = useState(() => [{ id: requestId(), kind: 'advise', runtime: peer, assignment: '', ...peerModel }])
+  function changeMember(id, fields) {
+    setMembers(prev => prev.map(m => m.id === id ? { ...m, ...fields } : m))
+  }
+  function addMember() {
+    const used = new Set([runtime, ...members.map(m => m.runtime)])
+    const picked = agents.find(a => a.available && !used.has(a.id))?.id || peer
+    const next = { id: requestId(), kind: 'advise', runtime: picked, assignment: '', ...modelDefault(data.settings, picked) }
+    setMembers(prev => [...prev, next])
+  }
+  const dual = ['pair', 'review', 'auto'].includes(mode)
+  const persistent = [model, dual && peerModel, mode === 'auto' && planner, ...(mode === 'team' ? members : [])]
+    .some(v => v?.effort === 'persistent')
   const [peerAssignment, setPeerAssignment] = useState('')
   const [remember, setRemember] = useState(false)
   const [checks, setChecks] = useState([])
@@ -78,20 +91,22 @@ export default function Dispatch() {
   const request = useRef({})
   const [files, setFiles] = useState(args?.files || [])
   const upload = useFileInput(files, next => { setFiles(next); request.current = {} }, busy,
-    canAttach(runtime) && (mode === 'single' || canAttach(peer)))
+    canAttach(runtime) && (!dual || canAttach(peer)) && (mode !== 'team' || members.every(m => canAttach(m.runtime))))
   const message = fileMessage(goal, files)
   const current = projects.find(p => p.id === id)
   const standalone = id === ''
   function selectProject(value) { setId(value); setRefs([]); setRemember(false) }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
-  const ready = (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && runtime && (mode === 'single' || peer)
+  const ready = (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && runtime && (!dual || peer) && (mode !== 'team' || members.every(m => m.runtime))
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
     const payload = { remember_routes: remember, lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
-      ...routeChoices(mode, model, peerModel, planner),
+      ...routeChoices(dual ? mode : 'single', model, peerModel, planner),
+      ...(mode === 'team' ? { members: members.map(({ kind, runtime, model, effort, assignment }) =>
+        ({ kind, runtime, model, effort, assignment: assignment.trim() })) } : {}),
       ...(standalone ? { standalone: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
-      todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer }) }
+      todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(dual ? { peer_runtime: peer } : {}) }
     const body = JSON.stringify(payload)
     if (request.current.body !== body) request.current = { id: requestId(), body }
     inFlight.current = true; setBusy(true)
@@ -129,8 +144,28 @@ export default function Dispatch() {
           <option key={key} value={key} disabled={key === 'auto' && !data.runtime.codex_available}>{label}</option>)}</select></div>
       <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
       <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>
-      {mode !== 'single' && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
+      {dual && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
         value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
+      {mode === 'team' && <div className="s-team">
+        {members.map((member, i) => {
+          const name = '成员 ' + (i + 2)
+          return <div className="s-member" key={member.id}>
+            <Channel agents={agents} settings={data.settings} label={name} value={member.runtime}
+              update={runtime => changeMember(member.id, { runtime })} model={member}
+              changeModel={value => changeMember(member.id, { model: value.model, effort: value.effort })}/>
+            <div className="s-row">
+              <select aria-label={name + '职责'} value={member.kind} onChange={e => changeMember(member.id, { kind: e.target.value })}>
+                <option value="advise">独立取材</option>
+                <option value="review" disabled={members.some(m => m.id !== member.id && m.kind === 'review')}>最终复核</option>
+              </select>
+              <input aria-label={name + '分工'} placeholder={member.kind === 'review' ? '需要重点检查的地方' : '这一位负责什么？'}
+                value={member.assignment} maxLength={1000} onChange={e => changeMember(member.id, { assignment: e.target.value })}/>
+              {members.length > 1 && <Tool label={'移除' + name} name="close" onClick={() => setMembers(prev => prev.filter(m => m.id !== member.id))}/>}
+            </div>
+          </div>
+        })}
+        <button className="s-link" type="button" onClick={addMember} disabled={members.length >= 5}><I name="plus"/>添加会话</button>
+      </div>}
       {mode === 'auto' && <Channel agents={agents} label="负责人" value="codex" model={planner} changeModel={setPlanner}/>}
       {persistent && <p className="s-muted">Persistent 会启用客户端的持续模式。每轮委派仍限 45 分钟、最多 8 次调用，可随时停止。</p>}
       {!runtime && <button type="button" className="s-link" onClick={() => go('settings')}>设置本地订阅通道</button>}
@@ -156,6 +191,6 @@ export default function Dispatch() {
       <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{mode === 'auto' && '自动分工会将目标与条件交给 Codex。'}按各通道当前登录配置运行，额度未知。</p>
     </div>
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
-      <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : '派给两个会话'}</button></div></footer>
+      <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
   </form>
 }

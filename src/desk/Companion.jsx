@@ -93,7 +93,8 @@ export default function Companion() {
   const draft = useDraft('private:' + who + (discussion ? ':' + discussion : ''))
   const project = index.projects.get(draft.projectId)
   const profile = !draft.files.length && project?.status === 'Active' && project.dispatch_profile
-  const route = routeLabel(profile, data.runtime.agents)
+  const team = data.settings.partner_teams?.[draft.projectId || 'standalone']
+  const route = team ? '自动分工 · ' + team.members.length + ' 条候选通道' : routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
   const upload = useFileInput(draft.files, draft.attach, sending)
@@ -219,7 +220,7 @@ export default function Companion() {
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : message && !draft.target ?
             <button className="s-link" onClick={prepare}>自己指定分工</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
-        <div className="s-chat-scope">{projectPicker}<small>{hint}</small></div>
+        <div className="s-chat-scope">{projectPicker}<small>{!discussion && draft.mode !== 'talk' && !target && team ? route + ' · ' : ''}{hint}</small></div>
         <Editor draft={draft} maxLength={draft.target || discussion ? 4000 : 6000}
           placeholder={draft.mode === 'talk' ? '只发给' + person.name : draft.target ? '写下要补充的要求…' :
             draft.mode === 'delegate' ? '告诉' + person.name + '要做什么…' : '直接说目标，或问' + person.name + '进展如何…'}

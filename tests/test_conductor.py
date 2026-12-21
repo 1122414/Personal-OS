@@ -204,3 +204,127 @@ class ConductorTests(unittest.TestCase):
         self.assertSetEqual(set(self.send("取消任务")["candidates"]), set(ids))
         self.assertEqual(self.send("晴，进展怎么样了")["action"], "status")
         self.assertTrue(all(self.store.get("mission", k)["status"] == "NeedsReview" for k in ids))
+
+    def test_active_amendments_wait_for_writer_coalesce_and_keep_budget(self):
+        client = self.clients["kimi"]
+        client.scenario = "slow"
+        key = self.send("请 Kimi 研究颜色")["work_id"]
+        self.wait(key, lambda x: x["status"] == "Running")
+        first = self.send("补充：使用蓝色", request="amendment-1")
+        self.assertEqual(self.send("补充：使用蓝色", request="amendment-1"), first)
+        self.assertEqual(self.send("补充：最后加一行总结")["work_id"], key)
+        item = self.wait(key)
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual((item["revision"], item["calls"]), (2, 2))
+        self.assertEqual(item["evidence"]["revision"], 2)
+        self.assertEqual(len(item["messages"]), 1)
+        self.assertEqual(item["messages"][0]["text"].count("使用蓝色"), 1)
+        self.assertIn("最后加一行总结", client.invocations[-1][1])
+        self.assertIn("使用蓝色", client.invocations[-1][1])
+        self.assertEqual(client.invocations[-1][2], "native-writer")
+        self.assertIsNone(item["pending_update"])
+
+    def test_pause_and_cancel_discard_queued_work(self):
+        self.clients["kimi"].scenario = "slow"
+        key = self.send("请 Kimi 研究颜色")["work_id"]
+        self.wait(key, lambda x: x["status"] == "Running")
+        self.send("暂停")
+        self.send("补充：用粉色")
+        self.assertTrue(self.store.get("mission", key)["pending_update"])
+        self.send("叫停")
+        item = self.wait(key)
+        self.assertIsNone(item["pending_update"])
+        self.assertEqual(len(self.store.all("agent_run")), 1)
+        self.assertEqual(item["status"], "Canceled")
+
+    def test_named_team_fan_in_and_independent_reviewer(self):
+        for rid in ("kimi", "gemini", "glm"):
+            self.clients[rid].role = "peer"
+        self.clients["glm"].scenario = "review"
+        ask = "晴，让 Kimi 搜集材料，Gemini 查找反例，Codex 汇总，GLM 独立复核"
+        item = self.wait(self.send(ask)["work_id"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(item["strategy"], "team")
+        self.assertEqual(len(item["sessions"]), 4)
+        self.assertEqual(item["calls"], 4)
+        self.assertEqual(item["routes"]["writer"]["runtime"], "codex")
+        self.assertEqual(item["routes"][item["review_role"]]["runtime"], "glm")
+        self.assertEqual(item["evidence"]["review"]["verdict"], "pass")
+        self.assertFalse(self.plan.called)
+        prompt = self.clients["codex"].invocations[0][1]
+        self.assertEqual(prompt.count("建议保留窗外的海"), 2)
+        self.assertNotIn("建议保留窗外的海", self.clients["glm"].invocations[0][1])
+        self.assertEqual(len({c.invocations[0][0] for c in self.clients.values() if c.invocations}), 4)
+        self.assertTrue((Path(item["work_path"]) / "combined.txt").exists())
+        follow = self.store.action("continue_mission", {"id": item["id"], "version": item["version"], "target": "member2",
+                                    "text": "只发给第二位协作者", "request_id": "member-2-only"})
+        updated = self.wait(follow["id"])
+        self.assertEqual(updated["evidence"]["digest"], item["evidence"]["digest"])
+        self.assertEqual(len(self.clients["gemini"].invocations), 2)
+        self.assertEqual(len(self.clients["codex"].invocations), 1)
+
+    def test_advisor_write_never_enters_candidate(self):
+        for rid in ("kimi", "gemini"):
+            self.clients[rid].role = "peer"
+        self.clients["gemini"].scenario = "peer-writes"
+        item = self.wait(self.send("让 Kimi 搜集材料，Gemini 查找反例，Codex 汇总")["work_id"])
+        self.assertEqual(item["status"], "Blocked")
+        self.assertFalse(self.clients["codex"].invocations)
+        self.assertFalse((Path(item["work_path"]) / "bad.txt").exists())
+
+    def test_explicit_text_review_has_content_not_an_empty_copy(self):
+        self.clients["kimi"].role = "peer"
+        self.clients["kimi"].scenario = "review"
+        self.clients["codex"].scenario = "never"
+        item = self.wait(self.send("请 Kimi 复核，Codex 写一篇短文")["work_id"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(item["evidence"]["review"]["verdict"], "pass")
+        self.assertIn("声称已完成", self.clients["kimi"].invocations[0][1])
+        self.store.put("mission", {**item, "result": "验收前被替换"})
+        with self.assertRaisesRegex(ValueError, "验收结果已变更"):
+            self.store.action("accept_mission", {"id": item["id"], "version": item["version"], "manual_review": True,
+                                                "digest": item["evidence"]["digest"]})
+
+    def test_approved_pool_is_scoped_and_dispatches_only_selected_channels(self):
+        opts = {"confirmed": True, "members": ["codex", "kimi", "glm", "cursor"]}
+        saved = self.store.action("set_partner_team", opts)["team"]
+        self.clients["glm"].role, self.clients["glm"].scenario = "peer", "review"
+        self.clients["kimi"].role = "peer"
+        def plan(executable, cancel, instructions, prompt, receive, schema):
+            self.assertNotIn("gemini", prompt)
+            self.assertIn("kimi", schema["properties"]["writer"]["enum"])
+            receive("message", {"id": "plan", "text": json.dumps({
+                "writer": "codex", "reason": "交叉核对", "advisors": [{"channel": "kimi", "assignment": "核对日期"}],
+                "reviewer": "glm"})})
+        with patch("server.teams.ask_codex", side_effect=plan):
+            item = self.wait(self.send("帮我研究一下最近的展览")["work_id"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual((item["mode"], item["calls"]), ("smart", 4))
+        self.assertEqual({r["runtime"] for r in item["routes"].values()}, {"codex", "kimi", "glm"})
+        self.assertFalse(self.clients["cursor"].invocations)
+        self.assertIn("核对日期", self.clients["kimi"].invocations[0][1])
+        project = self.store.action("create_project", {"name": "其他项目", "empty_start": True})
+        other = self.send("帮我研究一下同样的话题", project_id=project["id"], project_version=project["updated_at"])
+        self.assertEqual(self.wait(other["work_id"])["mode"], "auto")
+        self.store.action("set_partner_team", {"confirmed": True, "members": [], "version": saved["version"]})
+        after = self.send("补充：多写一段", work_id=item["id"], work_version=item["version"])
+        self.assertEqual(self.wait(after["work_id"])["status"], "Blocked")
+        self.assertEqual(len(self.clients["kimi"].invocations), 1)
+
+    def test_planner_cannot_authorize_a_channel_or_weaken_checks(self):
+        for fields in [{"members": ["codex", "multica"]}, {"members": ["codex", "kimi"], "confirmed": False},
+                       {"members": ["codex", "codex"]}, {"members": ["kimi"]}]:
+            with self.assertRaises(ValueError):
+                self.store.action("set_partner_team", {"confirmed": True, **fields})
+        self.store.action("set_partner_team", {"confirmed": True, "members": ["codex", "kimi"]})
+        for change in [{"writer": "cursor"}, {"reviewer": "codex"}, {"checks": []},
+                       {"advisors": [{"channel": "kimi", "assignment": "读取", "access": "write"}]}]:
+            def invalid(executable, cancel, instructions, prompt, receive, schema):
+                body = {"writer": "codex", "advisors": [], "reason": "顺序", "reviewer": "", **change}
+                receive("message", {"id": "x", "text": json.dumps(body)})
+            with self.subTest(change=change), patch("server.teams.ask_codex", side_effect=invalid):
+                item = self.wait(self.send("帮我整理一份研究提纲")["work_id"])
+                self.assertEqual(item["status"], "Blocked")
+                self.assertFalse(self.store.all("agent_run"))
+        with patch.object(self.clients["kimi"], "command_path", return_value="/bin/echo"):
+            self.assertTrue(self.send("帮我调研新项目")["rejected"])

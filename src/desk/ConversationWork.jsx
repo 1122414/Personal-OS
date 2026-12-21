@@ -29,9 +29,17 @@ export default function ConversationWork({ item, who, bind }) {
     <small>{lead}跟进 · {item.project_name} · 第 {item.revision} 版{names.length ? ' · ' + names.join(' / ') : ''}</small>
     <p className="s-receipt-note" role="status">{waiting ? '已接收，等待客户端启动。' :
       item.status === 'WaitingInput' && result ? '有一件事需要你决定' : attentionNote(item)}</p>
+    {item.pending_update && <small>待处理 · {short(item.pending_update.text, 80)}</small>}
     {active && runs.length > 0 && <div className="s-receipt-runs">
       {runs.map(r => <small key={r.id}>{r.agent_id} · {r.status === 'Running' && !r.process_started_at ? '等待启动' : labels[r.status]}</small>)}
     </div>}
+    {(item.reason || item.assignments || runs.length > 1) && <details className="s-team-steps">
+      <summary>查看分工和回执 · {runs.filter(r => r.process_started_at).length} 次已启动</summary>
+      {item.reason && <p>{item.reason}</p>}
+      {runs.slice().sort((a,b) => a.order - b.order).map(r => <div key={r.id}>
+        <b>{r.agent_id}</b><span>{item.assignments?.[r.role] || r.step}</span>
+        <small>{r.status === 'Running' && !r.process_started_at ? '等待启动' : labels[r.status]}</small></div>)}
+    </details>}
     {result && (result.length > 900 ? <details><summary>展开完整回复 · {result.length} 字</summary>
       <Markdown text={result}/></details> : <Markdown text={result}/>)}
     {(delivered || item.status === 'Blocked') && <Proof mission={item}/>}

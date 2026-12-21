@@ -186,6 +186,56 @@ function ChannelDefault({ agent }) {
   </div>
 }
 
+function TeamScope({ agents, project, saved }) {
+  const { data, run } = useDesk()
+  const [members, setMembers] = useState(saved?.members || ['codex'])
+  const [busy, setBusy] = useState(false)
+  const available = members.length >= 2 && members.every(id => agents.some(a => a.id === id && a.available))
+  async function apply(next) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await run('set_partner_team', { members: next, version: saved?.version, confirmed: true,
+        project_id: project?.id, project_version: project?.updated_at })
+    } finally { setBusy(false) }
+  }
+  return <>
+    <p className="s-muted">没有点名时，晴和砚可通过 Codex 选人。选中的客户端可能收到本次任务、附件{project && '和项目副本'}。
+      最多六条通道，同时运行两个会话。点名时按你的指令分工。</p>
+    <div className="s-team-list">
+      {agents.map(a => <label key={a.id}>
+        <input type="checkbox" checked={members.includes(a.id)} disabled={busy || a.id === 'codex' ||
+          (!members.includes(a.id) && (!a.available || members.length >= 6))}
+          onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
+        <span>{a.label}<small>{!a.available ? '未找到命令' : choiceLabel(data.settings.model_defaults?.[a.id]) ||
+          (a.id === 'codex' ? '负责分工' : a.last_response_at ? '有成功回执' : '登录未验证')}</small></span></label>)}
+    </div>
+    <div className="s-row">
+      <button className="s-btn" disabled={!available || busy} onClick={() => apply(members)}>{saved ? '重新确认范围' : '启用自动分工'}</button>
+      {saved ? <button className="s-link" disabled={busy} onClick={() => apply([])}>关闭自动分工</button> :
+        <small>当前未启用</small>}
+    </div>
+    {saved && <p className="s-muted">已确认 · {saved.members.map(id => agents.find(a => a.id === id)?.label || id).join('、')}。更改范围会停止原分工的后续派发。</p>}
+  </>
+}
+
+function TeamSettings({ agents }) {
+  const { data } = useDesk()
+  const [id, change] = useState('')
+  const projects = data.projects.filter(p => p.status === 'Active')
+  const project = projects.find(p => p.id === id)
+  const saved = data.settings.partner_teams?.[id || 'standalone']
+  return <details className="s-team-settings">
+    <summary>允许伙伴自行选择执行者</summary>
+    <div className="s-row"><label htmlFor="teamScope">适用范围</label>
+      <select id="teamScope" value={id} onChange={e => change(e.target.value)}>
+        <option value="">不关联项目</option>
+        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select></div>
+    {(!id || project) && <TeamScope key={id + (saved?.version || '')} {...{ agents, project, saved }}/>}
+  </details>
+}
+
 export function Settings() {
   const { data, lead, run, navigate, go, themed, setThemed } = useDesk()
   const [values, setValues] = useState({})
@@ -215,6 +265,7 @@ export function Settings() {
     </>}
     {chosen === 'channels' && <>{heading('执行通道')}
       <p className="s-muted">找到命令仅代表本机可以定位它。登录状态、订阅额度和费用以对应通道为准。Personal OS 不代填密钥，也不切换计费方式。</p>
+      <TeamSettings agents={agents}/>
       {agents.map(agent => <div key={agent.id} className="s-channel-item">
         <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
           <Status value={agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>

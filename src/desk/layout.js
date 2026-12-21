@@ -40,7 +40,7 @@ export function attentionNote(mission) {
   if (evidence.change_count) parts.push(evidence.change_count + ' 个文件有改动')
   return parts.join(' · ')
 }
-export const styles = { single: '独立完成', auto: '由负责人安排', pair: '并行协作', review: '独立复核' }
+export const styles = { smart: '自动分工', team: '多人分工', single: '独立完成', auto: '由负责人安排', pair: '并行协作', review: '独立复核' }
 export const short = (text, count = 22) => (text || '').split('\n')[0].slice(0, count)
 export const time = value => value?.slice(11, 16) || ''
 export const requestId = () => crypto.randomUUID()
@@ -57,7 +57,8 @@ export function indexDesk(data) {
   for (const task of data.tasks) {
     if (task.archived_at) continue
     const mission = missions.get(task.mission_id)
-    const peerTitle = mission?.strategy === 'review' ? '独立复核' : mission?.peer_assignment || '独立建议'
+    const peerTitle = mission?.strategy === 'review' || (task.role && mission?.review_role === task.role)
+      ? '独立复核' : mission?.assignments?.[task.role] || mission?.peer_assignment || '独立建议'
     const title = mission ? short(task.role === 'writer' ? mission.goal : peerTitle, 26) : task.title
     tasks.set(task.id, { ...task, title, mission, runs: runs.get(task.id) || [] })
   }
@@ -111,14 +112,15 @@ export function assignmentText(task, run) {
   if (!goal) return run.message || task.description || task.title
   const message = goal.messages?.find(item => item.revision === run.revision)
   if (run.role === 'writer') return message?.text || goal.goal
-  if (message?.target === 'peer') return message.text
+  if (message && message.target === run.role) return message.text
   if (run.step === '独立复核') return '根据原目标和验收条件，独立检查这一版交付。'
-  return goal.peer_assignment || '从另一个角度检查目标，指出容易遗漏的约束。'
+  return goal.assignments?.[run.role] || goal.peer_assignment || '从另一个角度检查目标，指出容易遗漏的约束。'
 }
 export function routeLabel(profile, agents) {
   if (!profile?.selection) return ''
   const { runtime, peer_runtime, mode, model, peer_model, planner_model, effort, peer_effort, planner_effort } = profile.selection
   const label = (id, name, level) => [agents.find(a => a.id === id)?.label || id, name, effortLabel(level)].filter(Boolean).join(' ')
   return [styles[mode], label(runtime, model, effort), peer_runtime && label(peer_runtime, peer_model, peer_effort),
+    ...(profile.selection.members || []).map(m => label(m.runtime, m.model, m.effort)),
     planner_model && label('负责人', planner_model, planner_effort)].filter(Boolean).join(' · ')
 }
