@@ -1,20 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Button, Empty, Field, Panel } from '../ui.jsx'
+import useReportIndex from '../useReportIndex'
 
 const themes = [['morning', '潮汐圣域', '10:00–14:00'], ['afternoon', '赤色剧场', '14:00–20:00'], ['night', '深海回响', '其余时间']]
 
 function ReportModules({ data, run }) {
-  const index = data.daily_reports || { reports: [], modules: [], errors: [] }
+  const index = useReportIndex(data)
   const [modules, setModules] = useState(index.modules || [])
   const [root, setRoot] = useState(data.settings.reports_root || '')
   const key = JSON.stringify(index.modules || [])
   useEffect(() => setModules(index.modules || []), [key])
   useEffect(() => setRoot(data.settings.reports_root || ''), [data.settings.reports_root])
   const change = (i, field, value) => setModules(list => list.map((item, j) => j === i ? { ...item, [field]: value } : item))
-  return <Panel title="日报来源"><p className="muted">直接阅读 WorkBuddy 等工具写好的报告正文（Markdown），每个模块一个目录。按日期整理，打开工作台后每 30 秒检查更新，也可手动刷新。只读，不修改原文件。</p>
+  return <Panel title="日报来源"><p className="muted">直接阅读 WorkBuddy 等工具写好的报告正文（Markdown），每个模块一个目录。打开日报、原有首页或本页时每 30 秒检查更新，也可手动刷新。只读，不修改原文件。</p>
     <Field label="日报根目录"><input value={root} onChange={event => setRoot(event.target.value)} placeholder="/path/to/reports" /></Field>
     {modules.map((item, i) => <div className="report-module-row" key={i}><input aria-label="模块名称" value={item.name} onChange={event => change(i, 'name', event.target.value)} placeholder="名称，如 金融" /><input aria-label="目录（相对于日报根目录）" value={item.folder} onChange={event => change(i, 'folder', event.target.value)} placeholder="目录，如 每日金融" /><button className="icon-button" aria-label={`移除${item.name}`} disabled={modules.length === 1} onClick={() => setModules(list => list.filter((_, j) => j !== i))}>×</button></div>)}
-    <p className="muted">目录格式：目录 / YYYY-MM-DD / 报告.md。当前发现 {index.reports.length} 篇，最新一期 {index.latest_date || '暂无'}。</p>
+    <p className="muted">目录格式：目录 / YYYY-MM-DD / 报告.md。{index.pending ? '正在读取日报目录…' :
+      <>当前发现 {index.reports.length} 篇，最新一期 {index.latest_date || '暂无'}。</>}</p>
     {index.errors.map((error, i) => <p className="notice" key={i}>{error}</p>)}
     <div className="detail-actions wrap"><Button onClick={() => setModules(list => [...list, { name: '', folder: '' }])}>＋ 添加模块</Button><Button variant="primary" onClick={() => run('save_settings', { reports_root: root, report_modules: modules })}>保存日报设置</Button></div>
   </Panel>

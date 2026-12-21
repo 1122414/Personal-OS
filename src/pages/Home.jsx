@@ -5,6 +5,7 @@ import { RecallCard } from '../PersonalState.jsx'
 import { HomeItems, RepoOnboarding } from '../HomePanels.jsx'
 import { TodayCards } from '../learning/Cards.jsx'
 import TodayPlan from './Today.jsx'
+import useReportIndex from '../useReportIndex'
 
 function Attention({ data, navigate }) {
   const replying = data.tasks.filter(task => taskState(task, data.agent_runs) === 'Reply')
@@ -40,10 +41,11 @@ function ReportDigest({ index, today, navigate }) {
 
 function HomeStrip({ data, run, navigate }) {
   const [recall, setRecall] = useState(false)
-  const index = data.daily_reports || { reports: [], modules: [], configured: false }
+  const index = useReportIndex(data)
   const review = data.weekly_review?.items || []
   return <Panel className="home-strip">
-    {index.configured ? <ReportDigest index={index} today={data.today} navigate={navigate} />
+    {index.pending ? <span role="status" className="muted">正在读取日报目录…</span> :
+      index.configured ? <ReportDigest index={index} today={data.today} navigate={navigate} />
       : <div className="strip-row"><span className="overline">日报</span><span className="muted">尚未配置报告目录</span><button className="text-link" onClick={() => navigate('settings')}>检查来源 →</button></div>}
     {review.length > 0 && <div className="strip-row"><span className="overline">回想</span><button className="strip-title" onClick={() => setRecall(true)}>本周想起 {review.length} 条点子 →</button></div>}
     {recall && <Modal title="本周，想起这些点子" onClose={() => setRecall(false)}>{review.map(item => <RecallCard key={item.record_id} item={item} record={item.record} topicTitle={item.topic_title} run={run} />)}</Modal>}

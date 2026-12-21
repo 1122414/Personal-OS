@@ -80,7 +80,7 @@ class DesktopTests(unittest.TestCase):
             finally:
                 conn.close()
 
-        for path in ("/", "/api/state", "/api/partners/qing"):
+        for path in ("/", "/api/state", "/api/partners/qing", "/api/report_index"):
             self.assertEqual(request(path)[0], 403)
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"})[0], 403)
         self.assertEqual(request("/", **{"X-Personal-OS-Session": "wrong"})[0], 403)
@@ -100,6 +100,15 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(request(path, **auth)[:2], (200, b"abc"))
         self.assertEqual(request("/api/input_file/../../note.md", **auth)[0], 404)
         self.assertEqual(request("/api/state", **auth)[0], 200)
+        desk = {**auth, "X-Personal-OS-Reports": "defer"}
+        with patch("server.store.report_index", side_effect=AssertionError("unexpected directory scan")):
+            self.assertEqual(request("/api/state", **desk)[0], 200)
+            self.assertEqual(request("/api/action/set_partner", {"partner": "qing"}, **desk)[0], 200)
+        with patch("server.app.report_index", return_value={"reports": ["sample"]}) as scan:
+            status, response, _ = request("/api/report_index", **auth)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(response)["reports"], ["sample"])
+            scan.assert_called_once()
         self.assertEqual(request("/api/partners/qing", **auth, Origin="http://127.0.0.1:4444")[0], 403)
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"}, **auth)[0], 200)
         self.assertEqual(request("/mcp", {}, **auth)[0], 403)

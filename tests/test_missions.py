@@ -89,10 +89,11 @@ class MissionTests(unittest.TestCase):
         self.request = {"request_id": "test-case-001", "goal": "完成页面", "project_id": self.project["id"],
                         "runtime": self.writer.id, "checks": [{"op": "contains", "path": "page.txt", "value": "rendered"}]}
 
-    def wait(self, key, predicate=None):
+    def wait(self, key, predicate=None, *, store=None):
+        store = store or self.store
         for _ in range(500):
-            m = self.store.get("mission", key)
-            if (predicate(m) if predicate else key not in self.store._workers):
+            m = store.get("mission", key)
+            if (predicate(m) if predicate else key not in store._workers):
                 return m
             time.sleep(0.02)
         self.fail(f"mission did not progress: {m.get('status')} {m.get('note')}")
@@ -202,13 +203,16 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(len(self.store.all("project")), 1)
 
     def test_standalone_on_empty_install_and_optional_named_project(self):
-        with closing(Store(self.path.parent / "fresh.sqlite3")) as fresh:
-            item = fresh.action("create_mission", {**self.request, "project_id": None, "standalone": True})
-            self.assertIsNone(item["project_id"])
+        # Mission directories are siblings of the database, keyed by request ID.
+        with closing(Store(self.path.parent / "fresh" / "db.sqlite3")) as fresh:
+            created = fresh.action("create_mission", {**self.request, "project_id": None, "standalone": True})
+            item = self.wait(created["id"], store=fresh)
+            self.assertEqual((item["status"], item["project_id"], item["source"]), ("Ready", None, None), item["note"])
             self.assertFalse(fresh.all("project"))
         project = self.store.action("create_project", {"name": "文案", "empty_start": True})
         m = self.wait(self.create(project_id=project["id"], remember_routes=True)["id"])
-        self.assertEqual((m["status"], m["project_id"], m["source"]), ("Ready", project["id"], None))
+        self.assertNotEqual(m["work_path"], item["work_path"])
+        self.assertEqual((m["status"], m["project_id"], m["source"]), ("Ready", project["id"], None), m["note"])
         self.assertIn("dispatch_profile", self.store.get("project", project["id"]))
         with self.assertRaises(ValueError):
             self.store.action("create_project", {"name": "冲突", "empty_start": True, "workspace_path": str(self.source)})

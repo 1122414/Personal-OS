@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { Button, Empty, Panel } from '../ui.jsx'
 import Markdown from '../Markdown.jsx'
+import useReportIndex from '../useReportIndex'
 
 export default function DailyReports({ data, focus, refresh, navigate }) {
-  const index = data.daily_reports || { reports: [], dates: [], errors: [] }
   const [day, setDay] = useState('')
   const [selectedId, setSelectedId] = useState(null)
   const [article, setArticle] = useState(null)
@@ -12,6 +12,7 @@ export default function DailyReports({ data, focus, refresh, navigate }) {
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [revision, setRevision] = useState(0)
+  const index = useReportIndex(data, revision)
   const focused = index.reports.find(item => item.id === focus)
   useEffect(() => { if (focused) { setDay(focused.date); setSelectedId(focused.id) } }, [focused?.id])
   const selectedDay = day || index.latest_date
@@ -50,7 +51,8 @@ export default function DailyReports({ data, focus, refresh, navigate }) {
           {items.length ? items.map(item => <button className={`report-option ${selected?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelectedId(item.id)}><small>{item.kind} · {item.date}</small><strong>{item.title}</strong><span>{item.filename}</span></button>) : <p className="muted">这天没有{module.name}报告。</p>}
         </details>
       })}
-      {!reports.length && <Empty title="此日期还没有报告" detail="WorkBuddy 写入日期目录后会自动出现。" action={<Button onClick={() => navigate('settings')}>查看日报目录设置</Button>} />}
+      {index.pending ? <p role="status">正在读取日报目录。如果 macOS 请求访问，请在系统提示中选择。</p> :
+        !reports.length && <Empty title="此日期还没有报告" detail="WorkBuddy 写入日期目录后会自动出现。" action={<Button onClick={() => navigate('settings')}>查看日报目录设置</Button>} />}
     </Panel>
     <Panel className="report-reader" title={selected ? selected.title : '日报正文'} action={selected && <span className="overline">{selected.date}</span>}>
       {selected && <p className="report-provenance">本地文件 · {selected.folder}/{selected.path} · 只读<br />文件更新：{new Date(selected.modified_at).toLocaleString()}</p>}

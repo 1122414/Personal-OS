@@ -193,9 +193,15 @@ def module_summary(settings: dict, report: dict) -> dict:
     return {key: report[key] for key in ("id", "module", "folder", "date", "title")} | {"items": cached[1]}
 
 
+def report_overview(settings: dict) -> dict:
+    """Return preferences without touching any user-selected directory."""
+    return {"reports": [], "dates": [], "latest_date": None, "errors": [], "configured": False,
+            "modules": report_modules(settings), "summaries": []}
+
+
 def report_index(settings: dict) -> dict:
-    modules = report_modules(settings)
-    result = {"reports": [], "dates": [], "latest_date": None, "errors": [], "configured": False, "modules": modules, "summaries": []}
+    result = report_overview(settings)
+    modules = result["modules"]
     if base_root(settings) is None:
         result["errors"].append("请先在设置中配置可读取的日报根目录")
         return result
@@ -210,7 +216,12 @@ def report_index(settings: dict) -> dict:
         lessons = root / LESSON_FOLDER
         if lessons.is_dir() and not lessons.is_symlink():
             sources.append(lessons)
-        days = sorted((x for source in sources for x in source.iterdir() if valid_day(x.name) and x.is_dir() and not x.is_symlink()), key=lambda x: x.name, reverse=True)
+        try:
+            days = sorted((x for source in sources for x in source.iterdir()
+                           if valid_day(x.name) and x.is_dir() and not x.is_symlink()), key=lambda x: x.name, reverse=True)
+        except OSError:
+            result["errors"].append(f"{module['name']}：无法列出日报目录，请检查目录和读取权限")
+            continue
         dates = sorted({x.name for x in days}, reverse=True)
         if len(dates) > MAX_DAYS:
             result["errors"].append(f"{module['name']}：当前展示最近 366 个日期目录，更早报告请直接打开原文件查看。")

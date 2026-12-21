@@ -1,7 +1,9 @@
 import hashlib
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -31,6 +33,35 @@ class ReportTests(unittest.TestCase):
 
     def settings(self):
         return self.store.get('settings', 'settings')
+
+    def test_slow_reports_do_not_lock_workspace_reads_or_writes(self):
+        entered, release = threading.Event(), threading.Event()
+        iterdir = Path.iterdir
+
+        def stalled(path):
+            if path == self.folder.parent.resolve():
+                entered.set()
+                release.wait(5)
+            return iterdir(path)
+
+        with patch.object(Path, 'iterdir', stalled), ThreadPoolExecutor(max_workers=2) as pool:
+            full = pool.submit(self.store.state)
+            try:
+                self.assertTrue(entered.wait(2))
+                short = pool.submit(self.store.state, include_reports=False).result(timeout=2)
+                self.assertEqual(short['daily_reports']['reports'], [])
+                self.assertEqual(short['daily_reports']['modules'][0]['folder'], '每日AI')
+                pool.submit(self.store.action, 'set_partner', {'partner': 'yan'}).result(timeout=2)
+            finally:
+                release.set()
+            self.assertEqual(full.result(timeout=2)['daily_reports']['latest_date'], self.day)
+
+    def test_denied_directory_is_a_module_error_and_can_recover(self):
+        with patch.object(Path, 'iterdir', side_effect=PermissionError('blocked')):
+            index = self.store.state()['daily_reports']
+        self.assertIn('读取权限', index['errors'][0])
+        self.assertEqual(index['reports'], [])
+        self.assertEqual(report_index(self.settings())['latest_date'], self.day)
 
     def test_reports_are_artifacts_ordered_by_date_with_full_live_content(self):
         (self.folder / 'important!.md').write_text('not a report')

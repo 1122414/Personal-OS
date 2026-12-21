@@ -35,7 +35,7 @@ from .daily_report import clean_report, draft_text, report_prompt
 from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
-from .reports import folder_name, module_list, report_index
+from .reports import folder_name, module_list, report_index, report_overview
 from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, model_choice, resolve_command, stop_process
 
 
@@ -248,7 +248,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             rows = self.db.execute("SELECT * FROM activity ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return [{**dict(row), "details": json.loads(row["details"])} for row in rows]
 
-    def state(self) -> dict[str, Any]:
+    def state(self, *, include_reports: bool = True) -> dict[str, Any]:
         with self.lock:
             result = {
                 **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", "mission_base", "mission_receipt", *PARTNER_KINDS, *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
@@ -271,7 +271,6 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
                                                   result["settings"], result["today"])
             result["history_dates"] = self.history_dates()
-            result["daily_reports"] = report_index(result["settings"])
             result["daily_logs"] = [self.log_view(log) for log in result["daily_logs"]]
             result["projects"] = [{**project, "pulse_stale": self.pulse_stale(project)} for project in result["projects"]]
             result["agent_runs"] = [{k: v for k, v in run.items() if k != "before_snapshot"} for run in result["agent_runs"]]
@@ -285,7 +284,9 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             result["learning_topics"] = [{**topic, "brief": summaries.get(topic["id"], {}).get("sections", {}).get("brief", {}).get("body", ""),
                                           "summary_at": summaries.get(topic["id"], {}).get("generated_at")}
                                          for topic in result["learning_topics"]]
-            return result
+        # A directory can wait indefinitely for macOS consent. It must not hold the database lock.
+        result["daily_reports"] = (report_index if include_reports else report_overview)(result["settings"])
+        return result
 
     def intelligence_items(self) -> list[dict[str, Any]]:
         def source_time(item):

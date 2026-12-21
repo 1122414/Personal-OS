@@ -2,6 +2,8 @@
 
 | Mechanism | Applicability signals | Validation | Entry |
 |---|---|---|---|
+| Sibling databases share task files | A clean store reuses a request ID and the second candidate directory already exists | Reproduced with sibling databases. Independent roots verified in [the standalone test](../../tests/test_missions.py) | [Data directories](../mission/runbook.md#数据备份与退出) |
+| Slow report directory blocks the workspace | HTML and JS load, no state response, model and partner requests never start | Blocked directory reproduced, UI recovery and simultaneous writes checked 2026-12-21 | [Report directory reads](patterns/report-directory-reads.md) |
 | Generated text lacks an output contract | “Auto-summary” is agreed, but authorship, length, focus, sources, editing, and the reader's next action remain vague | Contract tests, real Codex generation and editing UI verified once, 2026-09-29; long-term quality pending | [Generated summary contracts](patterns/generated-summary-contracts.md) |
 | Async responses outlive their input or view | Tab switches drop drafts, delayed sends erase new text, stale requests replace newer details | Draft, stale-poll and concurrent writes verified in September. Busy sessions and project choice during cancellation verified 2026-12-21 | [Async draft ownership](patterns/async-draft-ownership.md) |
 | Separate product identity from a personal theme | Interpreting character art, a nickname, or the visible speaker as a universal requirement or access role | Static guest isolation and builds without local art verified 2026-12-21 | [Personalization boundaries](patterns/personalization-boundaries.md) |

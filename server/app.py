@@ -29,7 +29,7 @@ from .partners import PARTNER_ACTIONS
 from .missions import MISSION_ACTIONS
 from .work_review import REVIEW_ACTIONS
 from .store import Store, local_day, stamp
-from .reports import read_report
+from .reports import read_report, report_index
 from .workspace import MAX_ATTACHMENT_BYTES
 
 
@@ -89,7 +89,12 @@ def database_owner(path: Path):
 
 
 def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
+    report_scan = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
+        def _snapshot(self):
+            return store.state(include_reports=self.headers.get("X-Personal-OS-Reports") != "defer")
+
         def _local_request(self, mutation: bool = False) -> bool:
             if not is_local_origin("http://" + self.headers.get("Host", "")):
                 return False
@@ -139,7 +144,20 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 self._json(403, {"error": "请从对应的桌面窗口访问"})
                 return
             if route == "/api/state":
-                self._json(200, store.state())
+                self._json(200, self._snapshot())
+                return
+            if route == "/api/report_index":
+                if not report_scan.acquire(blocking=False):
+                    self._json(409, {"error": "正在等待日报目录响应，请稍后刷新"})
+                    return
+                try:
+                    result = report_index(store.get("settings", "settings"))
+                except OSError:
+                    self._json(400, {"error": "无法读取日报目录，请检查目录和读取权限"})
+                    return
+                finally:
+                    report_scan.release()
+                self._json(200, result)
                 return
             if route.startswith("/api/input_file/"):
                 if not self._owner_request():
@@ -306,7 +324,7 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            self._json(200, {"result": result, "state": store.state()})
+            self._json(200, {"result": result, "state": self._snapshot()})
 
         def _mcp(self) -> None:
             try:
