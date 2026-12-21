@@ -4,6 +4,7 @@ Run explicitly on a Mac with both CLIs. The synthetic provider is local to this
 process. Its output never invokes a tool or counts as a real model evaluation.
 """
 
+import base64
 import json
 import os
 import shlex
@@ -22,6 +23,9 @@ from server.store import Store
 
 ANSWERS = {"codex": "本地主会话回复", "kimi": "本地协作建议"}
 PLAN = {"strategy": "pair", "reason": "核对并行会话", "peer_assignment": "核对用词"}
+# Distinct 2x2 PNGs. Check actual bytes at the provider, never just a file name in a prompt.
+SHARED = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPokUkCIgYIBQAdzgQppS5qwAAAAABJRU5ErkJggg=="
+DIRECT = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPg9/0NRAwQCgAh4gVd+BzeqgAAAABJRU5ErkJggg=="
 
 
 def responses_sse(model, text, index):
@@ -63,6 +67,12 @@ class Replies(BaseHTTPRequestHandler):
         is_chat = self.path.endswith("/chat/completions")
         sender, other = ("kimi", "codex") if is_chat else ("codex", "kimi")
         planning = "strategy" in schema.get("properties", {})
+        if hasattr(self.server, "file_inputs"):
+            content = json.dumps(request.get("input") or request.get("messages"), ensure_ascii=False)
+            self.server.file_inputs.append(("planner" if planning else sender,
+                                            "data:image/png;base64," + SHARED in content,
+                                            "data:image/png;base64," + DIRECT in content,
+                                            "only-from-document" in content))
         if ANSWERS[other] in json.dumps(request.get("input") or request.get("messages"), ensure_ascii=False):
             self.server.received.add(sender)
         self.server.calls.append("planner" if planning else sender)
@@ -146,6 +156,36 @@ def exercise(store, server):
     assert len(server.choices) == 10
     print("PASS changed effort on both native sessions, 10 local fixture replies, no external inference")
 
+    server.file_inputs = []
+    shared = [{"name": "共享.png", "base64": SHARED},
+              {"name": "说明.md", "base64": base64.b64encode(b"only-from-document").decode()}]
+    direct = [{"name": "补充.png", "base64": DIRECT}]
+    chat = store.action("chat_partner", {"request_id": "private-image", "partner": "yan", "question": "看图",
+                        "attachments": direct, "model": astra})
+    assert wait(chat["id"], "partner_turn")["status"] == "Finished"
+    assert server.file_inputs == [("codex", False, True, False)]
+    for main, peer in (("codex", "kimi"), ("kimi", "codex")):
+        server.file_inputs.clear()
+        models = {"codex": astra, "kimi": "fixture-k3"}
+        target = store.action("create_mission", {
+            "standalone": True, "request_id": "files-" + main, "goal": "根据附件讨论，只回复，不用工具。",
+            "mode": "auto", "planner_model": astra, "runtime": main, "model": models[main], "effort": "high",
+            "peer_runtime": peer, "peer_model": models[peer], "peer_effort": "high", "attachments": shared})
+        item = wait(target["id"])
+        assert item["status"] == "NeedsReview" and item["strategy"] == "pair", item["note"]
+        assert sorted(server.file_inputs) == sorted((s, True, False, True) for s in ("planner", main, peer, main)), server.file_inputs
+        previous = store.get("agent_run", item["evidence"]["run_id"])
+        assert not any(Path(item["work_path"]).iterdir())
+        new = store.action("continue_mission", {"id": item["id"], "version": item["version"], "text": "看这张新图",
+                           "request_id": "direct-image-" + main, "target": "writer", "effort": "max", "attachments": direct})
+        after = wait(new["id"])
+        assert after["status"] == "NeedsReview", after["note"]
+        final = store.get("agent_run", after["evidence"]["run_id"])
+        assert final["external_id"] == previous["external_id"] and final["resumed"]
+        assert len(server.file_inputs) == 5 and server.file_inputs[-1][0] == main and server.file_inputs[-1][2]
+        assert server.choices[-1] == ("k3" if main == "kimi" else astra, "max")
+        print(f"PASS {main} native images, document, planner, peer, scoped resume, Max")
+
 
 def check(root, server):
     codex, kimi = shutil.which("codex"), shutil.which("kimi")
@@ -187,7 +227,7 @@ max_context_size = 128000
 [models.fixture-k3]
 provider = "fixture"
 model = "k3"
-capabilities = ["thinking", "always_thinking", "tool_use"]
+capabilities = ["thinking", "always_thinking", "tool_use", "image_in"]
 support_efforts = ["low", "high", "max"]
 default_effort = "low"
 max_context_size = 128000

@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
 import ModelField from '../ModelField'
 import { choiceLabel, modelDefault } from '../modelChoice'
+import { FileList, useFileInput } from './Attachments'
+import { fileFields, fileMessage } from './fileInputs'
 import { labels, people, routeLabel, short, time } from './layout'
 import { Editor, I, Portrait, ProjectPicker, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
 
@@ -89,10 +91,12 @@ export default function Companion() {
   const invalid = !!discussion && subject?.lead !== who
   const draft = useDraft('private:' + who + (discussion ? ':' + discussion : ''))
   const project = index.projects.get(draft.projectId)
-  const profile = project?.status === 'Active' && project.dispatch_profile
+  const profile = !draft.files.length && project?.status === 'Active' && project.dispatch_profile
   const route = routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
+  const upload = useFileInput(draft.files, draft.attach, sending)
+  const message = fileMessage(draft.text, draft.files)
   const scroll = useRef(null)
   const follow = useRef(true)
   const sendingRef = useRef(false)
@@ -110,7 +114,8 @@ export default function Companion() {
   useEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [turns, thread])
-  const prepare = () => start({ lead: who, project: draft.projectId, goal: draft.text.trim(), planner: choice, onDispatched: draft.sent })
+  const prepare = () => start({ lead: who, project: draft.projectId, goal: draft.text.trim(), files: draft.files,
+    planner: choice, onDispatched: draft.sent })
   const picker = <div className="s-chat-picker">
     <span>私聊 · Codex</span>
     <ModelField compact runtime="codex" agent={data.runtime.agents.find(a => a.id === 'codex')}
@@ -130,7 +135,7 @@ export default function Companion() {
     if (sendingRef.current || !text || state?.busy || invalid) return false
     sendingRef.current = true; setSending(true)
     try {
-      const result = await run('chat_partner', { partner: who, question: text, request_id: request, ...choice,
+      const result = await run('chat_partner', { partner: who, question: text, request_id: request, ...choice, ...fileFields(draft.files),
         ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } : {}) })
       if (!result) return false
       follow.current = true
@@ -157,6 +162,7 @@ export default function Companion() {
           {turns.map(turn => <div key={turn.id} className="s-exchange">
             <div className="s-speaker"><b>我</b><time title={turn.created_at}>{time(turn.created_at)}</time></div>
             {turn.subject && <small><I name="folder" size={14}/>{short(turn.subject, 38)} · 第 {turn.revision} 版</small>}
+            <FileList files={turn.attachments}/>
             <p className="s-text">{turn.question}</p>
             <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{choiceLabel(turn)}</small>
               <time>{time(turn.finished_at)}</time></div>
@@ -181,8 +187,8 @@ export default function Companion() {
           {!invalid && <small>发送时向 Codex 提供目标、要求、进度、检查结论，以及各不超过 1600 字的任务补充和结果。私聊不会改动任务。</small>}
         </div>}
         <div className="s-row s-muted">{picker}
-          {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : draft.text.trim() ?
-            <button className="s-link" onClick={prepare}>用这句话准备派发</button> : current &&
+          {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : message ?
+            <button className="s-link" onClick={prepare}>{draft.files.length ? '带附件准备派发' : '用这句话准备派发'}</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
         <Editor draft={draft} placeholder={'只发给' + person.name} onSend={send} disabled={busy || invalid}
           stop={answering && (answering.mission_id || null) === discussion ? async () => { await run('stop_partner', { partner: who, id: answering.id }); reload() } : null} />
@@ -190,22 +196,25 @@ export default function Companion() {
       {art}
       <h1>{greeting}{nickname ? '，' + nickname : ''}。</h1>
       <p>{who === 'qing' ? '窗边还给你留着位置。今天想聊什么？' : '茶刚泡好。慢慢说，我在听。'}</p>
-      <div className="s-start">
-        <textarea rows={3} placeholder={'和' + person.name + '聊聊，或交给' + person.name + '一件事…'} value={draft.text} maxLength={6000}
+      <div className="s-start" {...upload.events}>
+        {upload.tray}
+        <textarea rows={3} placeholder={draft.files.length ? '想问些什么？留空时将简要概括附件。' :
+          '和' + person.name + '聊聊，或交给' + person.name + '一件事…'} value={draft.text} maxLength={6000}
           onChange={e => draft.edit(e.target.value)} onKeyDown={async e => {
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
               e.preventDefault()
-              if (await send(draft.text.trim(), draft.request)) draft.sent()
+              if (await send(message, draft.request)) draft.sent()
             }
           }} aria-label="想聊什么，或交给伙伴的目标"/>
         {picker}
         <div className="s-row">
+          {upload.picker}
           <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
           <span className="s-spacer"/>
           <button className="s-btn" disabled={busy && !turns.length} onClick={async () => {
-            if (!draft.text.trim() || busy) return go('dialog', { who })
-            if (await send(draft.text.trim(), draft.request)) draft.sent()
-          }}>{turns.length && !draft.text.trim() ? '继续私聊' : '先聊聊'}</button>
+            if (!message || busy) return go('dialog', { who })
+            if (await send(message, draft.request)) draft.sent()
+          }}>{turns.length && !message ? '继续私聊' : '先聊聊'}</button>
           <button className="s-btn primary" disabled={sending} onClick={delegate}><I name="arrow" size={16}/>{profile && draft.text.trim() ? '直接交给' : '交给'}{person.name}</button>
         </div>
       </div>

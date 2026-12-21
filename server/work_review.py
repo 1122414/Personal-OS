@@ -16,7 +16,7 @@ REVIEW_ACTIONS = ("acknowledge_work_review", "inspect_model_list", "try_simple_r
 
 def trial_reason(m):
     if (m.get("trial") or m.get("status") != "Accepted" or m.get("revision") != 1 or m.get("repairs") or
-            m.get("references") or m.get("handoffs") or not m.get("checks") or not m.get("base_digest")
+            m.get("references") or m.get("attachments") or m.get("handoffs") or not m.get("checks") or not m.get("base_digest")
             or (m.get("evidence") or {}).get("verdict") != "pass" or m.get("calls", 0) <= 1):
         return ""
     if m["mode"] == "auto" and m["strategy"] == "single":

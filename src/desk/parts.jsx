@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { people, requestId } from './layout'
+import { useFileInput } from './Attachments'
+import { fileMessage } from './fileInputs'
 
 const art = import.meta.glob('../private-theme/{Guest,Lounge,House,House-Night,Qing-Room,Qing-Yan,Studio-Day,Studio-Evening,Yan-Room}.png', { eager: true, query: '?url', import: 'default' })
 export const images = Object.fromEntries(Object.entries(art).map(([path, url]) => [path.split('/').at(-1).slice(0, -4), url]))
@@ -109,6 +111,10 @@ export function useDraft(id) {
     const key = requestId()
     setDrafts(items => ({ ...items, [id]: { ...items[id], projectId, id: key } }))
   }
+  function attach(files) {
+    const key = requestId()
+    setDrafts(items => ({ ...items, [id]: { ...items[id], files, id: key } }))
+  }
   function sent() {
     setDrafts(items => {
       if (items[id] !== item) return items
@@ -118,32 +124,37 @@ export function useDraft(id) {
     })
   }
   return { text: item?.text || '', request: item?.id, choice: item?.choice, choose, edit, sent,
-    projectId: item?.projectId || '', assignProject }
+    projectId: item?.projectId || '', assignProject, files: item?.files || [], attach }
 }
 
-export function Editor({ draft, placeholder, onSend, disabled, stop, extra }) {
+export function Editor({ draft, placeholder, onSend, disabled, stop, extra, supportsFiles = true }) {
   const field = useRef(null)
   const inFlight = useRef(false)
   const [sending, setSending] = useState(false)
+  const upload = useFileInput(draft.files, draft.attach, sending, supportsFiles)
+  const message = fileMessage(draft.text, draft.files)
   useEffect(() => {
     const area = field.current
     area.style.height = 'auto'
     area.style.height = Math.min(area.scrollHeight, 132) + 'px'
   }, [draft.text])
   async function submit() {
-    if (inFlight.current || disabled || !draft.text.trim()) return
+    if (inFlight.current || disabled || !message || upload.blocked) return
     inFlight.current = true
     setSending(true)
-    try { if (await onSend(draft.text.trim(), draft.request)) draft.sent() }
+    try { if (await onSend(message, draft.request)) draft.sent() }
     finally { inFlight.current = false; setSending(false) }
   }
-  return <div className="s-editor">
+  return <div className="s-editor" {...upload.events}>
     {extra}
-    <textarea ref={field} rows={1} maxLength={4000} placeholder={placeholder} aria-label={placeholder} value={draft.text}
+    {upload.tray}
+    {upload.picker}
+    <textarea ref={field} rows={1} maxLength={4000} placeholder={draft.files.length ? '添加说明，留空将简要概括附件。' : placeholder}
+      aria-label={placeholder} value={draft.text}
       onChange={e => draft.edit(e.target.value)} onKeyDown={e => {
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit() }
       }} />
     {stop ? <Tool name="stop" label="停止" onClick={stop}/> :
-      <Tool name="send" label="发送" onClick={submit} disabled={!draft.text.trim() || disabled || sending} />}
+      <Tool name="send" label="发送" onClick={submit} disabled={!message || upload.blocked || disabled || sending} />}
   </div>
 }

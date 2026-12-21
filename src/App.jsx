@@ -17,6 +17,7 @@ import { StateChip } from './PersonalState.jsx'
 import TodoReminder from './TodoReminder.jsx'
 import ModelField from './ModelField.jsx'
 import { modelChoice, modelDefault } from './modelChoice'
+import { filePayload } from './workspace'
 
 function themeByTime() {
   const hour = new Date().getHours()
@@ -203,6 +204,9 @@ export default function App() {
   function open(kind, value, onSaved) { setModal({ kind, value, onSaved }); setSearch('') }
   async function run(name, payload, { quiet = false } = {}) {
     try {
+      if (payload?.attachments?.length) {
+        payload = { ...payload, attachments: await Promise.all(payload.attachments.map(filePayload)) }
+      }
       const response = await mutate(name, payload)
       const errors = response.result?.errors
       const warnings = []

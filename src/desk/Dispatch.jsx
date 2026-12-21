@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react'
 import ModelField from '../ModelField'
 import { modelDefault, routeChoices } from '../modelChoice'
 import { people, requestId } from './layout'
+import { useFileInput } from './Attachments'
+import { canAttach, fileFields, fileMessage } from './fileInputs'
 import { I, ProjectPicker, StudioArt, Tool, useDesk } from './parts'
 
 const options = [
@@ -74,15 +76,19 @@ export default function Dispatch() {
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const request = useRef({})
+  const [files, setFiles] = useState(args?.files || [])
+  const upload = useFileInput(files, next => { setFiles(next); request.current = {} }, busy,
+    canAttach(runtime) && (mode === 'single' || canAttach(peer)))
+  const message = fileMessage(goal, files)
   const current = projects.find(p => p.id === id)
   const standalone = id === ''
   function selectProject(value) { setId(value); setRefs([]); setRemember(false) }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
-  const ready = (standalone || current?.empty_start || current?.workspace_path) && goal.trim() && runtime && (mode === 'single' || peer)
+  const ready = (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && runtime && (mode === 'single' || peer)
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
-    const payload = { remember_routes: remember, lead: who, goal: goal.trim(), mode, runtime, checks, constraints,
+    const payload = { remember_routes: remember, lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
       ...routeChoices(mode, model, peerModel, planner),
       ...(standalone ? { standalone: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
       todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(mode === 'single' ? {} : { peer_runtime: peer }) }
@@ -98,9 +104,11 @@ export default function Dispatch() {
     <div className="s-page">
       <div className="s-row s-title"><div><h1>分派新任务</h1><p>{people[who].name}跟进这件事，你只需要看结果和必要的决定。</p></div>
         <StudioArt who={who}/></div>
-      <div className="s-start">
-        <textarea aria-label="任务目标" value={goal} placeholder="这次想达成什么？" onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required/>
+      <div className="s-start" {...upload.events}>
+        {upload.tray}
+        <textarea aria-label="任务目标" value={goal} placeholder={files.length ? '想怎样处理这些附件？留空将简要概括内容。' : '这次想达成什么？'} onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required={!files.length}/>
         <div className="s-row">
+          {upload.picker}
           <ProjectPicker label="所属项目" value={id} onChange={selectProject} locked={!!args?.todo?.project_id} disabled={busy}/>
           <span className="s-spacer"/>
           <select value={who} aria-label="本次负责人" onChange={e => setWho(e.target.value)}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
@@ -112,6 +120,8 @@ export default function Dispatch() {
         !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
           填写项目工作目录</button>，选择干净的 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
+      {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' ? '负责分工的 Codex 和实际参与的会话' :
+        mode === 'single' ? '主会话' : mode === 'review' ? '主会话和独立复核会话' : '主会话和协作会话'}。PDF 只发送提取的文字。</p>}
       {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
       {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
       <div className="s-row s-chapter"><h3>会话分工</h3>

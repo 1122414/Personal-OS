@@ -11,6 +11,7 @@ directory and the temp directory.
 from __future__ import annotations
 
 from copy import copy
+import base64
 import hashlib
 import json
 import os
@@ -25,6 +26,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from . import attachments, kimi_inputs
 
 RUN_TIMEOUT = 3600
 STDOUT_LIMIT = 2_000_000
@@ -281,8 +284,9 @@ class Runtime:
             on_log: Callable[[str], None], settings: dict[str, Any], external_id: str = "", rerun: bool = False,
             on_external_id: Callable[[str], None] = lambda _: None, session: str = "",
             on_transcript: Callable[[list[dict[str, str]]], None] = lambda _: None, model: str = "",
-            keep_session: bool = False, effort: str = "") -> Outcome:
-        return execute(self, executable, prompt, workspace, on_start, on_log, session, on_transcript, model, keep_session, effort)
+            keep_session: bool = False, effort: str = "", files=()) -> Outcome:
+        return execute(self, executable, prompt, workspace, on_start, on_log, session, on_transcript, model, keep_session, effort,
+                       files=files)
 
     def progress(self, line: str, state: dict[str, Any]) -> str | None:
         """Turn one stdout line into a log line; may record result/error/external_id in state."""
@@ -366,7 +370,10 @@ class CodexRuntime(StructuredRuntime):
             if not isinstance(row, dict) or row.get("visibility") == "hide" or not isinstance(row.get("slug"), str):
                 continue
             levels = effort_options(row.get("supported_reasoning_levels"))
-            models.append({"id": row["slug"], "label": row.get("display_name") or row["slug"], "efforts": levels})
+            entry = {"id": row["slug"], "label": row.get("display_name") or row["slug"], "efforts": levels}
+            if isinstance(row.get("input_modalities"), list):
+                entry["image_input"] = "image" in row["input_modalities"]
+            models.append(entry)
         return {"models": models, "default": settings.get("model", "")}
 
 
@@ -396,7 +403,10 @@ class KimiRuntime(StructuredRuntime):
             provider = providers.get(str(row.get("provider")))
             is_kimi = isinstance(provider, dict) and provider.get("type") == "kimi"
             levels = effort_options(row.get("support_efforts")) if is_kimi else []
-            models.append({"id": name, "label": name, "efforts": levels})
+            entry = {"id": name, "label": name, "efforts": levels}
+            if isinstance(row.get("capabilities"), list):
+                entry["image_input"] = "image_in" in row["capabilities"]
+            models.append(entry)
         return {"models": models, "default": settings.get("default_model", "")}
 
     def resume_args(self, session: str) -> list[str]:
@@ -763,7 +773,7 @@ RUNTIMES: dict[str, Runtime] = {runtime.id: runtime for runtime in (CodexRuntime
 def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             on_start: Callable[[Any], None], on_log: Callable[[str], None], session: str = "",
             on_transcript: Callable[[list[dict[str, str]]], None] = lambda _: None, model: str = "",
-            keep_session: bool = False, effort: str = "") -> Outcome:
+            keep_session: bool = False, effort: str = "", *, files=()) -> Outcome:
     """Run one agent turn to completion, streaming log lines; never raises for agent failures."""
     workspace = workspace.resolve()
     state: dict[str, Any] = {"workspace": workspace}
@@ -774,8 +784,26 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             choice = model_choice(runtime, model, effort)
             model = choice["model"]
             flags["effort"] = effort
-        command = runtime.launcher(executable) + runtime.turn_command(
-            executable, workspace, output, prompt, session, model, keep_session, **flags)
+        prompt = attachments.with_context(prompt, files)
+        images = [f for f in files if f.meta["mime"].startswith("image/")]
+        acp = bool(files) and runtime.id == "kimi"
+        stdin = "" if runtime.prompt_in_argv else prompt
+        if acp:
+            command = [executable, "acp"]
+        else:
+            command = runtime.launcher(executable) + runtime.turn_command(
+                executable, workspace, output, prompt, session, model, keep_session, **flags)
+        if images and runtime.id == "codex":
+            pos = 3 if session else 2
+            command[pos:pos] = ["--image=" + str(path) for path in attachments.write_images(Path(temp), images)]
+        elif images and runtime.id in ("claude", "glm"):
+            command += ["--input-format", "stream-json"]
+            content = [{"type": "text", "text": prompt}]
+            content.extend({"type": "image", "source": {"type": "base64", "media_type": f.meta["mime"],
+                            "data": base64.b64encode(f.body).decode("ascii")}} for f in images)
+            stdin = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+        elif files and runtime.id not in attachments.IMAGE_ROUTES:
+            return Outcome(False, error="当前通道暂不支持附件")
         options = {}
         if runtime.sandboxed:
             if not Path(SANDBOX_EXEC).is_file():
@@ -805,7 +833,7 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             for line in process.stderr:
                 errors.append(line)
                 del errors[:-200]
-                if line.strip():
+                if line.strip() and not files:
                     on_log(line.strip())
 
         timer = threading.Timer(RUN_TIMEOUT, expire)
@@ -813,10 +841,24 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
         timer.start()
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
+        if acp:
+            try:
+                key, result = kimi_inputs.prompt_turn(process, workspace, prompt, files, session, model, effort)
+                say(state, result)
+                on_transcript(state["transcript"])
+                return Outcome(True, result=result, external_id=key, transcript=state["transcript"])
+            except (ValueError, KeyError, AttributeError, TypeError, OSError, RuntimeError):
+                error = "Kimi 处理附件超时" if timed_out.is_set() else "Kimi 未能处理附件，请检查模型能力和 ACP 客户端"
+                return Outcome(False, error=error, incomplete=True)
+            finally:
+                timer.cancel()
+                reader.join(5)
+                process.stdout.close()
+                process.stderr.close()
         lines, size = [], 0
         try:
             try:
-                process.stdin.write("" if runtime.prompt_in_argv else prompt)
+                process.stdin.write(stdin)
                 process.stdin.close()
             except OSError:
                 pass
@@ -845,4 +887,6 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
                 return Outcome(False, error=f"{runtime.label} 结束但未收到有效回复，请核对执行记录", incomplete=True, **extra)
             return Outcome(True, result=result, **extra)
         error = state.get("error") or "".join(errors)[-ERROR_LIMIT:].strip() or f"{runtime.label} 执行失败"
+        if files:
+            error = f"{runtime.label} 未能处理附件，请核对模型和文件格式"
         return Outcome(False, result=result, error=error[-ERROR_LIMIT:], **extra)

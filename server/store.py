@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import attachments
 from .common import stamp, local_day, past_or_today, identifier, required_text, synchronized
 from .workspace import WorkspaceMixin, WORKSPACE_KINDS, WORKSPACE_ACTIONS
 from .learning import LearningMixin, LEARNING_KINDS, LEARNING_ACTIONS, PRIVATE_KINDS
@@ -382,6 +383,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         dispatch.update({operation: getattr(self, operation) for operation in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
         if name not in dispatch:
             raise ValueError("未知操作")
+        if "attachments" in payload:
+            if name not in attachments.FILE_ACTIONS:
+                raise ValueError("当前操作不接收附件")
+            # Decode documents before acquiring the store lock. Workers only see committed inputs.
+            payload = {**payload, "attachments": attachments.decode_files(payload["attachments"])}
         if name in ("inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
             with self.lock:
                 self._active_jobs += 1
@@ -390,7 +396,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             finally:
                 with self.lock:
                     self._active_jobs -= 1
-        with self.lock:
+        with self.atomic() if payload.get("attachments") else self.lock:
             if name in ("update_task", "archive_task", "reopen_task", "review_agent", "cancel_agent"):
                 kind = "agent_run" if name == "cancel_agent" else "task"
                 key = payload.get("task_id" if name == "review_agent" else "id")
@@ -1087,7 +1093,12 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             if can_resume(runtime, last, choice):
                 session = last["external_id"]
         prompt = f"{message}\n\n{FOLLOW_UP_TAIL}" if session else full_prompt
-        return self._launch_agent(task, runtime, choice["model"], executable, workspace, message, prompt, effort=choice.get("effort", ""),
+        extra = {}
+        if files := p.get("attachments"):
+            attachments.check_routes(files, [{"runtime": runtime.id, **choice}])
+            extra["id"] = identifier()
+            extra["attachments"] = attachments.save_files(self, extra["id"], files)
+        return self._launch_agent(task, runtime, choice["model"], executable, workspace, message, prompt, extra=extra, effort=choice.get("effort", ""),
                                   session=session, full_prompt=full_prompt, rerun_id=rerun_id)
 
     def _launch_agent(self, task, runtime, model, executable, workspace, message, prompt, *,
@@ -1147,7 +1158,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         if not any(r["task_id"] == task["id"] for r in self.all("agent_run")):
             raise ValueError("请先派出这个任务")
         return self.start_agent({"task_id": task["id"], "message": text,
-                                 **{k: p[k] for k in ("runtime", "model", "effort") if k in p}})
+                                 **{k: p[k] for k in ("runtime", "model", "effort", "attachments") if k in p}})
 
     @staticmethod
     def _workspace_snapshot(workspace: Path) -> dict[str, tuple[int, int]]:
@@ -1255,6 +1266,10 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         log = lambda text: self._agent_log(run_id, text)
         live = lambda entries: self._agent_transcript(run_id, entries)
         options = {"on_transcript": live, "model": run.get("model") or "", "keep_session": True}
+        if run.get("attachments"):
+            files = attachments.read_files(self, run.get("mission_id") or run_id, run["attachments"])
+            attachments.check_routes(files, [run])
+            options["files"] = files
         if run.get("effort"):
             options["effort"] = run["effort"]
         outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(),

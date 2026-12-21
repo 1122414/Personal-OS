@@ -363,7 +363,8 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.allowedContentTypes = [.pdf, .png, .jpeg, .gif, .webP]
+        panel.allowedContentTypes = [.pdf, .png, .jpeg, .gif, .webP, .plainText, .json, .commaSeparatedText]
+            + ["md", "markdown", "log"].compactMap { UTType(filenameExtension: $0) }
         panel.beginSheetModal(for: window) { response in
             completionHandler(response == .OK ? panel.urls : nil)
         }

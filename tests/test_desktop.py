@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from server import attachments
 from server.app import database_owner, make_handler
 from server.store import Store
 
@@ -89,6 +90,15 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("HttpOnly", value)
         self.assertIn("SameSite=Strict", value)
         auth = {"Cookie": value.split(";")[0]}
+        with store.atomic():
+            owner = store.put("partner_turn", {"partner": "qing", "status": "Finished"})
+            files = attachments.decode_files([{"name": "note.md", "base64": "YWJj"}])
+            entry = attachments.save_files(store, owner["id"], files)[0]
+        path = "/api/input_file/" + entry["id"]
+        self.assertEqual(request(path)[0], 403)
+        self.assertEqual(request(path, **auth, Origin="http://127.0.0.1:4444")[0], 403)
+        self.assertEqual(request(path, **auth)[:2], (200, b"abc"))
+        self.assertEqual(request("/api/input_file/../../note.md", **auth)[0], 404)
         self.assertEqual(request("/api/state", **auth)[0], 200)
         self.assertEqual(request("/api/partners/qing", **auth, Origin="http://127.0.0.1:4444")[0], 403)
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"}, **auth)[0], 200)

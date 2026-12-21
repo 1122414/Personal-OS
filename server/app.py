@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import mcp
+from . import attachments, mcp
 from .assistant import TOOLS
 from .command_bridge import CommandBridge
 from .partners import PARTNER_ACTIONS
@@ -140,6 +140,24 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 return
             if route == "/api/state":
                 self._json(200, store.state())
+                return
+            if route.startswith("/api/input_file/"):
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台查看附件"})
+                    return
+                try:
+                    mime, body = attachments.original(store, route.removeprefix("/api/input_file/"))
+                except ValueError:
+                    self._json(404, {"error": "附件不存在"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if route == "/api/mission_preview":
                 if not self._owner_request():
@@ -267,18 +285,24 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
-            if route.removeprefix("/api/action/") in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands") and not self._owner_request():
+            action = route.removeprefix("/api/action/")
+            if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "send_agent_message") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 limit = MAX_ATTACHMENT_BYTES * 4 // 3 + 10000 if route == "/api/action/add_material" else MAX_BODY_BYTES
+                if action in attachments.FILE_ACTIONS:
+                    limit += attachments.MAX_BYTES * 4 // 3
                 if length < 0 or length > limit:
                     raise ValueError("请求内容过大")
                 data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
                     raise ValueError("操作参数必须是一个对象")
-                result = store.action(route.removeprefix("/api/action/"), data)
+                if length > MAX_BODY_BYTES and action in attachments.FILE_ACTIONS:
+                    if len(json.dumps({k: v for k, v in data.items() if k != "attachments"})) > MAX_BODY_BYTES:
+                        raise ValueError("消息内容过大")
+                result = store.action(action, data)
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
                 return

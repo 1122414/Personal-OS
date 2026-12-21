@@ -15,6 +15,15 @@
 
 主输入框和「分派新任务」都可以选「不关联项目」、已有项目或「＋ 添加项目…」。取消添加保留原选择和草稿。新建项目只填名称也能用，每次会从空目录开始，沿用该项目的约定。Mac 可以点「选择文件夹…」登记干净的 Git 仓库或空目录，网页端可手填本机路径。派发使用副本。已有归属的待办仍在原项目下准备。私聊不携带项目文件。
 
+## 图片与文档
+
+- 在首页、私聊、派发页、任务补充或单个会话输入框点「附件」，也可粘贴截图或拖入文件。点缩略图放大，点 × 移除。只选文件不写文字时会请对方概括内容。
+- 每条消息最多 6 个文件，合计 12 MB。支持 PNG、JPEG、GIF、WebP 和 PDF，以及 UTF-8 编码的 TXT、Markdown、CSV、JSON、LOG。文字合计最多 24000 字。PDF 只提取文字，图表请另附截图。不能完整提取文字时会提示换文件。
+- 任务初始附件和任务补充会发给参与处理的会话，自动分工也会交给统筹者。带附件的任务先确认分工。只想让一栏处理时，直接向该栏发送。接收者的回复仍可能出现在交付或交接内容中。私聊仅发送本次新附的原件。从已发私聊引用文字建立任务时，需重新选择要共享的附件。
+- 原件随消息存入本机数据库，备份也会包含它们。任务工作副本不自动包含这些文件。发送会使用所选客户端和对应服务商。图片优先选支持图片输入的 Codex 或 Kimi 模型。Claude Code 和兼容的 GLM 启动器提供接入，需核对实际账号能力。其余通道暂不接受附件。
+
+接入参考 [Codex App Server](https://developers.openai.com/codex/app-server/)、[Codex CLI](https://developers.openai.com/codex/cli/reference/)、[Kimi ACP](https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html)、[ACP 内容块](https://agentclientprotocol.com/protocol/content)和[会话选项](https://agentclientprotocol.com/protocol/session-config-options)。本地模拟服务验证了 Codex 和 Kimi 客户端发出的图片内容、文字、模型及续接范围，未请求云端推理。
+
 ## 选择模型和思考强度
 
 常规版与 Preview 的工作台都有这些控件，两个版本分别保存偏好。访达中选中应用，按 ⌘I 可核对版本号 0.2.1。常规版打开原来的本机资料库，Preview 保留独立测试库。

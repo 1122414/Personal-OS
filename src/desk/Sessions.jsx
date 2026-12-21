@@ -5,6 +5,8 @@ import { choiceLabel, modelChoice } from '../modelChoice'
 import { TrialNote } from './WorkReview'
 import { assignmentText, labels, live, other, people, short, styles, time } from './layout'
 import { Editor, I, Portrait, Sheet, Status, Tool, useDesk, useDraft } from './parts'
+import { FileList } from './Attachments'
+import { canAttach, fileFields } from './fileInputs'
 
 function link(mission, name, proof = false) {
   return '/api/mission_preview?' + new URLSearchParams({ id: mission.id, name, proof: proof ? '1' : '0' })
@@ -79,6 +81,7 @@ function Run({ run, task, latest }) {
   const tools = (run.transcript || []).filter(t => t.type === 'tool')
   return <article className="s-turn">
     <div className="s-speaker"><b>{speaker}</b><small>{run.step || '交给'} · {run.agent_id}</small><time>{time(run.started_at)}</time></div>
+    <FileList files={run.attachments}/>
     <p className="s-text">{assignment}</p>
     {task.mission && run.message && run.message !== assignment && !latest &&
       <details className="s-tools"><summary>查看分工原文</summary><p className="s-text">{run.message}</p></details>}
@@ -124,8 +127,9 @@ function Control({ mission, compact = false }) {
   </div>
 }
 
-function follow(run, mission, target, text, requestId, choice) {
-  return run('continue_mission', { id: mission.id, version: mission.version, text, target, request_id: requestId, ...choice })
+function follow(run, mission, target, text, requestId, draft) {
+  return run('continue_mission', { id: mission.id, version: mission.version, text, target, request_id: requestId,
+    ...draft.choice, ...fileFields(draft.files) })
 }
 
 function NextModel({ route, draft, label }) {
@@ -208,14 +212,14 @@ function Pane({ task, single }) {
       <div className="s-row s-muted"><span><I name="lock" size={14}/>{mission ? (task.role === 'writer' ? (mission.standalone ? '独立任务目录' : '项目副本') : '独立分析副本') : '原工作目录'} · {labels[mission?.status || task.status]}</span>
         {mission ? <Control compact mission={mission}/> : <button className="s-link" onClick={() => navigate('tasks', task.id)}>原任务<I name="right" size={13}/></button>}
       </div>
-      {blocked && draft.text.trim() && (live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
+      {blocked && !!(draft.text.trim() || draft.files.length) && (live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <small role="status" className="s-draft-note">草稿还没发出。等本轮结束，再按回车发送。</small>}
       {!blocked && <NextModel route={mission?.routes[task.role] || task} label={task.role === 'peer' ? '协作会话' : '主会话'} draft={draft}/>}
       {(!blocked || live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
-        <Editor draft={draft} placeholder={'只发给 ' + label} disabled={blocked}
+        <Editor draft={draft} placeholder={'只发给 ' + label} disabled={blocked} supportsFiles={canAttach(task.runtime)}
           onSend={async (text, key) => {
-            const sent = await (mission ? follow(run, mission, task.role, text, key, draft.choice)
-              : run('send_agent_message', { task_id: task.id, text, ...draft.choice }))
+            const sent = await (mission ? follow(run, mission, task.role, text, key, draft)
+              : run('send_agent_message', { task_id: task.id, text, ...draft.choice, ...fileFields(draft.files) }))
             if (sent) end.current = true
             return !!sent
           }}/>}
@@ -309,11 +313,13 @@ export function Overview() {
         <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
       {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
       <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>
+        <FileList files={m.attachments}/>
         {m.constraints && <p className="s-text">{m.constraints}</p>}
         {m.peer_assignment && <p className="s-text">协作分工 · {m.peer_assignment}</p>}
         {m.decisions.map((d, i) => <p key={i}>{d.title} · {d.content}</p>)}
         {m.references?.map(r => <p key={r.id}>引用 · {r.title}</p>)}
-        {m.messages?.map(msg => <p key={msg.revision}>第 {msg.revision} 版 · {({ goal: '整个任务', writer: '只发给主会话', peer: '只发给协作会话' })[msg.target]} · {msg.text}</p>)}
+        {m.messages?.map(msg => <div key={msg.revision}><p>第 {msg.revision} 版 · {({ goal: '整个任务', writer: '只发给主会话', peer: '只发给协作会话' })[msg.target]} · {msg.text}</p>
+          <FileList files={msg.attachments}/></div>)}
         {m.handoffs.map(h => <p key={h.at}>{time(h.at)} · {people[h.from].name}交给{people[h.to].name} · {h.note}</p>)}
         {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
         <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
@@ -324,8 +330,9 @@ export function Overview() {
     {editable && <footer className="s-fixed"><div>
       {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
       <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>
-      <Editor draft={draft} placeholder={'和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
-        const next = await follow(run, m, 'goal', text, key, draft.choice)
+      <Editor draft={draft} supportsFiles={Object.values(m.routes).every(route => canAttach(route.runtime))}
+        placeholder={'和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
+        const next = await follow(run, m, 'goal', text, key, draft)
         if (next) openMission(next)
         return !!next
       }}/>

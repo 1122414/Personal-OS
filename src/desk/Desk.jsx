@@ -181,7 +181,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
       next = layout.ids.some(id => index.tasks.has(id)) ? 'sessions' : initial ? 'summary' : 'welcome'
       if (next === 'summary' && !index.missions.has(target)) setTarget(initial.id)
     }
-    if (next === 'dispatch' && !options.keep) setAssignment(null)
+    if (!options.keep) setAssignment(null)
     if (next === 'sessions') setTab('sessions')
     if (next === 'attention') { setTab('tasks'); setFollowing(null) }
     if (next === 'handoff' && mission) { setTarget(mission.id); setTab('tasks') }
