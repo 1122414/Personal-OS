@@ -51,6 +51,21 @@ class CommandTests(unittest.TestCase):
                                 capture_output=True, timeout=10, check=True)
         return json.loads(result.stdout)
 
+    def test_only_owner_can_preset_model_and_effort(self):
+        self.writer.model_flag, self.writer.efforts = "--model", ("low", "high")
+        self.enable(model="approved", effort="high")
+        with self.assertRaises(ValueError):
+            send(self.data, {**self.create, "model": "other", "effort": "low"})
+        created = send(self.data, self.create)
+        state = self.wait(created["id"])
+        self.assertEqual(self.writer.choices, [("approved", "high")])
+        self.store.action("continue_mission", {"id": created["id"], "version": state["version"], "target": "writer",
+                                               "request_id": "change-level", "text": "再确认", "effort": "low"})
+        state = self.wait(created["id"])
+        with self.assertRaisesRegex(ValueError, "模型已变化"):
+            send(self.data, {"id": created["id"], "version": state["version"], "op": "steer",
+                             "request_id": "old-grant", "text": "再确认"})
+
     def test_client_in_separate_process_calls_same_store_once_and_only_reports_receipts(self):
         with self.assertRaises(ValueError):
             send(self.data, self.create)

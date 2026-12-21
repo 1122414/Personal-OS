@@ -1,0 +1,154 @@
+"""Only synthetic local catalogs. Never read a developer's model credentials or contact providers."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agent_fakes import FakeAgentProcess
+from server.runtime import RUNTIMES, can_resume, discover_models, execute, model_choice
+from server.store import Store
+
+
+class ModelSelectionTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex"),
+                                                 "KIMI_CODE_HOME": str(self.root / "kimi")}))
+        for channel in ("kimi", "codex"):
+            (self.root / channel).mkdir()
+        (self.root / "codex/config.toml").write_text('model="astra"\n')
+        self.cache = self.root / "codex/models_cache.json"
+        self.cache.write_text(json.dumps({"models": [
+            {"slug": "astra", "display_name": "Astra", "supported_reasoning_levels": [
+                {"effort": k} for k in ("low", "medium", "high", "xhigh", "max", "ultra", "persistent", "bad-flag")]},
+            {"slug": "small", "supported_reasoning_levels": [{"effort": "low"}]},
+            {"slug": "internal", "visibility": "hide"}, None]}))
+        (self.root / "kimi/config.toml").write_text("""
+default_model = "kimi/k3"
+[providers.local]
+type = "kimi"
+api_key = "not-for-display"
+[providers.other]
+type = "openai"
+[models."kimi/k3"]
+provider = "local"
+support_efforts = ["low", "high", "max"]
+[models.speed]
+provider = "local"
+[models.custom]
+provider = "other"
+support_efforts = ["max"]
+""")
+
+    def test_catalog_filters_and_refreshes_without_a_cli_call(self):
+        codex, kimi = RUNTIMES["codex"], RUNTIMES["kimi"]
+        with patch("server.runtime._cli_output", side_effect=AssertionError):
+            listing = discover_models(codex, "/test")
+            self.assertEqual([m["id"] for m in listing["models"]], ["astra", "small"])
+            self.assertEqual(listing["models"][0]["efforts"], ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
+            self.assertEqual(model_choice(codex, "", "persistent"), {"model": "astra", "effort": "persistent"})
+            listing = discover_models(kimi, "/test")
+            self.assertNotIn("not-for-display", json.dumps(listing))
+            self.assertEqual([m["efforts"] for m in listing["models"]], [["low", "high", "max"], [], []])
+            self.cache.write_text('{"models":[]}')
+            with self.assertRaises(ValueError):
+                model_choice(codex, "astra", "persistent")
+            self.assertEqual(model_choice(codex, "custom"), {"model": "custom"})
+
+    def test_unknown_or_conflicting_options_cannot_reach_a_process(self):
+        for channel, name, level in [
+            ("kimi", "kimi/k3", "persistent"), ("kimi", "speed", "high"), ("kimi", "custom", "max"),
+            ("codex", "small", "max"), ("codex", "astra", 'low" -c other'), ("codex", "astra", ["high"]),
+            ("cursor", "", "high"), ("cursor", "a[effort=high]", "max"), ("cursor", "a[context=1m] --flag", "low"),
+            ("multica", "custom", ""), ("glm", "--flag", ""), ("claude", {}, "high")]:
+            with self.subTest(channel=channel, level=level), self.assertRaises(ValueError):
+                model_choice(RUNTIMES[channel], name, level)
+
+    def test_codex_first_and_resume_and_cli_overrides(self):
+        for session in ("", "previous"):
+            cmd = RUNTIMES["codex"].turn_command("codex", self.root, self.root / "out", "", session,
+                                                "astra", keep_session=True, effort="persistent")
+            start = 3 if session else 2
+            self.assertEqual(cmd[start:start + 4], ["-m", "astra", "-c", 'model_reasoning_effort="persistent"'])
+            self.assertEqual("resume" in cmd, bool(session))
+        for channel in ("claude", "glm", "gemini", "workbuddy"):
+            cmd = RUNTIMES[channel].turn_command("cli", self.root, self.root, "p", "s", "chosen", effort="high")
+            self.assertEqual(cmd[1:5], ["--model", "chosen", "--effort", "high"])
+        cursor = RUNTIMES["cursor"].for_mission()
+        cmd = cursor.turn_command("agent", self.root, self.root, "p", model="opus[context=1m]", effort="high")
+        self.assertEqual(cmd[1:3], ["--model", "opus[context=1m,effort=high]"])
+        self.assertNotIn("--force", cmd)
+
+    def test_kimi_child_environment_and_managed_scratch_are_independent(self):
+        seen = []
+
+        class Process(FakeAgentProcess):
+            def behave(self, prompt):
+                seen.append((self.command, self.kwargs["env"]))
+                return '{"role":"assistant","content":"ok"}', "", 0
+
+        original = os.environ.get("KIMI_MODEL_THINKING_EFFORT")
+        with patch("server.runtime.subprocess.Popen", Process), patch("server.runtime.SANDBOX_EXEC", "/bin/sh"):
+            for level in ("high", "max", ""):
+                result = execute(RUNTIMES["kimi"].for_mission(), "/test", "p", self.root, lambda _: None, lambda _: None,
+                                 model="kimi/k3", effort=level)
+                self.assertTrue(result.succeeded, result.error)
+        self.assertEqual([e.get("KIMI_MODEL_THINKING_EFFORT") for _, e in seen], ["high", "max", original])
+        self.assertEqual(len({e["TMPDIR"] for _, e in seen}), 3)
+        self.assertTrue(all("kimi/k3" in c and "--effort" not in c for c, _ in seen))
+        self.assertEqual(os.environ.get("KIMI_MODEL_THINKING_EFFORT"), original)
+
+    def test_workbuddy_lite_only_uses_the_shipped_entry(self):
+        app = self.root / "WorkBuddy.app/Contents"
+        script = app / "Resources/cli/bin/codebuddy"
+        electron = app / "MacOS/Electron"
+        electron.parent.mkdir(parents=True)
+        electron.touch(mode=0o700)
+        dist = script.parent.parent / "dist"
+        dist.mkdir(parents=True)
+        (dist / "codebuddy-lite-wb.mjs").touch()
+        self.assertIn("CODEBUDDY_FORCE_LITE_WB_BUNDLE=1", RUNTIMES["workbuddy"].launcher(str(script)))
+
+    def test_antigravity_models_are_filtered_from_cli_text(self):
+        with patch("server.runtime._cli_output", return_value="* gemini-demo (default)\n  claude-sample - Test"):
+            rows = RUNTIMES["gemini"].models("agy")["models"]
+        self.assertEqual([m["id"] for m in rows], ["gemini-demo", "claude-sample"])
+
+    def test_explicit_channel_defaults_merge_and_reset_only_the_requested_channel(self):
+        store = Store(self.root / "db.sqlite3")
+        self.addCleanup(store.close)
+        def save(channel, name, level):
+            store.action("save_settings", {"model_default": {"runtime": channel, "model": name, "effort": level}})
+            return store.state()["settings"]["model_defaults"]
+
+        save("codex", "astra", "persistent")
+        choices = save("kimi", "kimi/k3", "max")
+        self.assertEqual(choices["codex"]["effort"], "persistent")
+        with self.assertRaises(ValueError):
+            save("kimi", "kimi/k3", "ultra")
+        self.assertEqual(save("codex", "", ""), {"kimi": {"model": "kimi/k3", "effort": "max"}})
+        self.assertEqual(save("kimi", "", ""), {})
+
+    def test_manual_task_reset_and_resume_do_not_leak_the_previous_override(self):
+        store = Store(self.root / "db.sqlite3")
+        self.addCleanup(store.close)
+        project = store.action("create_project", {"name": "demo", "workspace_path": str(self.root)})
+        task = store.action("create_task", {"title": "first", "project_id": project["id"], "runtime": "codex",
+                                            "model": "astra", "effort": "persistent"})
+        runtime = RUNTIMES["codex"]
+        self.assertTrue(can_resume(runtime, task, {"model": "astra", "effort": "high"}))
+        self.assertFalse(can_resume(runtime, task, {"model": "astra"}))
+        self.assertFalse(can_resume(runtime, task, {"model": "small", "effort": "low"}))
+        with self.assertRaises(ValueError):
+            store.action("update_task", {"id": task["id"], "model": "small", "effort": "persistent"})
+        smaller = store.action("update_task", {"id": task["id"], "model": "small"})
+        self.assertFalse(smaller.get("effort"))
+        store.action("update_task", {"id": task["id"], "effort": "low"})
+        other = store.action("update_task", {"id": task["id"], "runtime": "kimi"})
+        self.assertFalse(other.get("effort"))
+        self.assertFalse(other["model"])

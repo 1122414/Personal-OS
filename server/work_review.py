@@ -29,7 +29,7 @@ def trial_reason(m):
 def indicators(agents, settings):
     # File metadata only. Loading a model list is a separate user action.
     paths = {"codex": Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json",
-             "kimi": Path.home() / ".kimi-code" / "config.toml"}
+             "kimi": Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "config.toml"}
     result = {}
     for agent in agents:
         key = agent["id"]
@@ -131,6 +131,8 @@ class ReviewMixin:
             raise ValueError("原交付或证据已变化，不能作比较")
 
     def try_simple_route(self, p):
+        from .missions import route_fields
+
         parent = self._existing_mission(p)
         reason = trial_reason(parent)
         if not reason or p.get("confirmed") is not True:
@@ -149,11 +151,11 @@ class ReviewMixin:
                       "parent_digest": parent["evidence"]["digest"]}
         return self.create_mission({"project_id": parent["project_id"], "request_id": request, "lead": parent["lead"],
                                     "goal": parent["goal"], "constraints": parent["constraints"], "checks": parent["checks"],
-                                    "mode": "single", "runtime": writer["runtime"], "model": writer["model"]},
+                                    "mode": "single", **route_fields(writer)},
                                    trial=(parent, comparison))
 
     def adopt_trial(self, p):
-        from .missions import local_route
+        from .missions import local_route, route_fields
         candidate = self._existing_mission(p)
         trial = candidate.get("trial")
         if not trial or p.get("confirmed") is not True or candidate["calls"] != 1:
@@ -173,9 +175,9 @@ class ReviewMixin:
         self._unchanged_delivery(candidate)
         writer = parent["routes"]["writer"]
         if (writer != candidate["routes"]["writer"] or
-                local_route(writer["runtime"], writer["model"], self._settings()) != writer):
+                local_route(writer["runtime"], writer["model"], self._settings(), writer.get("effort")) != writer):
             raise ValueError("主通道已变更，不能沿用")
-        choice = {"mode": "single", "runtime": writer["runtime"], "model": writer["model"]}
+        choice = {"mode": "single", **route_fields(writer)}
         profile = {"version": identifier(), "source": parent["source"], "trial_id": candidate["id"], "previous": old,
                    "signature": fingerprint({"routes": {"writer": writer}, "planner": ""}), "selection": choice}
         self.put("project", {**project, "dispatch_profile": profile})

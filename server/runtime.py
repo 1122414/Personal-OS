@@ -35,27 +35,81 @@ TRANSCRIPT_ENTRIES = 300
 TRANSCRIPT_TEXT = 20000
 MODEL_CACHE_SECONDS = 600
 _model_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+CLI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORTS = ("none", "minimal", *CLI_EFFORTS, "ultra", "persistent")
 
 
 def model_name(value: Any) -> str:
     """Empty means the CLI's own default; anything else goes to the model flag as one argument."""
-    value = str(value or "").strip()
-    if value and (len(value) > 100 or not re.fullmatch(r"[A-Za-z0-9][\w.:/@\[\]+-]*", value)):
+    if value is not None and not isinstance(value, str):
+        raise ValueError("模型名称无效")
+    value = (value or "").strip()
+    if value and (len(value) > 100 or not re.fullmatch(
+            r"[A-Za-z0-9][\w.:/@+-]*(?:\[[\w.-]+(?:=[\w.-]+(?:,[\w.-]+=[\w.-]+)*)?\])?", value)):
         raise ValueError("模型名称无效")
     return value
+
+
+def effort_options(values):
+    if not isinstance(values, list):
+        return []
+    names = [v.get("effort") if isinstance(v, dict) else v for v in values]
+    return [name for name in EFFORTS if name in names]
+
+
+def model_choice(runtime: "Runtime", model=None, effort=None) -> dict[str, str]:
+    """Validate before saving or launching. Explicit per-model effort pins its model too."""
+    model = model_name(model)
+    if model and not runtime.model_flag:
+        raise ValueError("此通道只支持默认模型")
+    if effort is None or effort == "":
+        return {"model": model}
+    levels = runtime.efforts
+    if runtime.local_catalog:
+        catalog = discover_models(runtime, "")
+        model = model or model_name(catalog.get("default"))
+        levels = next((m["efforts"] for m in catalog["models"] if m["id"] == model), ())
+    if runtime.id == "cursor" and (not model or re.search(r"[\[,](?:reasoning_)?effort=", model)):
+        raise ValueError("请为 Cursor 选择具体模型，避免重复指定思考强度")
+    if not isinstance(effort, str) or effort not in levels:
+        raise ValueError(f"{runtime.label} 的所选模型不支持该思考强度，请重新选择")
+    return {"model": model, "effort": effort}
+
+
+def can_resume(runtime: "Runtime", last, choice):
+    """An omitted override on resume can reapply the previous session's explicit choice."""
+    return (runtime.resumable and last and last.get("runtime") == runtime.id
+            and (last.get("model") or "") == (choice.get("model") or "")
+            and (not last.get("effort") or bool(choice.get("effort"))))
 
 
 def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
     """Models the CLI offers, cached for a while because some CLIs have to be asked."""
     key, now = (runtime.id, executable, command_stamp(executable)), time.monotonic()
-    cached = _model_cache.get(key)
+    # The file-backed lists can change between two dispatches, including on a profile switch.
+    cached = None if runtime.local_catalog else _model_cache.get(key)
     if cached and now - cached[0] < MODEL_CACHE_SECONDS:
         return cached[1]
     try:
         found = runtime.models(executable)
     except (OSError, ValueError, subprocess.TimeoutExpired, tomllib.TOMLDecodeError):
         found = {"models": [], "default": ""}
-    _model_cache[key] = (now, found)
+    models = []
+    for row in found.get("models", []):
+        try:
+            name = model_name(row["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if name:
+            label = row.get("label")
+            models.append({**row, "id": name, "label": label[:120] if isinstance(label, str) else name})
+    try:
+        default = model_name(found.get("default"))
+    except ValueError:
+        default = ""
+    found = {"models": models, "default": default, "efforts": list(runtime.efforts)}
+    if not runtime.local_catalog and models:
+        _model_cache[key] = (now, found)
     return found
 
 
@@ -175,6 +229,8 @@ class Runtime:
     resumable = False
     model_flag = ""
     model_position = 1
+    local_catalog = False
+    efforts = ()
 
     def for_mission(self):
         # A shared registry instance can serve a manual task while a mission is running.
@@ -201,9 +257,14 @@ class Runtime:
         return []
 
     def turn_command(self, executable: str, workspace: Path, output: Path, prompt: str,
-                     session: str = "", model: str = "", keep_session: bool = False) -> list[str]:
+                     session: str = "", model: str = "", keep_session: bool = False, effort: str = "") -> list[str]:
         """The whole command line for one turn; ``keep_session`` asks agents that can to save it for a later resume."""
         command = self.command(executable, workspace, output, prompt) + (self.resume_args(session) if session else [])
+        if effort and self.id == "cursor":
+            setting = f"effort={effort}]"
+            model = model[:-1] + "," + setting if model.endswith("]") else model + "[" + setting
+        elif effort and self.efforts:
+            command[1:1] = ["--effort", effort]
         if model and self.model_flag:
             command[self.model_position:self.model_position] = [self.model_flag, model]
         return command
@@ -220,8 +281,8 @@ class Runtime:
             on_log: Callable[[str], None], settings: dict[str, Any], external_id: str = "", rerun: bool = False,
             on_external_id: Callable[[str], None] = lambda _: None, session: str = "",
             on_transcript: Callable[[list[dict[str, str]]], None] = lambda _: None, model: str = "",
-            keep_session: bool = False) -> Outcome:
-        return execute(self, executable, prompt, workspace, on_start, on_log, session, on_transcript, model, keep_session)
+            keep_session: bool = False, effort: str = "") -> Outcome:
+        return execute(self, executable, prompt, workspace, on_start, on_log, session, on_transcript, model, keep_session, effort)
 
     def progress(self, line: str, state: dict[str, Any]) -> str | None:
         """Turn one stdout line into a log line; may record result/error/external_id in state."""
@@ -243,6 +304,7 @@ class CodexRuntime(StructuredRuntime):
     resume has no -s/-C, so the sandbox goes in as config and the working directory is the process cwd."""
     id, label, binary = "codex", "Codex", "codex"
     model_flag, model_position = "-m", 2
+    local_catalog = True
     resumable = True
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
@@ -250,8 +312,10 @@ class CodexRuntime(StructuredRuntime):
                 "-C", str(workspace), "--json", "-o", str(output), "-"]
 
     def turn_command(self, executable: str, workspace: Path, output: Path, prompt: str,
-                     session: str = "", model: str = "", keep_session: bool = False) -> list[str]:
+                     session: str = "", model: str = "", keep_session: bool = False, effort: str = "") -> list[str]:
         models = ["-m", model] if model else []
+        if effort:
+            models += ["-c", f'model_reasoning_effort="{effort}"']
         if session:
             return [executable, "exec", "resume", *models, "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"',
                     "--json", "-o", str(output), session, "-"]
@@ -293,11 +357,17 @@ class CodexRuntime(StructuredRuntime):
     def models(self, executable: str) -> dict[str, Any]:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         cache = home / "models_cache.json"
-        listed = json.loads(cache.read_text(encoding="utf-8")).get("models", []) if cache.is_file() else []
+        data = json.loads(cache.read_text(encoding="utf-8")) if cache.is_file() else {}
+        listed = data.get("models") if isinstance(data, dict) else []
         config = home / "config.toml"
-        default = tomllib.loads(config.read_text(encoding="utf-8")).get("model", "") if config.is_file() else ""
-        return {"models": [{"id": m["slug"], "label": m.get("display_name") or m["slug"]} for m in listed
-                           if m.get("slug") and m.get("visibility") != "hide"], "default": default}
+        settings = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        models = []
+        for row in listed if isinstance(listed, list) else []:
+            if not isinstance(row, dict) or row.get("visibility") == "hide" or not isinstance(row.get("slug"), str):
+                continue
+            levels = effort_options(row.get("supported_reasoning_levels"))
+            models.append({"id": row["slug"], "label": row.get("display_name") or row["slug"], "efforts": levels})
+        return {"models": models, "default": settings.get("model", "")}
 
 
 class KimiRuntime(StructuredRuntime):
@@ -307,14 +377,27 @@ class KimiRuntime(StructuredRuntime):
     prompt_in_argv = True
     resumable = True
     model_flag = "-m"
+    local_catalog = True
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
         return [executable, "--output-format", "stream-json", "-p", prompt]
 
     def models(self, executable: str) -> dict[str, Any]:
-        config = Path.home() / ".kimi-code" / "config.toml"
+        config = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "config.toml"
         settings = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
-        return {"models": [{"id": name, "label": name} for name in settings.get("models") or {}], "default": settings.get("default_model", "")}
+        models = []
+        providers, entries = settings.get("providers"), settings.get("models")
+        if not isinstance(providers, dict):
+            providers = {}
+        for name, row in entries.items() if isinstance(entries, dict) else []:
+            if not isinstance(row, dict):
+                continue
+            # KIMI_MODEL_THINKING_EFFORT is only honored by the Kimi provider.
+            provider = providers.get(str(row.get("provider")))
+            is_kimi = isinstance(provider, dict) and provider.get("type") == "kimi"
+            levels = effort_options(row.get("support_efforts")) if is_kimi else []
+            models.append({"id": name, "label": name, "efforts": levels})
+        return {"models": models, "default": settings.get("default_model", "")}
 
     def resume_args(self, session: str) -> list[str]:
         return ["-S", session]
@@ -350,6 +433,7 @@ class ClaudeRuntime(StructuredRuntime):
     state_paths = [".claude"]
     resumable = True
     model_flag = "--model"
+    efforts = CLI_EFFORTS
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
         return [executable, "-p", "--output-format", "stream-json", "--verbose",
@@ -415,10 +499,15 @@ class AntigravityRuntime(StructuredRuntime):
     state_paths = [".gemini/antigravity-cli/"]
     resumable = True
     model_flag = "--model"
+    efforts = CLI_EFFORTS
     prompt_in_argv = True
 
     def command(self, executable, workspace, output, prompt):
         return [executable, "--sandbox", "--output-format", "json", "-p", prompt]
+
+    def models(self, executable):
+        ids = dict.fromkeys(re.findall(r"\b(?:gemini|claude|gpt|gemma)-[\w.-]+", _cli_output(executable, "models")))
+        return {"models": [{"id": name, "label": name} for name in ids], "default": ""}
 
     def resume_args(self, session):
         return ["--conversation", session]
@@ -449,6 +538,7 @@ class WorkBuddyRuntime(ClaudeRuntime):
     id, label, binary = "workbuddy", "WorkBuddy", "codebuddy"
     bundled = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
     state_paths = [".codebuddy"]
+    efforts = ("minimal", *CLI_EFFORTS)
 
     def command_path(self, settings: dict[str, Any]) -> str | None:
         return resolve_command(settings.get(self.setting) or "") or resolve_command(self.bundled) or resolve_command(self.binary)
@@ -460,7 +550,10 @@ class WorkBuddyRuntime(ClaudeRuntime):
         app = next((parent for parent in path.parents if parent.suffix == ".app"), None)
         electron = app / "Contents" / "MacOS" / "Electron" if app else None
         if electron and electron.is_file() and os.access(electron, os.X_OK):
-            return ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", str(electron)]
+            dist = path.parent.parent / "dist"
+            lite = (dist / "codebuddy-lite-wb.mjs").is_file() and not (dist / "codebuddy.js").exists()
+            variant = ["CODEBUDDY_FORCE_LITE_WB_BUNDLE=1"] if lite else []
+            return ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", *variant, str(electron)]
         return []
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
@@ -480,6 +573,7 @@ class CursorRuntime(StructuredRuntime):
     prompt_in_argv = True
     resumable = True
     model_flag = "--model"
+    efforts = CLI_EFFORTS
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
         flags = ["--sandbox", "enabled"] if self.managed else ["--force", "--trust", "--sandbox", "disabled"]
@@ -669,13 +763,19 @@ RUNTIMES: dict[str, Runtime] = {runtime.id: runtime for runtime in (CodexRuntime
 def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             on_start: Callable[[Any], None], on_log: Callable[[str], None], session: str = "",
             on_transcript: Callable[[list[dict[str, str]]], None] = lambda _: None, model: str = "",
-            keep_session: bool = False) -> Outcome:
+            keep_session: bool = False, effort: str = "") -> Outcome:
     """Run one agent turn to completion, streaming log lines; never raises for agent failures."""
     workspace = workspace.resolve()
     state: dict[str, Any] = {"workspace": workspace}
     with tempfile.TemporaryDirectory(prefix="personal-os-run-") as temp:
         output = Path(temp) / "result.txt"
-        command = runtime.launcher(executable) + runtime.turn_command(executable, workspace, output, prompt, session, model, keep_session)
+        flags = {}
+        if effort:
+            choice = model_choice(runtime, model, effort)
+            model = choice["model"]
+            flags["effort"] = effort
+        command = runtime.launcher(executable) + runtime.turn_command(
+            executable, workspace, output, prompt, session, model, keep_session, **flags)
         options = {}
         if runtime.sandboxed:
             if not Path(SANDBOX_EXEC).is_file():
@@ -684,6 +784,8 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             if scratch:
                 options["env"] = {**os.environ, "TMPDIR": str(scratch) + "/"}
             command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or [], scratch), *command]
+        if runtime.id == "kimi" and effort:
+            options.setdefault("env", os.environ.copy())["KIMI_MODEL_THINKING_EFFORT"] = effort
         try:
             process = subprocess.Popen(command, cwd=str(workspace),
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

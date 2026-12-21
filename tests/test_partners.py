@@ -163,7 +163,8 @@ class PartnerTests(unittest.TestCase):
     def test_codex_discussion_is_ephemeral_and_read_only(self):
         with patch("server.partners.CodexLearningSession") as session:
             ask_codex("/test", threading.Event(), "dialog", "text", Mock())
-            session.return_value.run.assert_called_once_with("text", output_schema=None, ephemeral=True, instructions="dialog")
+            session.return_value.run.assert_called_once_with("text", output_schema=None, ephemeral=True,
+                                                            instructions="dialog", model="", effort="")
 
     def test_disallow_other_web_origins_including_another_local_port(self):
         handler = object.__new__(make_handler(self.store, Path(".")))

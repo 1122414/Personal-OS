@@ -35,7 +35,7 @@ from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
 from .reports import folder_name, module_list, report_index
-from .runtime import RUNTIMES, command_stamp, discover_models, model_name, resolve_command, stop_process
+from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, model_choice, resolve_command, stop_process
 
 
 KINDS = (
@@ -266,6 +266,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                                and r["status"] == "Finished" and r.get("process_started_at")), None)
                 agent["last_response_at"] = recent.get("finished_at") if recent else None
                 agent["last_model"] = recent.get("model") if recent else None
+                agent["last_effort"] = recent.get("effort") if recent else None
             result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
                                                   result["settings"], result["today"])
             result["history_dates"] = self.history_dates()
@@ -454,7 +455,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             "description": (p.get("description") or "").strip()[:10000],
             "status": "Inbox", "project_id": project_id, "source": source,
             "executor_type": "agent", "runtime": runtime, "agent_id": RUNTIMES[runtime].label,
-            "model": model_name(p.get("model")), "result": "", "review_status": None, "created_by": "user",
+            **model_choice(RUNTIMES[runtime], p.get("model"), p.get("effort")),
+            "result": "", "review_status": None, "created_by": "user",
             "intelligence_id": intelligence_id, "record_id": record["id"] if record else None,
         })
         if record:
@@ -478,13 +480,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             item["description"] = (p["description"] or "").strip()[:10000]
         if "project_id" in p:
             item["project_id"] = self._agent_project(p["project_id"])
-        if "runtime" in p:
-            if p["runtime"] != item.get("runtime") and "model" not in p:
-                item["model"] = ""
-            item["runtime"] = self._task_runtime(p["runtime"])
-            item["agent_id"] = RUNTIMES[item["runtime"]].label
-        if "model" in p:
-            item["model"] = model_name(p["model"])
+        if any(k in p for k in ("runtime", "model", "effort")):
+            runtime = RUNTIMES[self._task_runtime(p.get("runtime", item.get("runtime")))]
+            choice = self._task_choice(runtime, item, p)
+            item.pop("effort", None)
+            item.update(runtime=runtime.id, agent_id=runtime.label, **choice)
         item = self.put("task", item)
         self.event("TaskUpdated", "task", item["id"], item.get("project_id"), {"title": item["title"]})
         return item
@@ -862,6 +862,19 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 item[runtime.setting] = value
         if item.get("glm_command") and "glm_command" in p and not RUNTIMES["glm"].command_path(item):
             raise ValueError("请选择独立的 GLM 启动器绝对路径，不能直接使用默认 Claude 命令")
+        if "model_default" in p:
+            preference = p["model_default"]
+            key = preference.get("runtime") if isinstance(preference, dict) else None
+            runtime = RUNTIMES.get(key) if isinstance(key, str) else None
+            if not runtime or runtime.remote or not runtime.model_flag:
+                raise ValueError("请选择可指定模型的本机通道")
+            choice = model_choice(runtime, preference.get("model"), preference.get("effort"))
+            defaults = dict(item.get("model_defaults", {}))
+            if choice["model"] or choice.get("effort"):
+                defaults[key] = choice
+            else:
+                defaults.pop(key, None)
+            item["model_defaults"] = defaults
         for field in ("multica_profile", "multica_agent"):
             if field in p:
                 item[field] = str(p[field] or "").strip()[:100]
@@ -1018,6 +1031,14 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             elif "before_snapshot" in run and not run.get("evidence_recorded"):
                 self._record_artifacts(run, run["before_snapshot"], recovered=True)
 
+    @staticmethod
+    def _task_choice(runtime, task, data):
+        same = runtime.id == task.get("runtime")
+        previous = task.get("model") or ""
+        model = data.get("model", previous if same else "")
+        level = task.get("effort") if same and model == previous else ""
+        return model_choice(runtime, model, data.get("effort", level))
+
     def start_agent(self, p: dict[str, Any]) -> dict[str, Any]:
         if self._stopping:
             raise ValueError("服务正在关闭")
@@ -1031,10 +1052,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         if task["status"] not in ("Inbox", "Planned", "Blocked", "Review"):
             raise ValueError("当前任务不能启动 Agent")
         runtime = RUNTIMES[self._task_runtime(p.get("runtime") or task.get("runtime"))]
-        if "model" in p:
-            model = model_name(p["model"])
-        else:
-            model = task.get("model") or "" if runtime.id == task.get("runtime") else ""
+        choice = self._task_choice(runtime, task, p)
         executable = runtime.command_path(self._settings())
         if not executable:
             raise ValueError(f"本机未找到 {runtime.label} 命令行，可在设置中填写路径")
@@ -1062,24 +1080,26 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         if message:
             full_prompt = prompt + self._conversation_history(task, runs) + f"\n\n用户的新消息：\n{message}\n" + FOLLOW_UP_TAIL
             last = next((r for r in runs if r.get("external_id")), None)
-            if runtime.resumable and last and last.get("runtime") == runtime.id:
+            if can_resume(runtime, last, choice):
                 session = last["external_id"]
         prompt = f"{message}\n\n{FOLLOW_UP_TAIL}" if session else full_prompt
-        return self._launch_agent(task, runtime, model, executable, workspace, message, prompt,
+        return self._launch_agent(task, runtime, choice["model"], executable, workspace, message, prompt, effort=choice.get("effort", ""),
                                   session=session, full_prompt=full_prompt, rerun_id=rerun_id)
 
     def _launch_agent(self, task, runtime, model, executable, workspace, message, prompt, *,
-                      session="", full_prompt="", rerun_id="", extra=None):
+                      session="", full_prompt="", rerun_id="", extra=None, effort=""):
         before = self._workspace_snapshot(workspace)
         run = self.put("agent_run", {**(extra or {}), "task_id": task["id"], "agent_id": runtime.label, "runtime": runtime.id, "external_id": rerun_id, "log_tail": [],
                                      "status": "Running", "started_at": stamp(), "finished_at": None, "result": "", "error": "",
                                      "workspace_path": str(workspace), "before_snapshot": before, "channel_stamp": command_stamp(executable),
-                                     "message": message or None, "resumed": bool(session), "transcript": [], "model": model})
+                                     "message": message or None, "resumed": bool(session), "transcript": [],
+                                     "model": model, "effort": effort})
         task["status"] = "Running"
         task["executor_type"] = "agent"
         task["runtime"] = runtime.id
         task["agent_id"] = runtime.label
         task["model"] = model
+        task["effort"] = effort
         task["review_status"] = None
         self.put("task", task)
         self.event("AgentRunStarted", "agent_run", run["id"], task.get("project_id"), {"title": task["title"], "agent": runtime.label})
@@ -1122,7 +1142,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             raise ValueError("Agent 回复后才能接着说")
         if not any(r["task_id"] == task["id"] for r in self.all("agent_run")):
             raise ValueError("请先派出这个任务")
-        return self.start_agent({"task_id": task["id"], "message": text, "runtime": p.get("runtime"), **({"model": p["model"]} if "model" in p else {})})
+        return self.start_agent({"task_id": task["id"], "message": text,
+                                 **{k: p[k] for k in ("runtime", "model", "effort") if k in p}})
 
     @staticmethod
     def _workspace_snapshot(workspace: Path) -> dict[str, tuple[int, int]]:
@@ -1229,8 +1250,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
 
         log = lambda text: self._agent_log(run_id, text)
         live = lambda entries: self._agent_transcript(run_id, entries)
-        model = run.get("model") or ""
-        outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(), external_id, rerun, remember, session=session, on_transcript=live, model=model, keep_session=True)
+        options = {"on_transcript": live, "model": run.get("model") or "", "keep_session": True}
+        if run.get("effort"):
+            options["effort"] = run["effort"]
+        outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(),
+                              external_id, rerun, remember, session=session, **options)
         if (session and not run.get("mission_id") and not outcome.succeeded and not outcome.incomplete
                 and not outcome.transcript and not outcome.detached):
             with self.lock:
@@ -1241,7 +1265,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                     self.put("agent_run", current)
             if retry:
                 log("原会话无法续接，已开新会话并附上之前的对话")
-                outcome = runtime.run(executable, fallback_prompt, Path(run["workspace_path"]), started, log, self._settings(), "", False, remember, on_transcript=live, model=model, keep_session=True)
+                outcome = runtime.run(executable, fallback_prompt, Path(run["workspace_path"]), started, log,
+                                      self._settings(), "", False, remember, **options)
         with self.lock:
             self._processes.pop(run_id, None)
             self._log_flushed.pop(run_id, None)
@@ -1515,7 +1540,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             executable = r.command_path(settings)
             agents.append({"id": r.id, "label": r.label, "setting": r.setting, "binary": r.binary,
                            "sandboxed": r.sandboxed, "remote": r.remote, "available": bool(executable),
-                           "resumable": r.resumable, "model_select": bool(r.model_flag),
+                           "resumable": r.resumable, "model_select": bool(r.model_flag), "efforts": list(r.efforts),
                            "stamp": command_stamp(executable)})
         return {"codex_available": next(a["available"] for a in agents if a["id"] == "codex"), "agents": agents}
 

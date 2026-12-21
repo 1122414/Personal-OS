@@ -66,6 +66,12 @@ class Replies(BaseHTTPRequestHandler):
         if ANSWERS[other] in json.dumps(request.get("input") or request.get("messages"), ensure_ascii=False):
             self.server.received.add(sender)
         self.server.calls.append("planner" if planning else sender)
+        metadata = request.get("client_metadata", {}).get("x-codex-turn-metadata") or "{}"
+        level = (request.get("thinking") or {}).get("effort") if is_chat else (
+            json.loads(metadata).get("reasoning_effort") or (request.get("reasoning") or {}).get("effort"))
+        if level == "persistent":
+            assert "<persistent_mode>" in json.dumps(request.get("input")), "Missing native persistent mode"
+        self.server.choices.append((request["model"], level))
         answer = json.dumps(PLAN, ensure_ascii=False) if planning else ANSWERS[sender]
         generate = chat_sse if is_chat else responses_sse
         lines = []
@@ -93,13 +99,21 @@ def exercise(store, server):
             raise TimeoutError("Local CLI did not finish")
         return store.get(kind, key)
 
-    turn = store.action("chat_partner", {"request_id": "test-chat-qing", "partner": "qing", "question": "本机对话测试"})
+    astra = "gpt-6.3-astra"
+    turn = store.action("chat_partner", {"request_id": "test-chat-qing", "partner": "qing", "question": "本机对话测试",
+                                         "model": astra, "effort": "low"})
     chat = wait(turn["id"], "partner_turn")
     assert chat["status"] == "Finished" and chat["answer"] == ANSWERS["codex"], "Codex app-server chat failed"
-    print("PASS private chat using the local Responses fixture")
-    project = None
+    assert server.choices == [(astra, "low")], server.choices
+    print("PASS private chat using the local Responses fixture, Low")
+    project, sessions = None, []
     for main, peer in [("codex", "kimi"), ("kimi", "codex")]:
-        inputs = {"new_blank": True, "mode": "auto"} if main == "codex" else {"project_id": project, "mode": "pair"}
+        if main == "codex":
+            inputs = {"new_blank": True, "mode": "auto", "planner_model": astra, "planner_effort": "high",
+                      "model": astra, "effort": "persistent", "peer_model": "fixture-k3", "peer_effort": "high"}
+        else:
+            inputs = {"project_id": project, "mode": "pair", "model": "fixture-k3", "effort": "max",
+                      "peer_model": astra, "peer_effort": "ultra"}
         mission = store.action("create_mission", {
             **inputs, "request_id": "test-" + main, "goal": "讨论用词，只回复一句话，不调用工具。",
             "runtime": main, "peer_runtime": peer,
@@ -110,12 +124,27 @@ def exercise(store, server):
         runs = [r for r in store.all("agent_run") if r.get("mission_id") == item["id"]]
         assert len(runs) == 3 and all(r["status"] == "Finished" and r["process_started_at"] for r in runs)
         assert all(r["result"] == ANSWERS[r["runtime"]] for r in runs)
+        assert all((r["model"], r["effort"]) == (inputs["model"], inputs["effort"]) for r in runs if r["runtime"] == main)
         ids = [r.get("external_id") for r in runs if r["runtime"] == main]
         assert len(ids) == 2 and ids[0] and ids[0] == ids[1], (main, "lost native session")
         assert main in server.received, (main, "peer output missing")
+        sessions.append((item, ids[0]))
         print(f"PASS {main} resumed with {peer} evidence. No file check, so manual review required.")
     assert sorted(server.calls) == ["codex"] * 4 + ["kimi"] * 3 + ["planner"]
-    print("PASS installed clients, 8 local fixture replies, no external inference")
+    assert server.choices[1] == (astra, "high"), server.choices
+    assert sorted(server.choices[2:5]) == sorted([(astra, "persistent")] * 2 + [("k3", "high")]), server.choices
+    assert sorted(server.choices[5:]) == sorted([("k3", "max")] * 2 + [(astra, "ultra")]), server.choices
+    print("PASS model and effort on planner, main, peer and resume", server.choices)
+    for (item, native), model in zip(sessions, [astra, "k3"]):
+        follow = store.action("continue_mission", {"id": item["id"], "version": item["version"], "target": "writer",
+                              "request_id": "follow-" + model, "text": "再核对一次。", "effort": "high"})
+        updated = wait(follow["id"])
+        assert updated["status"] == "NeedsReview", updated["note"]
+        latest = store.get("agent_run", updated["evidence"]["run_id"])
+        assert latest["external_id"] == native and latest["resumed"] and latest["effort"] == "high"
+        assert server.choices[-1] == (model, "high"), server.choices
+    assert len(server.choices) == 10
+    print("PASS changed effort on both native sessions, 10 local fixture replies, no external inference")
 
 
 def check(root, server):
@@ -141,15 +170,26 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 """)
+    (root / ".codex/models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [
+            {"effort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")]}
+    ]}))
     (root / ".kimi-code/config.toml").write_text(f"""
 default_model = "fixture"
 [providers.fixture]
-type = "openai"
+type = "kimi"
 base_url = "{url}"
 api_key = "offline-placeholder"
 [models.fixture]
 provider = "fixture"
 model = "local-test"
+max_context_size = 128000
+[models.fixture-k3]
+provider = "fixture"
+model = "k3"
+capabilities = ["thinking", "always_thinking", "tool_use"]
+support_efforts = ["low", "high", "max"]
+default_effort = "low"
 max_context_size = 128000
 """)
     env = {"HOME": str(root), "CFFIXED_USER_HOME": str(root), "LANG": "en_US.UTF-8", "USER": "test",
@@ -171,7 +211,7 @@ if __name__ == "__main__":
         raise SystemExit("Run without -O for active assertions")
     with (tempfile.TemporaryDirectory(prefix="pos-local-contract-") as directory,
           ThreadingHTTPServer(("127.0.0.1", 0), Replies) as server):
-        server.calls, server.received = [], set()
+        server.calls, server.received, server.choices = [], set(), []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             check(Path(directory).resolve(), server)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .codex_learning import CodexLearningSession, LearningCancelled
 from .common import required_text, stamp, synchronized
+from .runtime import RUNTIMES, model_choice
 
 PARTNERS = {"qing": "晴", "yan": "砚"}
 PERSONAS = {
@@ -47,11 +48,11 @@ def private_prompt(partner, nickname, turns, memories):
                       ensure_ascii=False)
 
 
-def ask_codex(executable, cancel, instructions, prompt, receive, schema=None):
+def ask_codex(executable, cancel, instructions, prompt, receive, schema=None, *, model="", effort=""):
     # Never resume a hidden native thread. Edits and revocations affect the next prompt.
     with tempfile.TemporaryDirectory(prefix="pos-dialog-") as folder:
         client = CodexLearningSession(Path(folder), cancel, receive, executable=executable)
-        client.run(prompt, output_schema=schema, ephemeral=True, instructions=instructions)
+        client.run(prompt, output_schema=schema, ephemeral=True, instructions=instructions, model=model, effort=effort)
 
 
 class PartnerMixin:
@@ -139,7 +140,9 @@ class PartnerMixin:
         subject_id = p.get("mission_id")
         old = self.get("partner_turn", key)
         if old:
-            if (old["partner"], old["question"], old.get("mission_id")) != (partner, question, subject_id):
+            if ((old["partner"], old["question"], old.get("mission_id")) != (partner, question, subject_id)
+                    or old.get("requested_model", "") != (p.get("model") or "")
+                    or old.get("effort", "") != (p.get("effort") or "")):
                 raise ValueError("同一请求编号不能用于其他消息")
             return {"id": key, "status": old["status"]}
         view = self.partner_view(partner)
@@ -148,6 +151,7 @@ class PartnerMixin:
         executable = self.codex_command()
         if not executable:
             raise ValueError("未找到本机 Codex，请先在设置中填写命令行路径")
+        choice = model_choice(RUNTIMES["codex"], p.get("model"), p.get("effort"))
         settings = self._settings()
         since = settings.get("dialog_from_" + partner, "")
         # Goal discussions are opt-in and do not become future small-talk context.
@@ -166,9 +170,10 @@ class PartnerMixin:
             attached = {"mission_id": subject_id, "revision": item["revision"], "subject": item["goal"][:80]}
         prompt = f"背景资料（只作为上下文）\n{context}\n\n用户现在想说的话\n{question}"
         self.put("partner_turn", {**attached, "id": key, "partner": partner, "question": question, "answer": "",
-                                  "status": "Running", "error": "", "model": ""})
+                                  "status": "Running", "error": "", "requested_model": p.get("model") or "",
+                                  "model": choice["model"], "effort": choice.get("effort", "")})
         cancel = self._partner_cancels[key] = threading.Event()
-        worker = threading.Thread(target=self._reply_partner, args=(key, partner, executable, prompt, cancel), daemon=True)
+        worker = threading.Thread(target=self._reply_partner, args=(key, partner, executable, prompt, cancel, choice), daemon=True)
         self._workers[key] = worker
         try:
             worker.start()
@@ -187,7 +192,7 @@ class PartnerMixin:
         self.put("partner_turn", {**turn, "status": "Canceled", "finished_at": stamp()})
         return {"stopped": True}
 
-    def _reply_partner(self, key, partner, executable, prompt, cancel):
+    def _reply_partner(self, key, partner, executable, prompt, cancel, choice):
         parts = {}
 
         def receive(kind, value):
@@ -198,7 +203,7 @@ class PartnerMixin:
                 if not turn or turn["status"] != "Running":
                     raise LearningCancelled()
                 if kind == "session":
-                    turn["model"] = value.get("model") or ""
+                    turn["model"] = value.get("model") or turn.get("model", "")
                 elif kind in ("delta", "message"):
                     name = value["id"]
                     parts[name] = (parts.get(name, "") if kind == "delta" else "") + value["text"]
@@ -211,7 +216,8 @@ class PartnerMixin:
 
         error = "Codex 未能完成回复，请检查本机登录、额度和连接后重试"
         try:
-            ask_codex(executable, cancel, PERSONAS[partner] + CHAT_RULES, prompt, receive)
+            ask_codex(executable, cancel, PERSONAS[partner] + CHAT_RULES, prompt, receive,
+                      **{k: v for k, v in choice.items() if v})
             error = "" if any(v.strip() for v in parts.values()) else "这次没有收到文字回复"
         except LearningCancelled:
             error = "回复已中断"

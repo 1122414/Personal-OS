@@ -58,9 +58,11 @@ class LocalRuntime(Runtime):
         self.role = role
         self.scenario = scenario
         self.invocations = []
+        self.choices = []
 
-    def turn_command(self, executable, workspace, output, prompt, session="", model="", keep_session=False):
+    def turn_command(self, executable, workspace, output, prompt, session="", model="", keep_session=False, effort=""):
         self.invocations.append((workspace, prompt, session))
+        self.choices.append((model, effort))
         return [executable, "-I", "-c", STUB, self.role, self.scenario, session]
 
     def progress(self, line, state):
@@ -394,6 +396,42 @@ class MissionTests(unittest.TestCase):
             inventory(root)
         with self.assertRaises(ValueError):
             self.change("accept", m, digest=m["evidence"]["digest"])
+
+    def test_explicit_models_survive_quick_dispatch_and_per_session_changes_do_not_edit_the_profile(self):
+        for runtime in (self.writer, self.peer):
+            runtime.model_flag, runtime.efforts = "--model", ("low", "high")
+        with patch.object(Store, "codex_command", return_value="/test"), patch("server.missions.ask_codex") as ask:
+            def choose(exe, cancel, rules, prompt, receive, schema, **settings):
+                self.assertEqual(settings, {"model": "planner"})
+                receive("message", {"id": "1", "text": json.dumps(
+                    {"strategy": "pair", "reason": "test", "peer_assignment": "test"})})
+            ask.side_effect = choose
+            first = self.wait(self.create(mode="auto", peer_runtime=self.peer.id, remember_routes=True,
+                                          planner_model="planner", model="primary", effort="high",
+                                          peer_model="secondary", peer_effort="low")["id"])
+            self.assertEqual(first["status"], "Ready", first["note"])
+            profile = self.store.get("project", self.project["id"])["dispatch_profile"]
+            quick = {"project_id": self.project["id"], "goal": "again", "request_id": "quick-options",
+                     "profile_version": profile["version"]}
+            with self.assertRaises(ValueError):
+                self.store.action("create_mission", {**quick, "effort": "low"})
+            again = self.wait(self.store.action("create_mission", quick)["id"])
+            self.assertEqual(again["routes"], first["routes"])
+            self.assertEqual(self.writer.choices, [("primary", "high")] * 4)
+            self.assertEqual(self.peer.choices, [("secondary", "low")] * 2)
+            self.assertEqual(ask.call_count, 2)
+        with self.assertRaises(ValueError):
+            self.change("continue", first, target="writer", text="more", request_id="wrong-1", effort="max")
+        self.change("continue", first, target="writer", text="more", request_id="switch-1", effort="low")
+        changed = self.wait(first["id"])
+        self.assertEqual(changed["routes"]["writer"]["effort"], "low")
+        self.assertEqual(self.writer.choices[-1], ("primary", "low"))
+        self.assertEqual(self.writer.invocations[-1][2], "native-writer")
+        self.assertEqual(self.store.get("project", self.project["id"])["dispatch_profile"], profile)
+        self.change("continue", changed, target="writer", text="more", request_id="switch-2", model="new")
+        self.wait(first["id"])
+        self.assertEqual(self.writer.choices[-1], ("new", ""))
+        self.assertEqual(self.writer.invocations[-1][2], "")
 
     def test_auto_planner_cannot_change_contract_or_credentials(self):
         with patch.object(Store, "codex_command", return_value="/test"), patch("server.missions.ask_codex") as ask:

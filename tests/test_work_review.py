@@ -50,7 +50,8 @@ class WorkReviewTests(unittest.TestCase):
         return self.store.get("project", self.project).get("dispatch_profile")
 
     def test_trial_has_separate_candidate_and_adoption_requires_verified_deliveries_and_rollback(self):
-        parent = self.baseline()
+        self.writer.model_flag, self.writer.efforts = "--model", ("low", "high")
+        parent = self.baseline(model="writer", effort="high")
         old = self.profile()
         self.assertEqual(self.store.state()["work_review"]["suggestions"][0]["id"], parent["id"])
         with self.assertRaises(ValueError):
@@ -61,6 +62,7 @@ class WorkReviewTests(unittest.TestCase):
         self.assertEqual(candidate["status"], "Ready")
         self.assertNotEqual(parent["work_path"], candidate["work_path"])
         self.assertEqual(candidate["checks"], parent["checks"])
+        self.assertEqual(self.writer.choices, [("writer", "high")] * 3)
         self.assertEqual((parent["calls"], candidate["calls"]), (3, 1))
         self.assertEqual(self.profile(), old)
         with self.assertRaises(ValueError):
@@ -73,6 +75,7 @@ class WorkReviewTests(unittest.TestCase):
             self.action("adopt_trial", accepted, confirmed=False)
         self.action("adopt_trial", accepted)
         self.assertEqual(self.profile()["selection"]["mode"], "single")
+        self.assertEqual(self.profile()["selection"]["effort"], "high")
         self.assertEqual(self.store.get("mission", parent["id"]), parent)
         report = self.store.state()["work_review"]
         self.assertEqual((report["total"], report["accepted"], len(report["trials"])), (1, 1, 1))
