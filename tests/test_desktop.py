@@ -80,7 +80,7 @@ class DesktopTests(unittest.TestCase):
             finally:
                 conn.close()
 
-        for path in ("/", "/api/state", "/api/partners/qing", "/api/report_index"):
+        for path in ("/", "/api/state", "/api/partners/qing", "/api/report_index", "/api/sources"):
             self.assertEqual(request(path)[0], 403)
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"})[0], 403)
         self.assertEqual(request("/", **{"X-Personal-OS-Session": "wrong"})[0], 403)
@@ -110,6 +110,22 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(json.loads(response)["reports"], ["sample"])
             scan.assert_called_once()
         self.assertEqual(request("/api/partners/qing", **auth, Origin="http://127.0.0.1:4444")[0], 403)
+        self.assertEqual(request("/api/sources", **auth, Origin="http://127.0.0.1:4444")[0], 403)
+        for query in ("page=-1", "page=oops", "scope=unknown"):
+            self.assertEqual(request("/api/sources?" + query, **auth)[0], 400)
+        with store.atomic():
+            for i in range(26):
+                store.put("intelligence_item", {"channel_id": "books", "title": str(i)})
+            store.put("intelligence_item", {"channel_id": "books", "feedback": "ignore"})
+            store.put("intelligence_item", {"source_kind": "workbuddy", "content": "private-session-body"})
+        self.assertNotIn(b"private-session-body", request("/api/state", **desk)[1])
+        first, last = [json.loads(request(f"/api/sources?channel=books&page={i}", **auth)[1]) for i in (0, 1)]
+        self.assertTrue(first["more"])
+        self.assertFalse(last["more"])
+        self.assertEqual((len(first["items"]), len(last["items"])), (25, 1))
+        self.assertEqual(len({i["id"] for i in first["items"] + last["items"]}), 26)
+        self.assertNotIn(b"private-session-body", request("/api/sources", **auth)[1])
+        self.assertIn(b"private-session-body", request("/api/sources?scope=workbuddy", **auth)[1])
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"}, **auth)[0], 200)
         self.assertEqual(request("/mcp", {}, **auth)[0], 403)
         self.assertEqual(request("/api/action/save_assistant_settings", {"api_key": ""}, **auth)[0], 400)

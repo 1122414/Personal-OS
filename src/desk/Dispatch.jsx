@@ -106,7 +106,8 @@ export default function Dispatch() {
       ...(mode === 'team' ? { members: members.map(({ kind, runtime, model, effort, assignment }) =>
         ({ kind, runtime, model, effort, assignment: assignment.trim() })) } : {}),
       ...(standalone ? { standalone: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
-      todo_id: args?.todo?.id, reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(dual ? { peer_runtime: peer } : {}) }
+      todo_id: args?.todo?.id, record_id: args?.recordId, intelligence_id: args?.intelligenceId,
+      reference_ids: refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(dual ? { peer_runtime: peer } : {}) }
     const body = JSON.stringify(payload)
     if (request.current.body !== body) request.current = { id: requestId(), body }
     inFlight.current = true; setBusy(true)

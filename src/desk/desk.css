@@ -1,15 +1,14 @@
-/* The desktop workbench has its own reading surface. Existing themes stay in the classic pages. */
-.app-shell.studio-shell {
+/* All workbench tools inherit their colors and typography from this surface. */
+.studio-shell {
   --ink:#1d2e30;--muted:#5a696b;--accent:#17565c;--accent-strong:#0f4349;--accent-soft:#dfebe9;
   --surface:#fff;--surface-strong:#fff;--surface-soft:#f4f7f5;--border:#dfe5e3;--rail:#f4f6f4;
   --paper:#fff;--hover:#edf3f1;--hint:#f0f7f5;--line:#e6ebe9;--warm:#af4e23;--teal:#117768;
   --shadow:0 16px 55px #243f4620;--panel-radius:12px;--font-display:'Songti SC',STSong,serif;
   --font-body:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB',sans-serif;
   --row:60px;--side:clamp(218px,18.54vw,268px);--pad:clamp(22px,3vw,48px);
-  width:100%;height:100%;min-height:0;min-width:0;overflow:hidden;background:var(--paper);
+  display:flex;color-scheme:light;width:100%;height:100dvh;min-height:0;min-width:0;overflow:hidden;background:var(--paper);
   font:14px/1.55 var(--font-body);color:var(--ink);-webkit-font-smoothing:antialiased
 }
-.studio-shell.app-shell::before,.studio-shell.app-shell::after{display:none}
 .s-desk,.s-stage,.s-rail,.s-pane,.s-columns,.s-column-list,.s-column-main,.s-index,.s-chat,.s-scroll,.s-panes{
   min-width:0;min-height:0
 }
@@ -61,7 +60,7 @@
 .s-tip p{margin:9px 0 12px}
 .s-stage,.s-rail,.s-index,.s-column-list,.s-column-main,.s-pane,.s-chat{display:flex;flex-direction:column}
 .s-stage,.s-index,.s-column-main,.s-chat,.s-scroll{flex:1}
-.s-rail{flex:0 0 var(--side);background:var(--rail);border-right:1px solid var(--border);padding:0 13px;user-select:none}
+.s-rail{flex:0 0 var(--side);background:color-mix(in srgb,var(--rail) var(--rail-tint,92%),var(--paper));border-right:1px solid var(--border);padding:0 13px;user-select:none}
 .s-brand{height:51px;padding:3px 2px 0 11px;flex:none}
 .s-brand>span{font-size:14px;letter-spacing:.01em;font-weight:600;color:var(--muted)}
 .s-people{display:grid;grid-template-columns:1fr 1fr;position:relative;margin:4px 0 26px;gap:18px}
@@ -364,11 +363,6 @@
 .s-house nav button{min-height:36px;font-size:14px;border-bottom:2px solid transparent}
 .s-house nav button[aria-pressed=true]{color:var(--accent);border-color:currentColor;font-weight:600}
 .s-house .s-actions{gap:16px 32px;justify-content:center;flex-wrap:wrap}
-.s-desk .s-guest{width:100%;height:100%;max-width:none;max-height:none;background:var(--paper);color:var(--ink);margin:0;padding:0;border:0}
-.s-guest[open]{display:flex;flex-direction:column}
-.s-guest header{padding:9px clamp(14px,3vw,34px);font-size:13px;color:var(--muted);border-bottom:1px solid var(--line)}
-.s-guest iframe{display:block;flex:1;min-height:0;border:0;width:100%}
-.s-guest>p{padding:36px}
 @media(max-width:600px){
   .s-house{gap:22px;padding:0}
   .s-house img{aspect-ratio:1.42}
@@ -410,7 +404,7 @@
   .s-pane-footer .s-row{margin-bottom:5px}
 }
 @media(max-width:900px){
-  .app-shell.studio-shell{--row:54px;--pad:21px}
+  .studio-shell{--row:54px;--pad:21px}
   .s-rail{position:absolute;z-index:25;inset:0 auto 0 0;width:250px;transform:translateX(-100%);visibility:hidden}
   .s-rail.shown{transform:translateX(0);visibility:visible}
   .s-desk .s-shade{display:block;position:absolute;z-index:20;inset:0;background:#15393d46}
@@ -486,17 +480,28 @@
   .s-desk *{animation:none!important;transition:none!important}
 }
 @media(prefers-color-scheme:dark){
-  .app-shell.studio-shell{
+.studio-shell[data-appearance="system"]{
     color-scheme:dark;--paper:#172122;--ink:#e1ece9;--muted:#a4b4b2;--rail:#121c1d;--border:#36484a;
     --line:#2f3b3b;--hover:#243434;--accent:#8cd2cb;--accent-soft:#25403f;--hint:#203331;
     --warm:#e98655;--teal:#338f80;--surface:#172122;--surface-strong:#243233;--surface-soft:#1c2a2a
   }
-  .s-desk .s-btn.primary,.s-editor .s-tool:not(:disabled){color:#112f31}
-  .s-desk .s-btn.primary:hover:not(:disabled){color:#fff}
-  .s-tabs,.s-compact-tabs{background:#223132}
-  .s-start,.s-editor{border-color:var(--border)}
-  .s-people i{background:#75c9ac}
+  .studio-shell[data-appearance="system"] .s-desk .s-btn.primary,.studio-shell[data-appearance="system"] .s-editor .s-tool:not(:disabled){color:#112f31}
+  .studio-shell[data-appearance="system"] .s-desk .s-btn.primary:hover:not(:disabled){color:#fff}
+  .studio-shell[data-appearance="system"] .s-tabs,.studio-shell[data-appearance="system"] .s-compact-tabs{background:#223132}
+  .studio-shell[data-appearance="system"] .s-start,.studio-shell[data-appearance="system"] .s-editor{border-color:var(--border)}
+  .studio-shell[data-appearance="system"] .s-people i{background:#75c9ac}
 }
+.studio-shell[data-appearance="night"]{
+    color-scheme:dark;--paper:#172122;--ink:#e1ece9;--muted:#a4b4b2;--rail:#121c1d;--border:#36484a;
+    --line:#2f3b3b;--hover:#243434;--accent:#8cd2cb;--accent-soft:#25403f;--hint:#203331;
+    --warm:#e98655;--teal:#338f80;--surface:#172122;--surface-strong:#243233;--surface-soft:#1c2a2a
+  }
+  .studio-shell[data-appearance="night"] .s-desk .s-btn.primary,.studio-shell[data-appearance="night"] .s-editor .s-tool:not(:disabled){color:#112f31}
+  .studio-shell[data-appearance="night"] .s-desk .s-btn.primary:hover:not(:disabled){color:#fff}
+  .studio-shell[data-appearance="night"] .s-tabs,.studio-shell[data-appearance="night"] .s-compact-tabs{background:#223132}
+  .studio-shell[data-appearance="night"] .s-start,.studio-shell[data-appearance="night"] .s-editor{border-color:var(--border)}
+  .studio-shell[data-appearance="night"] .s-people i{background:#75c9ac}
+.studio-shell[data-appearance="afternoon"]{--paper:#fffdf6;--rail:#f5f2e9;--surface:#fffdf6;--surface-soft:#f6f4ed;--hover:#f3efe3;--line:#ebe6d9}
 
 /* An inline receipt belongs to its conversation, even after handoff. */
 .s-desk .s-chat-mode{flex:none;padding-left:0;border:0;background-color:transparent;color:var(--accent);font-weight:600}

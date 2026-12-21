@@ -3,7 +3,7 @@ import { people, requestId } from './layout'
 import { useFileInput } from './Attachments'
 import { fileMessage } from './fileInputs'
 
-const art = import.meta.glob('../private-theme/{Guest,Lounge,House,House-Night,Qing-Room,Qing-Yan,Studio-Day,Studio-Evening,Yan-Room}.png', { eager: true, query: '?url', import: 'default' })
+const art = import.meta.glob('../private-theme/{Lounge,House,House-Night,Qing-Room,Qing-Yan,Studio-Day,Studio-Evening,Yan-Room}.png', { eager: true, query: '?url', import: 'default' })
 export const images = Object.fromEntries(Object.entries(art).map(([path, url]) => [path.split('/').at(-1).slice(0, -4), url]))
 export const DeskContext = createContext(null)
 export const useDesk = () => useContext(DeskContext)
@@ -18,7 +18,7 @@ const icons = {
   split: 'M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2ZM12 4v16',
   hide: 'M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2ZM9 4v16',
   plus: 'M4 12h16M12 4v16', close: 'm5 5 14 14M19 5 5 19', right: 'm9 5 7 7-7 7',
-  left: 'm15 5-7 7 7 7', down: 'm5 9 7 7 7-7', arrow: 'M3 12h17m-7-7 7 7-7 7',
+  left: 'm15 5-7 7 7 7', up: 'm5 15 7-7 7 7', down: 'm5 9 7 7 7-7', arrow: 'M3 12h17m-7-7 7 7-7 7',
   send: 'M12 20V4m-7 7 7-7 7 7', external: 'M6 18 18 6M8 6h10v10', check: 'm5 12 4 4L19 6',
   lock: 'M6 10h12a1 1 0 011 1v8a1 1 0 01-1 1H6a1 1 0 01-1-1v-8a1 1 0 011-1ZM8 10V7a4 4 0 018 0v3m-4 4v2',
   search: 'M17 10a7 7 0 11-14 0 7 7 0 1114 0Zm-2 5 6 6',

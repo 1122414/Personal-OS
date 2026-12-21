@@ -9,21 +9,17 @@ import { CardRules, CardsTab } from '../learning/Cards.jsx'
 import { todayCards } from '../learning/cards.js'
 import { useLearningDetail, useLearningDraft } from '../learning/useLearningWorkspace.js'
 
-function TopicWorkspace({ topic, data, run, navigate }) {
+function TopicWorkspace({ topic, data, run, navigate, anchor }) {
   const { detail, error, reload } = useLearningDetail(topic.id)
   const draft = useLearningDraft(topic.id, run, reload, detail?.materials)
-  const [tab, setTab] = useState(() => window.location.hash.split('/')[2] ? 'chat' : 'cards')
+  const [tab, setTab] = useState(() => anchor ? 'chat' : 'cards')
   const [editing, setEditing] = useState(false)
   const current = detail?.topic?.updated_at > topic.updated_at ? detail.topic : topic
   const hasRelated = !!detail?.related_records?.length
 
   useEffect(() => {
-    function navigateMessage() {
-      if (window.location.hash.split('/')[2]) setTab('chat')
-    }
-    window.addEventListener('hashchange', navigateMessage)
-    return () => window.removeEventListener('hashchange', navigateMessage)
-  }, [])
+    if (anchor) setTab('chat')
+  }, [anchor])
 
   async function changeMode(mode) {
     if (await run('update_learning_topic', { id: current.id, expected_updated_at: current.updated_at, mode })) await reload()
@@ -37,7 +33,7 @@ function TopicWorkspace({ topic, data, run, navigate }) {
   } else if (detail && tab === 'chat') {
     content = (
       <div className={hasRelated ? 'conversation-layout has-related' : 'conversation-layout'}>
-        <Conversation topic={current} detail={detail} run={run} reload={reload} draft={draft} settings={data.settings} />
+        <Conversation anchor={anchor} topic={current} detail={detail} run={run} reload={reload} draft={draft} settings={data.settings} />
         {hasRelated && (
           <aside className="chat-related">
             <RelatedRecords detail={detail} data={data} run={run} reload={reload} topicId={topic.id} />
@@ -86,12 +82,12 @@ function cardSummary(topic, data) {
   return `${cards.length} 张卡片${due ? `，今天 ${due} 张` : ''}${push}`
 }
 
-export default function Learning({ data, run, focus, navigate }) {
+export default function Learning({ data, run, focus, navigate, anchor }) {
   const [creating, setCreating] = useState(false)
   const topic = data.learning_topics.find(item => item.id === focus)
   return (
     <div className="page learning-page">
-      {topic ? <TopicWorkspace key={topic.id} topic={topic} data={data} run={run} navigate={navigate} /> : (
+      {topic ? <TopicWorkspace key={topic.id} anchor={anchor} topic={topic} data={data} run={run} navigate={navigate} /> : (
         <>
           <div className="page-toolbar">
             <span>随时回来，接着上次继续。</span>

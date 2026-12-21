@@ -210,7 +210,7 @@ function Pane({ task, single }) {
     </div>
     <footer className="s-pane-footer">
       <div className="s-row s-muted"><span><I name="lock" size={14}/>{mission ? (task.role === 'writer' ? (mission.standalone ? '独立任务目录' : '项目副本') : '独立分析副本') : '原工作目录'} · {labels[mission?.status || task.status]}</span>
-        {mission ? <Control compact mission={mission}/> : <button className="s-link" onClick={() => navigate('tasks', task.id)}>原任务<I name="right" size={13}/></button>}
+        {mission ? <Control compact mission={mission}/> : <button className="s-link" onClick={() => navigate('tasks', task.id)}>任务详情<I name="right" size={13}/></button>}
       </div>
       {blocked && !!(draft.text.trim() || draft.files.length) && (live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <small role="status" className="s-draft-note">草稿还没发出。等本轮结束，再按回车发送。</small>}

@@ -192,6 +192,21 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(len(self.store.state()["projects"]), 1)
         self.assertFalse(self.store.get("todo", todo["id"]).get("done_at"))
 
+    def test_shelf_link_stays_local_and_rejects_ambiguous_or_missing_sources(self):
+        record = self.store.action("create_record", {"title": "仅本地", "content": "隐藏的原始笔记"})
+        options = {"standalone": True, "project_id": None, "record_id": record["id"]}
+        with self.assertRaisesRegex(ValueError, "只能关联一个来源"):
+            self.create(**options, intelligence_id="other")
+        with self.assertRaisesRegex(ValueError, "对象不存在"):
+            self.create(record_id="unknown")
+        result = self.wait(self.create(**options)["id"])
+        self.assertEqual(result["record_id"], record["id"])
+        self.assertEqual(result["status"], "Ready", result["note"])
+        self.assertNotIn(record["content"], str(self.writer.invocations))
+        self.assertIn(result["id"], [m["id"] for m in self.store.state()["missions"] if m.get("record_id") == record["id"]])
+        self.assertNotIn(record["content"], json.dumps(result, ensure_ascii=False))
+        self.assertEqual(self.create(**options)["id"], result["id"])
+
     def test_standalone_rejects_conflicting_project_inputs(self):
         todo = self.store.action("create_todo", {"title": "原项目", "project_id": self.project["id"]})
         for extra in ({"project_id": self.project["id"]}, {"new_blank": True}, {"remember_routes": True},

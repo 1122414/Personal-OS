@@ -94,7 +94,7 @@ function LearningMessage({ message, run, reload }) {
   )
 }
 
-export default function Conversation({ topic, detail, run, reload, draft, settings }) {
+export default function Conversation({ topic, detail, run, reload, draft, settings, anchor }) {
   const end = useRef(null)
   const composer = useRef(null)
   const [follow, setFollow] = useState(true)
@@ -109,17 +109,14 @@ export default function Conversation({ topic, detail, run, reload, draft, settin
   }, [messageLengths, follow])
 
   useEffect(() => {
-    function jump() {
-      const messageId = window.location.hash.split('/')[2]
-      if (messageId && messageId !== 'chat') {
-        setFollow(false)
-        document.getElementById('message-' + messageId)?.scrollIntoView({ block: 'center' })
-      }
-    }
-    jump()
-    window.addEventListener('hashchange', jump)
-    return () => window.removeEventListener('hashchange', jump)
-  }, [detail.messages.length])
+    if (!anchor || anchor === 'chat') return
+    const message = document.getElementById('message-' + anchor)
+    if (!message) return
+    setFollow(false)
+    message.setAttribute('data-cited', '')
+    message.scrollIntoView({ block: 'center' })
+    return () => message.removeAttribute('data-cited')
+  }, [anchor])
 
   async function send() {
     if (!active && await draft.send(choice)) setFollow(true)

@@ -5,6 +5,8 @@ import Companion from './Companion'
 import Dispatch from './Dispatch'
 import { Handoff, Overview, Sessions } from './Sessions'
 import { HomeBase, Library, Projects, Settings, Todos } from './Sections'
+import Queue from './Queue'
+import { ungrouped } from './routes'
 
 const sections = { work: '工作台', todos: '待办', projects: '项目', library: '资料库', home: '晴砚居', settings: '设置' }
 const primary = [['work', 'desk'], ['todos', 'todo'], ['projects', 'folder'], ['library', 'library']]
@@ -61,14 +63,14 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
       </div>)}
         {!items.length && <div className="s-quiet">{search ? '未找到匹配项' : tasks ? '还没有目标' : '还没有会话'}</div>}
       </div>
-      <button className="s-index-end" onClick={() => start()}>分派新任务<I name="right" size={13}/></button>
+      <button className="s-index-end" onClick={() => go('queue', { tool: 'tasks' })}>任务与审核<I name="right" size={13}/></button>
     </div> : <div className="s-index">
       <div className="s-scroll"><div className="s-row s-subtitle">常用项目<Tool name="plus" label="新建项目" onClick={() => open('project')}/></div>
         {data.projects.filter(p => p.status === 'Active').slice(0, 5).map(p => <button className="s-pin" key={p.id} onClick={() => go('projects', { project: p.id })}><I name="folder" size={15}/><span>{p.name}</span></button>)}
         <div className="s-row s-subtitle">今天要做<Tool name="plus" label="打开待办" onClick={() => go('todos')}/></div>
         {today.slice(0, 4).map(t => <button key={t.id} className="s-pin" onClick={() => go('todos')}><Status value="Inbox"/><span>{t.title}</span></button>)}
       </div></div>}
-    <nav className="s-foot">{themed && <button title="晴砚居" className={section === 'home' ? 'selected' : ''} onClick={() => go('home')}><I name="home"/><span>晴砚居</span><I name="external" size={14}/></button>}
+    <nav className="s-foot">{themed && <button title="晴砚居" className={section === 'home' ? 'selected' : ''} onClick={() => go('home')}><I name="home"/><span>晴砚居</span></button>}
       <button title="设置" aria-label="设置" className={section === 'settings' ? 'selected' : ''} onClick={() => go('settings')}><I name="gear"/><span>设置</span>{data.work_review?.due && (data.work_review.last || data.work_review.total > 0) && <em>回顾</em>}</button>
     </nav>
   </aside>
@@ -85,7 +87,7 @@ function Toolbar() {
   }, [menu])
   const active = index.tasks.get(layout.active)
   const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
-  const titles = { attention: '等你处理', dialog: '与' + people[who].name + '对话', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
+  const titles = { queue: '任务与审核', attention: '等你处理', dialog: '与' + people[who].name + '对话', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
   const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
   const projectName = ['dispatch', 'attention'].includes(view) ? '工作台' : current?.project_name || project?.name || '工作台'
   const panesOpen = layout.ids.length > 0
@@ -111,7 +113,7 @@ function Toolbar() {
           <button onClick={() => go('work')}>返回工作台</button>
         </div></>}
       </div>}
-      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work')}>取消</button> :
+      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work', assignment?.back)}>取消</button> :
         <button className="s-btn primary" onClick={() => start()}><I name="plus" size={16}/>新任务</button>}
     </div>
   </header>
@@ -145,8 +147,10 @@ function Attention() {
   </div></div>
 }
 
-export default function Desk({ data, run, refresh, open, navigate, focus }) {
+export default function Desk({ data, run, refresh, open, navigate, request }) {
   const index = useMemo(() => indexDesk(data), [data])
+  const direct = useMemo(() => ungrouped(data), [data])
+  const [tool, setTool] = useState(null)
   const lead = data.settings.partner_lead || 'qing'
   const saved = useMemo(() => storedLayout() || data.settings.desk_view, [])
   const initial = data.missions.find(m => decisions.includes(m.status) || live.includes(m.status)) || data.missions[0]
@@ -176,6 +180,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
 
   function go(next, options = {}) {
     setDrawer(false)
+    if (['library', 'queue', 'todos'].includes(next)) setTool({ page: options.tool, focus: options.focus, anchor: options.anchor })
     if (options.who) setWho(options.who)
     setDiscussion(next === 'dialog' ? options.discuss || null : null)
     if (options.project) setProjectId(options.project)
@@ -187,13 +192,18 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     if (next === 'sessions') setTab('sessions')
     if (next === 'attention') { setTab('tasks'); setFollowing(null) }
     if (next === 'handoff' && mission) { setTarget(mission.id); setTab('tasks') }
-    if (next === 'todos') setTodoFocus(options.todo || null)
+    if (next === 'todos') setTodoFocus(options.todo || options.focus || null)
     if (next === 'settings') setPanel(options.panel || 'partners')
+    if (next === 'queue') setTab('tasks')
     setView(next)
   }
 
   function start(options = {}) {
-    setAssignment({ ...options, origin: view === 'dispatch' ? assignment?.origin : view, lead: options.lead || (view === 'dialog' ? who : lead) })
+    const back = view === 'dispatch' ? assignment?.back : {
+      tool: tool?.page, focus: options.recordId || options.intelligenceId || options.todo?.id || tool?.focus, discuss: discussion,
+    }
+    setAssignment({ ...options, back, origin: view === 'dispatch' ? assignment?.origin : view,
+      lead: options.lead || (view === 'dialog' ? who : lead) })
     go('dispatch', { keep: true })
   }
 
@@ -218,20 +228,21 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   }
 
   useEffect(() => {
-    // Reopening the same deep link does not produce a hashchange.
-    const visit = event => {
-      if (event.detail === 'qing' || event.detail === 'yan') go('dialog', { who: event.detail })
+    if (!request) return
+    const { view: targetView, tool: page, focus } = request
+    if (targetView === 'projects') return go('projects', { project: focus })
+    if (targetView === 'settings') return go('settings', { panel: focus || 'partners' })
+    if (targetView === 'queue' && focus) {
+      const mission = index.tasks.get(focus)?.mission || index.missions.get(focus)
+      if (mission) return openMission(mission, true)
     }
-    window.addEventListener('personal-os-visit', visit)
-    return () => window.removeEventListener('personal-os-visit', visit)
-  }, [])
-
-  useEffect(() => {
-    if (!focus) return
+    if (targetView !== 'work') return go(targetView, { tool: page, focus, anchor: request.anchor })
     if (index.missions.has(focus)) openMission(index.missions.get(focus), true)
     else if (index.tasks.has(focus)) selectTask(focus)
     else if (Object.hasOwn(people, focus)) go('dialog', { who: focus })
-  }, [focus])
+    else if (focus && direct.tasks.some(t => t.id === focus)) go('queue', { tool: 'tasks', focus })
+    else go('work')
+  }, [request])
 
   useEffect(() => {
     const current = index.missions.get(following)
@@ -274,7 +285,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     return () => window.removeEventListener('keydown', keys)
   }, [section, layout.ids.length])
 
-  const context = { data, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout, discussion,
+  const context = { data, direct, tool, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout, discussion,
     sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing }
   return <DeskContext.Provider value={context}>
     <div className="s-desk">
@@ -285,14 +296,15 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
           {['welcome','dialog'].includes(view) && <Companion key={view === 'welcome' ? lead : who} />}
           {view === 'attention' && <Attention/>}
           {view === 'dispatch' && <Dispatch />}
+          {view === 'queue' && <Queue/>}
           {view === 'sessions' && <Sessions />}
           {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}
           {view === 'handoff' && mission && <Handoff key={mission.id}/>}
         </>}
-        {section === 'todos' && <Todos key={todoFocus} focus={todoFocus}/>}
+        {section === 'todos' && <Todos key={tool?.page || todoFocus} focus={todoFocus}/>}
         {section === 'projects' && <Projects/>}
         {section === 'library' && <Library/>}
-        {section === 'settings' && <Settings initial={panel}/>}
+        {section === 'settings' && <Settings panel={panel} setPanel={setPanel}/>}
         {section === 'home' && <HomeBase/>}
       </main>
     </div>

@@ -307,7 +307,15 @@ class MissionMixin:
         checks = criteria(p.get("checks", []))
         if any(c["op"] == "switch" for c in checks) and not web_helper():
             raise ValueError("当前没有可用的 WebKit 页面检查器")
-        mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project_id,
+        # A local backlink never grants the runner access to source material.
+        links = {}
+        for field, kind in (("record_id", "record"), ("intelligence_id", "intelligence_item")):
+            if p.get(field) is None:
+                continue
+            if links or trial or todo_id:
+                raise ValueError("目标只能关联一个来源")
+            links[field] = self._existing(kind, {"id": p[field]})["id"]
+        mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project_id, **links,
                    "project_name": project["name"] if project else "不关联项目", "standalone": project is None,
                    "source": source, "goal": goal, "constraints": constraints,
                    "decisions": decisions, "references": references, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,

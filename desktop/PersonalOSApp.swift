@@ -30,7 +30,6 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     private var appName: String { preview ? "Personal OS Preview" : "Personal OS" }
     private var session = ""
     private var dataRoot: URL?
-    private var invitation: HouseInvitation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
@@ -65,38 +64,6 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
         webView?.evaluateJavaScript("window.dispatchEvent(new Event('personal-os-reopen'))")
-    }
-
-    func application(_ application: NSApplication, open urls: [URL]) {
-        guard !isQuitting, let request = HouseInvitation(urls: urls, preview: preview) else { return }
-        invitation = request
-        offerVisit()
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === self.webView { offerVisit() }
-    }
-
-    private func offerVisit() {
-        guard let request = invitation, let view = webView, !view.isLoading,
-              let origin = baseURL, let url = view.url, url.scheme == origin.scheme,
-              url.host == origin.host, url.port == origin.port, url.path == "/" else { return }
-        invitation = nil
-        guard window.attachedSheet == nil else { return }
-        window.makeKeyAndOrderFront(nil)
-        let alert = NSAlert()
-        alert.messageText = "打开和\(request.name)的私聊？"
-        alert.informativeText = "外部链接申请切换到这台 Mac 的私人对话。网页收不到聊天内容，打开时也不会自动发送消息。"
-        alert.addButton(withTitle: "打开私聊")
-        alert.addButton(withTitle: "留在这里")
-        alert.beginSheetModal(for: window) { [weak self, weak view] result in
-            guard result == .alertFirstButtonReturn, let self, let view, self.webView === view,
-                  self.baseURL == origin, view.url == url, !self.isQuitting else { return }
-            view.evaluateJavaScript("""
-                location.hash = 'desk/\(request.rawValue)';
-                window.dispatchEvent(new CustomEvent('personal-os-visit', {detail:'\(request.rawValue)'}))
-                """)
-        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -461,8 +428,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             NSApp.activate(ignoringOtherApps: true)
             self?.reopenWindow()
             if taskId.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil {
-                let page = taskId.hasPrefix("mission-") ? "desk" : "tasks"
-                self?.webView?.evaluateJavaScript("location.hash = '\(page)/\(taskId)'")
+                self?.webView?.evaluateJavaScript("location.hash = 'desk/\(taskId)'")
             }
             completionHandler()
         }

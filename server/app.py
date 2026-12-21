@@ -206,6 +206,19 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 except ValueError as exc:
                     self._json(404, {"error": str(exc)})
                 return
+            if route == "/api/sources":
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台读取资料"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    page = store.source_page(query.get("scope", ["notes"])[0],
+                                             query.get("channel", [""])[0], int(query.get("page", ["0"])[0]))
+                except ValueError:
+                    self._json(400, {"error": "资料范围无效"})
+                    return
+                self._json(200, page)
+                return
             if route == "/api/assistant":
                 self._json(200, store.assistant_view())
                 return

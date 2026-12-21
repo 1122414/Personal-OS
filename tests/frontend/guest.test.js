@@ -15,7 +15,11 @@ test('guest export defaults to an independent local page without private assets,
   assert.deepEqual(publicScenes, ['Guest', 'Lounge'])
   assert.doesNotMatch(output, /<img|private-photo|private-note|<!-- scene|data:image|\/api|mcp|https?:|fetch\(|localStorage|document\.cookie|sessionStorage|XMLHttpRequest|window\.|postMessage|\.innerHTML|\.outerHTML|eval\(/)
   assert.match(output, /default-src 'none'; img-src data:; connect-src 'none'/)
-  assert.match(read('desk/GuestPreview.jsx'), /sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc=/)
+  // The shared export may run alone. The owner workbench must not mount or preload it.
+  const desk = readdirSync(new URL('../../src/desk', import.meta.url)).filter(file => /\.jsx?$/.test(file))
+  for (const file of desk) {
+    assert.doesNotMatch(read('desk/' + file), /GuestPreview|\.\.\/guest\/|guestPage|<iframe|\bGuest\b/)
+  }
 })
 
 test('guest art is limited to the two public scenes and cannot insert markup or a remote URL', () => {

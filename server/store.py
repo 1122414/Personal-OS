@@ -291,6 +291,24 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         result["daily_reports"] = (report_index if include_reports else report_overview)(result["settings"])
         return result
 
+    def source_page(self, scope: str, channel: str, page: int) -> dict[str, Any]:
+        """Read one local collection only on demand. Keep imported transcripts out of state()."""
+        if scope not in ("notes", "workbuddy") or len(channel) > 200 or not 0 <= page <= 100000:
+            raise ValueError("资料范围无效")
+        size = 25
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT data FROM objects
+                WHERE kind = 'intelligence_item'
+                  AND COALESCE(json_extract(data, '$.feedback'), '') != 'ignore'
+                  AND (COALESCE(json_extract(data, '$.source_kind'), '') = 'workbuddy') = ?
+                  AND (? = '' OR json_extract(data, '$.channel_id') = ?)
+                ORDER BY julianday(COALESCE(NULLIF(json_extract(data, '$.source_updated_at'), ''),
+                                            NULLIF(json_extract(data, '$.published_at'), ''), created_at)) DESC, id
+                LIMIT ? OFFSET ?
+            """, (scope == "workbuddy", channel, channel, size + 1, page * size)).fetchall()
+        return {"items": [json.loads(row["data"]) for row in rows[:size]], "more": len(rows) > size}
+
     def intelligence_items(self) -> list[dict[str, Any]]:
         def source_time(item):
             value = item.get("source_updated_at") or item.get("published_at") or item["created_at"]

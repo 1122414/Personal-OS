@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { action } from './api.js'
 import { Button, CollapseTitle, Empty, Modal, Panel, dateLabel, timeLabel, useCollapsed } from './ui.jsx'
 
@@ -17,11 +16,11 @@ function SessionRow({ item, onReveal }) {
 }
 
 function CommitDetail({ commit, onClose }) {
-  return createPortal(<Modal title={commit.subject} onClose={onClose}>
+  return <Modal title={commit.subject} onClose={onClose}>
     <p className="muted">{commit.project} · {commit.author} · {dateLabel(commit.at)} {timeLabel(commit.at)} · {commit.hash.slice(0, 7)}</p>
     {commit.body && <p className="commit-body">{commit.body}</p>}
     <pre className="commit-stat">{commit.stat || '没有文件改动'}</pre>
-  </Modal>, document.querySelector('.app-shell') || document.body)
+  </Modal>
 }
 
 export function LastWork({ data, run }) {

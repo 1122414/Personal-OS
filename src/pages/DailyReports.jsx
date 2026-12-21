@@ -52,7 +52,7 @@ export default function DailyReports({ data, focus, refresh, navigate }) {
         </details>
       })}
       {index.pending ? <p role="status">正在读取日报目录。如果 macOS 请求访问，请在系统提示中选择。</p> :
-        !reports.length && <Empty title="此日期还没有报告" detail="WorkBuddy 写入日期目录后会自动出现。" action={<Button onClick={() => navigate('settings')}>查看日报目录设置</Button>} />}
+        !reports.length && <Empty title="此日期还没有报告" detail="WorkBuddy 写入日期目录后会自动出现。" action={<Button onClick={() => navigate('settings', 'reports')}>查看日报目录设置</Button>} />}
     </Panel>
     <Panel className="report-reader" title={selected ? selected.title : '日报正文'} action={selected && <span className="overline">{selected.date}</span>}>
       {selected && <p className="report-provenance">本地文件 · {selected.folder}/{selected.path} · 只读<br />文件更新：{new Date(selected.modified_at).toLocaleString()}</p>}

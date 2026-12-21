@@ -27,6 +27,7 @@ function RecordDetail({ item, data, run, navigate, open }) {
   const [adding, setAdding] = useState(false)
   const [link, setLink] = useState('')
   const [stateForm, setStateForm] = useState(false)
+  const taskId = item.task_id || data.missions.find(m => m.record_id === item.id)?.id
   const materials = data.materials.filter(material => material.record_id === item.id)
   const topics = data.learning_topics.filter(topic => topic.record_ids.includes(item.id))
   async function remove() {
@@ -38,7 +39,7 @@ function RecordDetail({ item, data, run, navigate, open }) {
     <Markdown text={item.content} />
     {item.original_content !== item.content && <details className="original-record"><summary>最初记下的原文</summary><Markdown text={item.original_content} /></details>}
     <Materials items={materials} />
-    <div className="workspace-actions"><Button variant="primary" onClick={() => setNewTopic(true)}>开始讨论</Button><Button onClick={() => setAdding(!adding)}>添加资料</Button><Button onClick={async () => { const todo = item.todo_id ? { id: item.todo_id } : await run('record_to_todo', { id: item.id }); if (todo) navigate('todos', todo.id) }}>{item.todo_id ? '查看关联待办' : '转为待办'}</Button>{item.task_id ? <Button onClick={() => navigate('tasks', item.task_id)}>查看关联 Agent 任务</Button> : <Button onClick={() => open('task', { title: item.title, description: item.content, record_id: item.id })}>转为 Agent 任务</Button>}</div>
+    <div className="workspace-actions"><Button variant="primary" onClick={() => setNewTopic(true)}>开始讨论</Button><Button onClick={() => setAdding(!adding)}>添加资料</Button><Button onClick={async () => { const todo = item.todo_id ? { id: item.todo_id } : await run('record_to_todo', { id: item.id }); if (todo) navigate('todos', todo.id) }}>{item.todo_id ? '查看关联待办' : '转为待办'}</Button>{taskId ? <Button onClick={() => navigate('tasks', taskId)}>查看关联 Agent 任务</Button> : <Button onClick={() => open('task', { title: item.title, description: item.content, record_id: item.id })}>转为 Agent 任务</Button>}</div>
     {adding && <Capture recordId={item.id} run={run} onSaved={() => setAdding(false)} />}
     <section className="detail-section"><h3>关联主题</h3>{topics.map(topic => <button key={topic.id} className="mini-row" onClick={() => navigate('learning', topic.id)}>{topic.title} →</button>)}<div className="workspace-actions"><select aria-label="关联已有主题" value={link} onChange={event => setLink(event.target.value)}><option value="">选择已有主题…</option>{data.learning_topics.filter(topic => !topic.record_ids.includes(item.id)).map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}</select><Button disabled={!link} onClick={async () => { if (await run('link_record', { id: link, record_id: item.id })) setLink('') }}>关联</Button></div></section>
     <ExportNote kind="record" id={item.id} run={run} />
