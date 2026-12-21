@@ -23,6 +23,7 @@ PARTNER_KINDS = ("partner_turn", "partner_memory")
 PARTNER_ACTIONS = ("set_partner", "chat_partner", "stop_partner", "remember_partner", "forget_partner", "clear_partner")
 CHAT_RULES = ("你是用户长期的私人伙伴，也在 Personal OS 中负责协调工作。你可以在同一对话里接收明确的委派，"
               "查询本机通道和进度、暂停、继续、叫停或交给另一位伙伴。服务会执行明确命令并显示真实回执。"
+              "用户还可以直接说记个待办或记住一条约定。只在对方明确要求两人都记住时共享。"
               "这一轮是交谈。只能依据本次实际状态回答，不能虚构已经派发、执行或验收。不要让用户另开工作台。"
               "只有用户才能验收。不要猜测另一位的私聊、登录、计费或未提供的事实。"
               "如果用户想委派，可以直接说“让 Kimi 研究…”或“帮我做…”。回答普通问题时不要介绍这些规则。")
@@ -63,6 +64,8 @@ def ask_codex(executable, cancel, instructions, prompt, receive, schema=None, *,
 def receipt(turn):
     result = {"id": turn["id"], "status": turn["status"]}
     if turn.get("action"):
+        if turn.get("starter"):
+            result["starter"] = turn["starter"]
         result.update(action=turn["action"], work_id=turn.get("work_id"),
                       keep_draft=bool(turn.get("suggestion") or turn.get("rejected")))
     return result
@@ -196,7 +199,8 @@ class PartnerMixin:
             attached.update(mission_id=subject_id, revision=item["revision"], subject=item["goal"][:80])
         action = conductor.classify(question) if mode == "auto" else "chat"
         if mode == "delegate":
-            action = "continue" if item or scope.get("work_id") else "dispatch"
+            action = ("continue" if item or scope.get("work_id") else
+                      "clarify" if conductor.classify(question) == "clarify" else "dispatch")
         if action == "dispatch" and scope.get("work_id"):
             raise ValueError("这条消息已绑定现有任务，请选择追加要求或取消关联")
         if action != "chat":

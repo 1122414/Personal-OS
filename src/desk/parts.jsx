@@ -101,7 +101,15 @@ export function useDraft(id) {
   const item = drafts[id]
   function edit(text) {
     const key = requestId()
-    setDrafts(items => ({ ...items, [id]: { ...items[id], text, id: key } }))
+    setDrafts(items => {
+      const starter = items[id]?.starter
+      return { ...items, [id]: { ...items[id], text, id: key, starter: starter && text.startsWith(starter) ? starter : undefined } }
+    })
+  }
+  function suggest(starter) {
+    const key = requestId()
+    setDrafts(items => items[id] !== item ? items :
+      { ...items, [id]: { ...item, id: key, text: starter, starter } })
   }
   function bind(target) {
     const key = requestId()
@@ -132,7 +140,7 @@ export function useDraft(id) {
       return next
     })
   }
-  return { text: item?.text || '', request: item?.id, mode: item?.mode || 'auto', setMode, target: item?.target, bind, choice: item?.choice, choose, edit, sent,
+  return { text: item?.text || '', starter: item?.starter, suggest, request: item?.id, mode: item?.mode || 'auto', setMode, target: item?.target, bind, choice: item?.choice, choose, edit, sent,
     projectId: item?.projectId || '', assignProject, files: item?.files || [], attach }
 }
 

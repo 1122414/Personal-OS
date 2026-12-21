@@ -152,6 +152,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const initial = data.missions.find(m => decisions.includes(m.status) || live.includes(m.status)) || data.missions[0]
   const [layout, sendLayout] = useReducer(panes, saved, value => restoreLayout(value, index.tasks))
   const [panel, setPanel] = useState('partners')
+  const [todoFocus, setTodoFocus] = useState(null)
   const [view, setView] = useState(() => layout.ids.length ? 'sessions' :
     data.missions.some(m => decisions.includes(m.status)) ? 'attention' : initial ? 'summary' : 'welcome')
   const [target, setTarget] = useState(initial?.id)
@@ -186,6 +187,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     if (next === 'sessions') setTab('sessions')
     if (next === 'attention') { setTab('tasks'); setFollowing(null) }
     if (next === 'handoff' && mission) { setTarget(mission.id); setTab('tasks') }
+    if (next === 'todos') setTodoFocus(options.todo || null)
     if (next === 'settings') setPanel(options.panel || 'partners')
     setView(next)
   }
@@ -287,7 +289,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
           {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}
           {view === 'handoff' && mission && <Handoff key={mission.id}/>}
         </>}
-        {section === 'todos' && <Todos/>}
+        {section === 'todos' && <Todos key={todoFocus} focus={todoFocus}/>}
         {section === 'projects' && <Projects/>}
         {section === 'library' && <Library/>}
         {section === 'settings' && <Settings initial={panel}/>}

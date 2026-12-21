@@ -49,7 +49,10 @@ class Intents(unittest.TestCase):
             "resume": ["请继续", "恢复执行", "继续 Kimi 的任务"],
             "cancel": ["晴，叫停 Kimi", "先把 Kimi 叫停", "取消这个任务", "停止", "让 Kimi 停下吧"],
             "handoff": ["转交给砚", "把这项任务交给晴"],
-            "remember": ["记住，我喜欢先看结论"],
+            "remember": ["记住，我喜欢先看结论", "晴，请帮我记住以后不要用过多的形容词。", "晴和砚都记住：图在前，说明在后"],
+            "todo": ["添加到今天的待办：整理海报", "记个待办，给老朋友写信", "待办：看海", "帮我记条待办：让 Kimi 写总结"],
+            "list_todos": ["今天的待办有哪些？", "我的待办", "查看今天的待办"],
+            "propose": ["写个待办程序", "请 Kimi 设计一份海报，不要外发", "写一份报告"],
             "clarify": ["让 Kimi 干活", "派 Kimi"],
         }.items():
             for text in samples:
@@ -62,6 +65,7 @@ class Intents(unittest.TestCase):
                      "“让 Kimi 写个程序”这句话怎么翻译", "帮我研究 ‘让 kimi 修 bug’", "比如让 Kimi 做",
                      "帮我分析一下我为什么不用 Kimi", "让 Kimi 部署到生产", "不要取消任务", "能暂停吗？",
                      "你去" * 3000 + "做", "请查看附件，简要说明其中的内容。", "翻译一下：派 Kimi 写总结",
+                     "不要记住我的话", "我说的你们记住了吗？", "如果我说记个待办呢？", "别帮我记待办：订票",
                      "Can you ask Kimi to help?", "帮我研究一下前面的方案"]:
             with self.subTest(text=text[:60]):
                 self.assertIn(classify(text), ("chat", "propose", "capabilities"))
@@ -110,6 +114,55 @@ class ConductorTests(unittest.TestCase):
         result = self.store.action("chat_partner", {"partner": who, "question": text, **kw,
                                     "request_id": request or "dialog-id-" + str(self.n)})
         return self.wait(result["id"], kind="partner_turn")
+
+    def test_missing_goal_prefills_explicit_recipient_without_invoking_or_sharing_history(self):
+        first = self.send("派 Kimi 干活")
+        self.assertEqual(first["action"], "clarify")
+        self.assertIn("kimi", first["starter"].lower())
+        self.assertFalse(self.store.all("agent_run"))
+        self.assertFalse(self.chat_prompts)
+        self.assertEqual(self.send(first["starter"])["action"], "clarify")
+        self.assertEqual(self.send("派 Kimi", dialog_mode="delegate")["action"], "clarify")
+        self.assertEqual(self.store.all("mission"), [])
+        turn = self.send(first["starter"] + "整理一下这三份素材")
+        mission = self.wait(turn["work_id"])
+        self.assertEqual(mission["routes"]["writer"]["runtime"], "kimi")
+        self.assertEqual(mission["goal"], turn["question"])
+        self.assertEqual(len(self.clients["kimi"].invocations), 1)
+        self.assertEqual(len(self.clients["codex"].invocations), 0)
+
+    def test_owner_todos_are_explicit_private_commands_with_no_inference(self):
+        first = self.send("记个待办：让 Kimi 复查明信片", request="todo-only")
+        self.assertEqual(first["action"], "todo")
+        self.assertEqual(first, self.send(first["question"], request="todo-only"))
+        self.assertEqual(len(self.store.all("todo")), 1)
+        self.assertEqual(self.store.all("todo")[0]["title"], "让 Kimi 复查明信片")
+        self.assertFalse(self.store.all("todo")[0]["planned_date"])
+        second = self.send("晴，添加到今天的待办：看画展")
+        self.assertEqual(self.send("查看今天的待办")["todo_ids"], second["todo_ids"])
+        self.assertEqual(self.send("我的待办", who="yan")["todo_ids"], first["todo_ids"] + second["todo_ids"])
+        self.store.action("toggle_todo", {"id": second["todo_ids"][0]})
+        self.assertFalse(self.send("今天的待办有哪些？")["todo_ids"])
+        for bad in ("待办：" + "多"*201, "帮我记个待办："):
+            self.assertTrue(self.send(bad)["rejected"])
+        self.assertEqual(len(self.store.all("todo")), 2)
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.chat_prompts)
+        self.send("记个待办：这是聊天", dialog_mode="talk")
+        self.assertEqual(len(self.store.all("todo")), 2)
+
+    def test_shared_memory_requires_explicit_audience_in_current_turn(self):
+        self.send("晴，请记住以后不要替我发布")
+        self.assertEqual(len(self.store.partner_view("qing")["memories"]), 1)
+        self.assertFalse(self.store.partner_view("yan")["memories"])
+        self.send("你们都记住：结论放在最前面")
+        shared = self.store.partner_view("yan")["memories"]
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0]["text"], "结论放在最前面")
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.chat_prompts)
+        self.send("不要记住这句话")
+        self.assertEqual(len(self.store.partner_view("qing")["memories"]), 2)
 
     def test_capability_receipts_and_real_dispatch_without_chat_model(self):
         client = self.clients["kimi"]

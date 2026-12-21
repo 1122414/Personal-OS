@@ -117,14 +117,40 @@ def describe(channels):
     return intro + "\n\n" + "\n\n".join(lines) + "\n\n登录、剩余额度和本次执行结果以客户端回执为准。这次仅查询，没有派发。"
 
 
+_MEMORY = re.compile(r"^(?:请|帮我|替我|麻烦你){0,3}(?P<shared>你们(?:都|一起)?|两位(?:都|一起)?|(?:晴和砚|砚和晴)(?:都|一起)?)?"
+                     r"(?:记住|记一下|以后记住)[:：,， ]*(?P<text>.+)$", re.S)
+_TODO = re.compile(r"^(?:(?:请|麻烦|帮我|替我|给我|你|再|把这件事)\s*){0,4}"
+                   r"(?P<add>加(?:入|到)?|添加(?:到)?|新建|记(?:下|一下)?|建|写|列|存)?(?:一?[个条项份])?"
+                   r"(?P<today>今天|今日)?(?:的)?(?:待办(?:事项|池)?|todo)(?P<sep>\s*[:：,，]\s*|\s+)?(?P<title>.*)$", re.I)
+_TODO_LIST = re.compile(r"^(?:请|帮我|替我)?(?:看看|查看|列出|打开|查一下|我的)?(?:今天|今日)?(?:我的|的|还有哪些|还有什么|有什么|有哪些)?"
+                        r"(?:待办(?:事项|池|清单)?|todo)(?:有哪些|还有什么|有什么|呢|吗)?[?？]?$", re.I)
+
+
+def _owner_text(question):
+    text = unicodedata.normalize("NFKC", question).strip()
+    return text if text.startswith(("晴和砚", "砚和晴")) else _LEAD.sub("", text).strip()
+
+
 def classify(question):
     """Fast paths for explicit commands, including when the chat model is offline."""
-    text = _LEAD.sub("", unicodedata.normalize("NFKC", question).strip()).strip()
+    text = _owner_text(question)
     clean = text.rstrip(" 。.!！~～")
     names = agent_ids(text)
     short = _PREFIX.sub("", clean).strip()
     denied = bool(_NEGATIVE.search(text))
     asking = bool(_QUESTION.search(text))
+    if _TODO_LIST.fullmatch(clean):
+        return "list_todos"
+    todo = _TODO.fullmatch(clean)
+    if todo and not asking and not _NEGATIVE.match(text):
+        if todo["sep"] or todo["add"] and not todo["title"]:
+            return "todo"
+        if todo["add"] and todo["title"]:
+            # “写个待办程序” is a likely project, not a to-do called “程序”.
+            return "propose" if re.match(r"(?:程序|工具|管理|软件|系统|应用|功能|页面|app|网站|组件)", todo["title"], re.I) else "chat"
+    memory = _MEMORY.fullmatch(text)
+    if memory and not asking and not re.match(r"^(?:了吗|了没|没有|没|什么|了什么|这件事吗)", memory["text"]):
+        return "remember"
     order = _ORDER.match(text)
     actors = assignees(text)
     wants = bool((order and (actors or re.match(r"\s*(?:伙伴|团队|智能体|agent)", text[order.end():], re.I)))
@@ -152,10 +178,14 @@ def classify(question):
         if re.match(r"^(?:继续(?:做|执行)?[,，:： ]|补充(?:要求|一下)?[:：,， ]|回复(?:他|她|它)?[:：,， ]|"
                     r"重新做|返工|再改|接着做[,，:： ]|在此基础上|再加上|改成|请改为|追加要求)", clean):
             return "continue"
-        if re.fullmatch(r"(?:帮我)?(?:记住|请记住|记一下|以后记住)[:：,， ]?.{2,500}", clean, re.S):
-            return "remember"
     if not denied and re.search(r"为什么(?:要|会)?(?:这样|这么)?(?:安排|分工|选|用|派)|谁负责什么|怎么分工的", text):
         return "explain"
+    # An explicit request with a restriction needs a review, not a false dispatch receipt.
+    if wants and denied and not asking and re.search(r"[,。;\n]\s*(?:但|并且|而且|请|同时)?(?:不要|不用|禁止|不得|别|无需)", text):
+        return "propose"
+    if not wants and not denied and not asking and re.match(
+            r"^(?:写|做|整理|生成|设计|开发|创建|实现|制作)(?:一个|一份|一套|几个|两份|三份|个|篇|份|款)", text):
+        return "propose"
     if not wants or asking or denied:
         if _STATUS.search(text) and not re.search(r"^如何|^怎样|为什么|怎么实现|怎么设计", text):
             return "status"
@@ -165,7 +195,7 @@ def classify(question):
             if asking or re.search(r"查|看|列|检查|能用|有哪|可用|已接入|^通道|^权限", text):
                 return "capabilities"
         return "chat"
-    if names and len(text) < 120 and re.fullmatch(r"(?:帮我|你|请|让|叫|给|派给|派|委派|安排|交给|调用|调度|去|来|干活|做事|一下|任务|工作|\s|[，,。.!！:：])*", TOOL.sub("", text)):
+    if names and len(text) < 120 and re.fullmatch(r"(?:帮我|你|请|让|叫|给|派给|派|委派|安排|交给|调用|调度|去|来|干活|做事|一下|任务|工作|和|与|及|一起|\s|[，,、。.!！:：])*", TOOL.sub("", text)):
         return "clarify"
     # Keep short quoted UI labels as data. An embedded command, example or recipient must be reviewed.
     literal = re.sub(r'[“「]([^”」\n]{1,40})[”」]', lambda m: m.group() if
@@ -333,13 +363,18 @@ def written_checks(text):
     return found
 
 
-def work_order(store, p, question, key, files):
-    names = assignees(question)
+def _selected_project(store, p):
     project = None
     if p.get("project_id"):
         project = store._existing("project", {"id": p["project_id"]})
         if project["updated_at"] != p.get("project_version"):
             raise ValueError("项目已更改。请核对项目后重新发送，尚未派发。")
+    return project
+
+
+def work_order(store, p, question, key, files):
+    names = assignees(question)
+    project = _selected_project(store, p)
     base = {"goal": question, "lead": p["partner"], "request_id": "chat-" + key[-64:]}
     checks = written_checks(question)
     if checks:
@@ -372,7 +407,38 @@ def execute(store, p, question, key, files, subject, action):
     if action == "continue" and (p.get("work_id") or subject):
         names = []
     if action == "clarify":
-        return {"answer": "想让它完成什么？告诉我目标或交付物，我会在这里跟进。还没有派发。"}
+        if subject or p.get("work_id"):
+            return {"answer": "这里关联了已有任务。可以说“补充要求”，也可以回到独立对话再点名。"}
+        labels = [RUNTIMES[k].label.split(" · ")[0] for k in assignees(question) if k != "multica"]
+        if labels and len(labels) == len(names):
+            who = " 和 ".join(labels)
+            return {"answer": f"想让 {who} 完成什么？补上目标再发给我。目前还没有派发。",
+                    "starter": "请 " + who + " "}
+        return {"answer": "请说清要交给谁、要交付什么。还没有派发。"}
+    if action in ("todo", "list_todos"):
+        if p.get("work_id") or subject:
+            raise ValueError("请回到独立对话查看或记录待办，当前任务未更改。")
+        project = _selected_project(store, p)
+        if action == "list_todos":
+            from .common import local_day
+            from .todos import todo_order
+            today = local_day()
+            daily = bool(re.search("今天|今日", question))
+            items = [t for t in store.all("todo") if not t.get("done_at") and not t.get("archived_at")
+                     and (not project or t.get("project_id") == project["id"])
+                     and (not daily or t.get("planned_date") and t["planned_date"] <= today)]
+            ids = [t["id"] for t in sorted(items, key=todo_order)[:8]]
+            return {"answer": f"查询时有 {len(items)} 项待办。" + ("这里先列前 8 项。" if len(items) > 8 else "") if items else "现在没有符合条件的待办。",
+                    "todo_ids": ids, "today": daily}
+        if files:
+            raise ValueError("待办只收文字。附件仍留在输入框，可改用任务接收。")
+        match = _TODO.fullmatch(_owner_text(question).rstrip(" 。.!！~～"))
+        if not match or not match["title"].strip():
+            raise ValueError("还缺一项具体内容。例如“记个待办：选三张照片”。")
+        item = store.create_todo({"title": match["title"], "today": bool(match["today"]),
+                                  "project_id": project["id"] if project else None})
+        return {"answer": "已加入今天的待办。" if item["planned_date"] else "已记在待办池。",
+                "todo_ids": [item["id"]], "today": bool(item["planned_date"])}
     if action == "audit":
         report = store.current_work_review()
         t = report["metrics"]["trials"]
@@ -383,9 +449,13 @@ def execute(store, p, question, key, files, subject, action):
         channels = capability(store, names)
         return {"answer": describe(channels), "channels": channels}
     if action == "remember":
-        text = re.sub(r"^(?:帮我)?(?:记住|请记住|记一下|以后记住)[:：,， ]*", "", _LEAD.sub("", question)).strip()
-        memory = store.remember_partner({"text": text, "partner": p["partner"]})
-        return {"answer": "我记住了。仅保存在我们之间的约定里，可以随时查看或撤回。", "memory_id": memory["id"]}
+        match = _MEMORY.fullmatch(_owner_text(question))
+        if not match or files:
+            raise ValueError("约定只保存文字，请说明要记住什么。")
+        scope = "shared" if match["shared"] else p["partner"]
+        memory = store.remember_partner({"text": match["text"], "partner": p["partner"], "scope": scope})
+        return {"answer": ("晴和砚都会记住这条约定。" if scope == "shared" else "我记住了。仅保存在我们之间的约定里。")
+                + "可以随时查看或撤回。", "memory_id": memory["id"]}
     if action == "dispatch":
         if subject:
             raise ValueError("这段对话已关联一个任务。请直接说“补充：…”继续，或回到首页发起新任务。")

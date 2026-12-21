@@ -165,10 +165,23 @@ export default function Companion() {
       follow.current = true
       if (view === 'welcome') go('dialog', { who })
       reload()
+      if (result.starter) {
+        draft.suggest(result.starter)
+        requestAnimationFrame(() => {
+          const field = document.querySelector('.s-chat-foot textarea')
+          if (field?.value === result.starter) {
+            field.focus({ preventScroll: true })
+            field.setSelectionRange(field.value.length, field.value.length)
+          }
+        })
+        return false
+      }
       return !result.keep_draft
     } finally { sendingRef.current = false; setSending(false) }
   }
   const memory = <button className="s-link" onClick={() => setRemember('')}><I name="library" size={15}/>约定{state?.memories.length ? ' ' + state.memories.length : ''}</button>
+  const offer = draft.starter && <button type="button" className="s-link s-faint" onClick={() => draft.edit(draft.text.slice(draft.starter.length))}>
+    取消指定执行者<I name="close" size={14}/></button>
   const art = <StudioArt who={who} className="s-dialog-art"/>
   return <div className={'s-chat' + (thread ? ' thread' : '')}>
     {error && <button className="s-error" onClick={reload}>{error} · 重新读取</button>}
@@ -198,6 +211,14 @@ export default function Companion() {
             {turn.status === 'Running' && !turn.answer && <p role="status">正在想…</p>}
             {turn.work_id && lastReceipt.get(turn.work_id) === turn.id && index.missions.has(turn.work_id) &&
               <ConversationWork item={index.missions.get(turn.work_id)} who={who} bind={discussion ? null : bind}/>}
+            {turn.todo_ids?.map(id => data.todos.find(t => t.id === id && !t.archived_at)).filter(Boolean).map(todo =>
+              <button key={todo.id} className="s-work-choice" onClick={() => go('todos', { todo: todo.id })}>
+                <I name={todo.done_at ? 'check' : 'todo'}/>{short(todo.title, 64)}
+                <small>{todo.done_at ? '已完成' : todo.planned_date ? '今天' : '待办池'}</small><I name="right"/>
+              </button>)}
+            {turn.todo_ids?.length === 8 && <button className="s-link" onClick={() => go('todos')}>查看全部待办</button>}
+            {turn.memory_id && state.memories.some(m => m.id === turn.memory_id) &&
+              <button className="s-link" onClick={() => setRemember('')}>查看约定<I name="right"/></button>}
             {turn.audit && <button className="s-link" onClick={() => go('settings', { panel: 'review' })}>查看工作方式<I name="right"/></button>}
             {turn.candidates?.map(id => index.missions.get(id)).filter(Boolean).map(item =>
               <button key={item.id} className="s-work-choice" onClick={() => openMission(item, true)}>
@@ -206,6 +227,8 @@ export default function Companion() {
               {!turn.action && <button className="s-link s-faint" onClick={() => setRemember(turn.question.slice(0, 500))}>留作约定</button>}
               {!discussion && !turn.attachments?.length && !turn.action && turn.question.length <= 6000 && <button className="s-link s-faint"
                 onClick={() => start({ lead: who, goal: turn.question, fromChat: true })}>用我的话新建任务</button>}
+              {turn.suggestion && !discussion && turn === previous && draft.text.trim() === turn.question &&
+                <button className="s-link" onClick={prepare}>核对目标与分工<I name="right"/></button>}
               {(turn.suggestion || turn.rejected) && !turn.attachments?.length && !message &&
                 <button className="s-link" onClick={() => draft.edit(turn.question)}>放回输入框</button>}
             </div>}
@@ -225,7 +248,7 @@ export default function Companion() {
         {draft.target && <div className="s-subject"><div className="s-row">
           <b>{stale ? '任务已有变动，请重新选择' : '追加给 · ' + draft.target.title}</b>
           <Tool name="close" label="取消追加" onClick={() => draft.bind(null)}/></div></div>}
-        <div className="s-row s-muted">{picker}
+        <div className="s-row s-muted">{picker}{offer}
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : message && !draft.target ?
             <button className="s-link" onClick={prepare}>自己指定分工</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
@@ -250,7 +273,7 @@ export default function Companion() {
             }
           }} aria-label="想聊什么，或交给伙伴的目标"/>
         {picker}
-        <div className="s-row">
+        <div className="s-row">{offer}
           {upload.picker}
           {projectPicker}
           <span className="s-spacer"/>

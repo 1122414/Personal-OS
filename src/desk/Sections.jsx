@@ -36,10 +36,16 @@ function Search({ value, change, label }) {
   return <label className="s-filter"><I name="search"/><input value={value} onChange={e => change(e.target.value)} placeholder={label} aria-label={label}/></label>
 }
 
-export function Todos() {
+const reveal = node => { if (node) node.scrollIntoView({ block: 'nearest' }) }
+
+export function Todos({ focus }) {
   const { data, open, run, navigate, lead, start, index, openMission } = useDesk()
-  const [filter, setFilter] = useState('today')
-  const [selected, setSelected] = useState(null)
+  const [filter, setFilter] = useState(() => {
+    const item = focus && data.todos.find(t => t.id === focus && !t.archived_at)
+    if (!item) return 'today'
+    return item.done_at ? 'done' : data.today_todos.some(t => t.id === focus) ? 'today' : 'later'
+  })
+  const [selected, setSelected] = useState(focus)
   const [title, setTitle] = useState('')
   const [pending, setPending] = useState(false)
   const todos = data.todos.filter(t => !t.archived_at).sort(todoOrder)
@@ -61,7 +67,7 @@ export function Todos() {
   }
   function row(t) {
     const linked = data.missions.find(m => m.todo_id === t.id && m.status !== 'Canceled')
-    return <div className="s-todo" key={t.id}>
+    return <div className="s-todo" key={t.id} ref={t.id === focus ? reveal : undefined}>
       <div className="s-line">
         <button className={'s-ring' + (t.done_at ? ' done' : '')} aria-label={(t.done_at ? '取消完成 ' : '完成 ') + t.title} onClick={() => run('toggle_todo', { id: t.id })}>{t.done_at && <I name="check" size={15}/>}</button>
         <button onClick={() => setSelected(selected === t.id ? null : t.id)} className={'s-todo-title' + (t.done_at ? ' done' : '')}>

@@ -42,3 +42,8 @@ Browser verification initially showed Cancel navigating to a previously opened s
 The old private prompt deliberately denied delegation. Editing the prompt alone leaves the speaker without a service receipt. Route explicit owner commands through the existing mission actions, persist the turn and request together, then display current results by mission ID. Text supplied as a research subject can name another provider. Check the recipient separately from mentions. “叫停 Kimi” must take precedence over the assignment verb “叫”.
 
 Verified once with [conversation tests](../../../tests/test_conductor.py) and desktop/narrow browser views against local doubles. An early run ended in a checkmark without accessible status text. Verify the actual label after human acceptance. Track the scroll container and its content during streamed status and viewport changes. Conversation mode, selected project, target version and attachments travel with the same draft. Keep private-only mode after a successful send, clear one-time delegation.
+
+
+### Incomplete assignment (2026-12-21)
+
+A bare recipient such as “派 Kimi 干活” gives no deliverable. Clearing the input after the clarification can lose the named recipient, while inferring it later from a private transcript can misroute an unrelated message. The receipt supplies an editable prefix only. The [draft hook](../../../src/desk/parts.jsx) applies it only to the submitted draft, generates a new request ID and drops the hint when edited away. Verified with [conductor tests](../../../tests/test_conductor.py) and a browser fixture that canceled the suggestion, repeated it and completed a single standalone assignment. No cross-provider claim follows from that fixture.
