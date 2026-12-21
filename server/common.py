@@ -1,9 +1,15 @@
 """Shared validation and timestamps for persisted workspace objects."""
 
+import os
 import uuid
 from datetime import date, datetime
 from functools import wraps
 from typing import Any
+
+
+def isolated_workspace() -> bool:
+    # Keep older test launchers restricted after the desktop products were combined.
+    return any(os.environ.get(key) == "1" for key in ("PERSONAL_OS_ISOLATED", "PERSONAL_OS_PREVIEW"))
 
 
 def stamp() -> str:

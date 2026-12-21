@@ -1,5 +1,5 @@
-// Run with swift scripts/check-macos-preview.swift "build/Personal OS Preview.app".
-// Verifies the signed preview's native bootstrap with a disposable, empty database.
+// Run with swift scripts/check-macos-app.swift "build/Personal OS.app".
+// Launch the release bundle twice against one disposable database.
 import AppKit
 import Foundation
 
@@ -29,9 +29,9 @@ func check(_ bundle: URL, _ directory: URL) throws {
         failure = error
     }
     guard wait(15, until: { launched != nil || failure != nil }), let app = launched,
-          app.bundleIdentifier == "app.personal-os.desktop.preview",
+          app.bundleIdentifier == "app.personal-os.desktop",
           app.bundleURL?.resolvingSymlinksInPath().path == bundle.path else {
-        throw CheckError(failure?.localizedDescription ?? "未启动指定的独立预览")
+        throw CheckError(failure?.localizedDescription ?? "未启动指定的 Personal OS")
     }
     defer { if !app.isTerminated { _ = app.terminate() } }
     func content() -> String {
@@ -42,7 +42,7 @@ func check(_ bundle: URL, _ directory: URL) throws {
           content().contains("GET /api/state HTTP/1.1\" 200"),
           !content().contains("\" 500 "), !app.isTerminated,
           fm.fileExists(atPath: directory.appendingPathComponent("personal-os.sqlite3").path) else {
-        throw CheckError("WebKit 未载入工作台\n" + String(content().suffix(1000)))
+        throw CheckError("WebKit 未载入测试目录的工作台")
     }
     let files = try fm.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("ready-") }
     guard files.count == 1 else { throw CheckError("就绪回执数量异常") }
@@ -59,18 +59,22 @@ func check(_ bundle: URL, _ directory: URL) throws {
     guard wait(4, until: { denied }) else { throw CheckError("外部浏览器未被拒绝") }
     http.invalidateAndCancel()
     guard app.terminate(), wait(12, until: { app.isTerminated && !fm.fileExists(atPath: path.path) }) else {
-        throw CheckError("预览应用或本地服务未按时退出")
+        throw CheckError("客户端或本地服务未按时退出")
     }
     print("PASS · WKWebView 内部访问 200 · 外部访问 403 · 临时工作区 · 正常退出")
 }
 
 func main() throws {
-    guard CommandLine.arguments.count == 2 else { throw CheckError("请指定预览包") }
+    guard CommandLine.arguments.count == 2 else { throw CheckError("请指定 Personal OS 应用") }
     let bundle = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
     guard let info = Bundle(url: bundle)?.infoDictionary,
-          info["CFBundleIdentifier"] as? String == "app.personal-os.desktop.preview",
-          info["PersonalOSPreview"] as? Bool == true, info["PersonalOSLegacyDataPath"] == nil else {
-        throw CheckError("只可检查独立预览包")
+          info["CFBundleIdentifier"] as? String == "app.personal-os.desktop",
+          info["CFBundleName"] as? String == "Personal OS", info["PersonalOSPreview"] == nil,
+          let build = info["CFBundleVersion"] as? String, (Int(build) ?? 0) >= 7 else {
+        throw CheckError("请使用支持同包隔离测试的 Personal OS 正式版")
+    }
+    guard NSRunningApplication.runningApplications(withBundleIdentifier: "app.personal-os.desktop").isEmpty else {
+        throw CheckError("请先退出正在运行的 Personal OS，避免测试干扰现有窗口")
     }
     let folder = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("pos-check-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,

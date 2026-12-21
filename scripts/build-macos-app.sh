@@ -4,13 +4,14 @@ set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
 
+# Old build commands must not silently overwrite the installed application.
+if [ "${PERSONAL_OS_PREVIEW:-0}" = 1 ]; then
+  echo 'Preview 已合入 Personal OS。请使用正式构建，测试时运行 scripts/check-macos-app.swift。' >&2
+  exit 2
+fi
 python_path=$(python3 -c 'import sys; assert sys.version_info >= (3, 12); print(sys.executable)')
 legacy_database="$project_root/data/personal-os.sqlite3"
-if [ "${PERSONAL_OS_PREVIEW:-0}" = 1 ]; then
-  app="$project_root/build/Personal OS Preview.app"
-else
-  app="$project_root/build/Personal OS.app"
-fi
+app="$project_root/build/Personal OS.app"
 sdk="${PERSONAL_OS_MACOS_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk}"
 if [ ! -d "$sdk" ]; then
   sdk=$(xcrun --show-sdk-path)
@@ -58,11 +59,7 @@ from pathlib import Path
 with Path('desktop/Info.plist').open('rb') as stream:
     info = plistlib.load(stream)
 info['PersonalOSPythonPath'] = os.environ['PERSONAL_OS_PYTHON_PATH']
-if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
-    info.update(CFBundleName="Personal OS Preview", CFBundleDisplayName="Personal OS Preview",
-                CFBundleIdentifier="app.personal-os.desktop.preview", PersonalOSPreview=True)
-else:
-    info['PersonalOSLegacyDataPath'] = os.environ['PERSONAL_OS_LEGACY_PATH']
+info['PersonalOSLegacyDataPath'] = os.environ['PERSONAL_OS_LEGACY_PATH']
 with Path(os.environ['PERSONAL_OS_PLIST_PATH']).open('wb') as stream:
     plistlib.dump(info, stream)
 PY

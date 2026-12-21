@@ -21,9 +21,9 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.database = self.root / "workspace.sqlite3"
-        preview = patch.dict(os.environ, {"PERSONAL_OS_PREVIEW": "1"})
-        preview.start()
-        self.addCleanup(preview.stop)
+        isolation = patch.dict(os.environ, {"PERSONAL_OS_ISOLATED": "1"})
+        isolation.start()
+        self.addCleanup(isolation.stop)
 
     def test_database_has_one_owner_until_shutdown(self):
         with database_owner(self.database):
@@ -128,4 +128,6 @@ class DesktopTests(unittest.TestCase):
         self.assertIn(b"private-session-body", request("/api/sources?scope=workbuddy", **auth)[1])
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"}, **auth)[0], 200)
         self.assertEqual(request("/mcp", {}, **auth)[0], 403)
+        with patch.dict(os.environ, {"PERSONAL_OS_ISOLATED": "", "PERSONAL_OS_PREVIEW": "1"}):
+            self.assertEqual(request("/mcp", {}, **auth)[0], 403)
         self.assertEqual(request("/api/action/save_assistant_settings", {"api_key": ""}, **auth)[0], 400)

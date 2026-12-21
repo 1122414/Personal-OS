@@ -1,4 +1,6 @@
+import io
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -9,10 +11,34 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server.command_bridge import CommandBridge, private_folder, SOCKET_NAME
-from server.mission_cli import send
+from server.mission_cli import main, send
 from server.runtime import RUNTIMES
 from server.store import Store
 from test_missions import LocalRuntime
+
+
+class CommandTargetTests(unittest.TestCase):
+    def test_doctor_uses_the_desktop_store_or_the_selected_test_directory(self):
+        with patch.dict(os.environ, {}, clear=True), patch("server.mission_cli.send", return_value={}) as send_to, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["doctor"]), 0)
+            send_to.assert_called_once_with("~/Library/Application Support/Personal OS", {"op": "doctor"})
+            os.environ["PERSONAL_OS_DATA_DIR"] = "/tmp/isolated"
+            self.assertEqual(main(["doctor"]), 0)
+            send_to.assert_called_with("/tmp/isolated", {"op": "doctor"})
+            self.assertEqual(main(["--data-dir", "/tmp/other", "doctor"]), 0)
+            send_to.assert_called_with("/tmp/other", {"op": "doctor"})
+
+    def test_isolated_or_empty_target_never_falls_back_to_daily_data(self):
+        cases = ({"PERSONAL_OS_ISOLATED": "1"}, {"PERSONAL_OS_PREVIEW": "1"}, {"PERSONAL_OS_DATA_DIR": ""},
+                 {"PERSONAL_OS_ISOLATED": "1", "PERSONAL_OS_DATA_DIR": "~/Library/Application Support/Personal OS"})
+        for env in cases:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True), \
+                 patch("server.mission_cli.send") as send_to, patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as error:
+                    main(["doctor"])
+                self.assertEqual(error.exception.code, 2)
+                send_to.assert_not_called()
 
 
 class CommandTests(unittest.TestCase):

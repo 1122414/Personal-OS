@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import attachments, mcp
 from .assistant import TOOLS
 from .command_bridge import CommandBridge
+from .common import isolated_workspace
 from .partners import PARTNER_ACTIONS
 from .missions import MISSION_ACTIONS
 from .work_review import REVIEW_ACTIONS
@@ -305,8 +306,8 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 return
             route = urlparse(self.path).path
             if route == "/mcp":
-                if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
-                    self._json(403, {"error": "独立预览未启用原版助手的 MCP 入口"})
+                if isolated_workspace():
+                    self._json(403, {"error": "隔离测试目录未启用助手的 MCP 入口"})
                     return
                 self._mcp()
                 return
@@ -456,15 +457,15 @@ class WorkspaceServer(ThreadingHTTPServer):
 
 
 def serve(args, database: Path, session: str) -> None:
-    preview = os.environ.get("PERSONAL_OS_PREVIEW") == "1"
-    if preview and database.exists() and database.stat().st_nlink != 1:
-        raise RuntimeError("预览数据库不能与其他文件共享内容")
-    if args.migrate_from and not preview:
+    isolated = isolated_workspace()
+    if isolated and database.exists() and database.stat().st_nlink != 1:
+        raise RuntimeError("测试数据库不能与其他文件共享内容")
+    if args.migrate_from and not isolated:
         migrate_legacy_database(Path(args.migrate_from), database)
     store = Store(database)
     if session:
         store.command_bridge = CommandBridge(store)
-    reports_root = "" if preview else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
+    reports_root = "" if isolated else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
     if reports_root and not store.get("settings", "settings").get("reports_root"):
         store.action("save_settings", {"reports_root": reports_root})
     server = WorkspaceServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist", desktop_session=session))
@@ -475,7 +476,7 @@ def serve(args, database: Path, session: str) -> None:
     if ready_file:
         ready_file.write_text(str(port), encoding="ascii")
     stop = threading.Event()
-    if not preview and os.environ.get("PERSONAL_OS_DISABLE_AUTOMATION") != "1":
+    if not isolated and os.environ.get("PERSONAL_OS_DISABLE_AUTOMATION") != "1":
         worker = threading.Thread(target=daily_automation, args=(store, stop), daemon=True)
         worker.start()
         threading.Thread(target=workspace_automation, args=(store, stop), daemon=True).start()

@@ -198,14 +198,15 @@ class AssistantTests(AssistantBase):
             self.assertTrue(self.store.assistant_view()["has_key"])
             self.assertNotIn("-w", command.call_args.args[0])
             self.assertEqual(command.call_args.kwargs["stdout"], subprocess.DEVNULL)
-            with patch.dict(os.environ, {"PERSONAL_OS_PREVIEW": "1"}):
-                command.reset_mock()
-                self.assertFalse(assistant.key_present())
-                with self.assertRaisesRegex(ValueError, "独立预览"):
-                    self.store.action("save_assistant_settings", {"api_key": ""})
-                with self.assertRaisesRegex(ValueError, "独立预览"):
-                    self.store.action("send_assistant_message", {"text": "预览"})
-                command.assert_not_called()
+            for flag in ("PERSONAL_OS_ISOLATED", "PERSONAL_OS_PREVIEW"):
+                with self.subTest(flag=flag), patch.dict(os.environ, {flag: "1"}):
+                    command.reset_mock()
+                    self.assertFalse(assistant.key_present())
+                    with self.assertRaisesRegex(ValueError, "隔离测试目录"):
+                        self.store.action("save_assistant_settings", {"api_key": ""})
+                    with self.assertRaisesRegex(ValueError, "隔离测试目录"):
+                        self.store.action("send_assistant_message", {"text": "测试"})
+                    command.assert_not_called()
 
     def test_interrupted_replies_are_marked_failed_on_restart(self):
         self.store.put("assistant_message", {"session_id": "s", "role": "assistant", "status": "running", "text": "", "tools": []})

@@ -2,7 +2,7 @@
 
 本地优先的 Mac 工作台。你可以和晴或砚私聊，把一句话交给一个或多个 Agent，或只记下一件自己要做的事。任务、会话、交付副本与人工决定保存在这台 Mac 上。聊天和执行会使用相应的本机客户端，可能向其服务商发送输入并消耗额度。
 
-## 从工作台开始 · 0.3.1
+## 从工作台开始 · 0.4.0
 
 - **选择模型和思考强度**。私聊、学习和自动分工可选本机 Codex 模型。派发时主会话与协作或复核会话单独设置，在「设置 → 执行通道」保存新分工的默认值。详见[切换和续接](docs/mission/runbook.md#选择模型和思考强度)。
 - **在对话里开工**。直接说「让 Kimi 为一本海岸生活杂志取三个名字，Codex 汇总推荐一个」。成果回到这条对话里。问「你能派 Kimi 干活吗」只查本机通道和历史回执。可随时选择「只聊天」。两位伙伴分别保留自己的记录，在「约定」里管理偏好。
@@ -11,17 +11,11 @@
 - **交给伙伴**。可以从空白开始，也可以选一个干净的 Git 项目。用「自己指定会话」核对分工、通道、检查和引用，也能把分工存给这个项目。选「由负责人安排」时，Codex 在单独完成、并行协作和独立复核之间做选择。
 - **看结果**。工作台旁的数字汇总等你回复、验收和受阻的任务。任务详情可以转交、暂停、核对前后截图或在访达中显示交付副本。接受后不会自动合并、发布或勾掉待办。
 - **分工与交接**。任务详情的补充供整个任务使用。双栏底部的消息只发到指定会话。引用另一栏的建议会先写入草稿。点击左上角 Personal OS 回到主输入框。
-- **在同一窗口继续**。常规版和 Preview 都只使用工作台。历史书签和通知会定位到对应区域。没有第二套首页、侧栏、访客页或站点唤起入口。
+- **在同一窗口继续**。历史书签和通知会定位到对应区域。待办、记录、项目和审核都能在工作台内完成。
 
-常规版与 Preview 使用相同界面，分别保留本机数据库。首次体验可构建独立的 **Personal OS Preview**。需要 Python 3.12+、Node.js 20.19+ 或 22.12+ 和 Swift 命令行工具。
+**打开 [Personal OS](#macos-正式版)** 即可继续使用原有资料。Preview 已转为正式版，桌面只构建一个应用。本机指令默认连接这个工作台，仍需在设置中明确开启。
 
-```sh
-npm ci
-PERSONAL_OS_PREVIEW=1 sh scripts/build-macos-app.sh
-open 'build/Personal OS Preview.app'
-```
-
-详见[使用与恢复](docs/mission/runbook.md)、[现状与通道](docs/mission/discovery.md)、[调度和数据边界](docs/mission/architecture.md)、[验证记录](docs/mission/verification.md)和[精简试验](docs/mission/experiment-report.md)。原版的功能说明保留在下面。
+详见[使用与恢复](docs/mission/runbook.md)、[现状与通道](docs/mission/discovery.md)、[调度和数据边界](docs/mission/architecture.md)、[验证记录](docs/mission/verification.md)和[精简试验](docs/mission/experiment-report.md)。
 
 ## 操作入口
 
@@ -51,9 +45,9 @@ open 'build/Personal OS Preview.app'
 
 「待办」包含今天、待办池、已完成和已归档。原有记录保留。退出客户端会停止运行，睡眠期间不保证继续执行。
 
-## macOS 常规版
+## macOS 正式版
 
-下面的常规构建会重建 `build/Personal OS.app`，启动后使用正式数据目录。希望保留已有安装或只体验升级时，请用文首的预览命令。常规版在项目根目录构建。
+需要 Python 3.12+、Node.js 20.19+ 或 22.12+ 和 Swift 命令行工具。首次构建在项目根目录执行以下命令。已有安装时请先退出应用，保留现有包的副本，构建会重建同名应用。
 
 ```sh
 npm ci
@@ -63,7 +57,9 @@ open 'build/Personal OS.app'
 
 构建结果是 `build/Personal OS.app`，可从 Finder 双击打开。界面在独立客户端窗口运行；应用自动启动仅监听本机的服务。关闭窗口保留进程，点击程序坞图标可以重新打开。退出应用会停止服务。它仍需本机安装 Python 3.12+，当前构建不包含独立的 Python 运行时。重新构建应用会更新界面和服务代码，不会删除用户数据。
 
-客户端数据保存在 `~/Library/Application Support/Personal OS/personal-os.sqlite3`。首次启动时，若原网页原型的 `data/personal-os.sqlite3` 存在且客户端数据尚不存在，会复制原数据一次；不会覆盖客户端已有数据。诊断日志位于同目录的 `desktop.log`。测试时可用 `open -n --env PERSONAL_OS_DATA_DIR=/tmp/某目录 'build/Personal OS.app'` 另开一个使用独立数据目录的实例，不读写真实数据库。
+客户端数据保存在 `~/Library/Application Support/Personal OS/personal-os.sqlite3`。首次启动时，若原网页原型的 `data/personal-os.sqlite3` 存在且客户端数据尚不存在，会复制原数据一次；不会覆盖客户端已有数据。诊断日志位于同目录的 `desktop.log`。若旧 Preview 里另有工作，请先保留两份备份，按[数据与备份说明](docs/mission/runbook.md#数据备份与退出)核对差异。应用不会自动用旧测试库覆盖正式资料。
+
+要检查正式包，请先退出日常应用并运行 `swift -swift-version 5 -module-cache-path build/swift-module-cache scripts/check-macos-app.swift 'build/Personal OS.app'`。检查程序会用同一个包和临时空目录连续启动两次，验证后移除测试目录。
 
 开发前端或 API 时，仍可分别运行 `python3 -m server.app` 和 `npm run dev`；开发服务器会将 `/api` 代理到本地后端。网页原型的数据默认保存在 `data/personal-os.sqlite3`，与客户端数据分开。
 

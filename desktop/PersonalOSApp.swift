@@ -26,8 +26,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     private var readyTimer: Timer?
     private var launchStarted = Date()
     private var isQuitting = false
-    private let preview = Bundle.main.object(forInfoDictionaryKey: "PersonalOSPreview") as? Bool == true
-    private var appName: String { preview ? "Personal OS Preview" : "Personal OS" }
+    private let appName = "Personal OS"
     private var session = ""
     private var dataRoot: URL?
 
@@ -42,7 +41,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         window = NSWindow(contentRect: frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = preview ? "Personal OS · 升级预览" : appName
+        window.title = appName
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 620)
         window.setFrameAutosaveName("PersonalOSMainWindow")
@@ -151,18 +150,36 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     /// Set only for test instances, so they never touch the real database.
     private var dataDirectoryOverride: String? {
         let value = ProcessInfo.processInfo.environment["PERSONAL_OS_DATA_DIR"] ?? ""
-        return value.isEmpty ? nil : value
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
     }
 
     private func applicationSupport() throws -> URL {
+        let fm = FileManager.default
+        let primary = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(appName, isDirectory: true)
+        let directory: URL
         if let override = dataDirectoryOverride {
-            let directory = URL(fileURLWithPath: override, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return directory
+            directory = URL(fileURLWithPath: override, isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
+            // Compare directory identity as well as the path on case-insensitive volumes.
+            let resolved = directory.resolvingSymlinksInPath()
+            let official = primary.resolvingSymlinksInPath()
+            let id = try resolved.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            let primaryId = try? official.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            guard resolved.path != official.path, primaryId == nil || id?.isEqual(primaryId) == false
+            else { throw CocoaError(.fileWriteNoPermission) }
+        } else {
+            let environment = ProcessInfo.processInfo.environment
+            guard environment["PERSONAL_OS_PREVIEW"] != "1", environment["PERSONAL_OS_ISOLATED"] != "1",
+                  environment["PERSONAL_OS_DATA_DIR"] == nil else {
+                throw NSError(domain: appName, code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "测试请指定单独的 PERSONAL_OS_DATA_DIR。"
+                ])
+            }
+            directory = primary
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let directory = root.appendingPathComponent(appName, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }
 
@@ -198,15 +215,8 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             let support = try applicationSupport()
             dataRoot = support.resolvingSymlinksInPath()
             let database = support.appendingPathComponent("personal-os.sqlite3")
-            if preview {
-                let primary = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("Personal OS").resolvingSymlinksInPath()
-                // Canonicalizing a missing leaf on macOS can retain /private/tmp while
-                // its existing parent normalizes to /tmp. Check the entry itself instead.
-                guard dataRoot?.path != primary.path,
-                      (try? FileManager.default.destinationOfSymbolicLink(atPath: database.path)) == nil
-                else { throw CocoaError(.fileWriteNoPermission) }
-            }
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: database.path)) == nil
+            else { throw CocoaError(.fileWriteNoPermission) }
             let ready = support.appendingPathComponent("ready-\(UUID().uuidString).txt")
             let log = support.appendingPathComponent("desktop.log")
             if !FileManager.default.fileExists(atPath: log.path) {
@@ -224,7 +234,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             session = UUID().uuidString + UUID().uuidString
             let input = Pipe()
             process.standardInput = input
-            if !preview, dataDirectoryOverride == nil,
+            if dataDirectoryOverride == nil,
                let old = Bundle.main.object(forInfoDictionaryKey: "PersonalOSLegacyDataPath") as? String,
                FileManager.default.fileExists(atPath: old) {
                 process.arguments! += ["--migrate-from", old]
@@ -236,8 +246,8 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
                           "\(home)/.pyenv/shims", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
             environment["PATH"] = search.joined(separator: ":") + ":" + (environment["PATH"] ?? "")
             environment["PYTHONDONTWRITEBYTECODE"] = "1"
-            if preview {
-                environment["PERSONAL_OS_PREVIEW"] = "1"
+            if dataDirectoryOverride != nil {
+                environment["PERSONAL_OS_ISOLATED"] = "1"
                 environment["PERSONAL_OS_DISABLE_AUTOMATION"] = "1"
                 environment.removeValue(forKey: "PERSONAL_OS_REPORTS_ROOT")
                 environment.removeValue(forKey: "DEEPSEEK_API_KEY")
@@ -321,9 +331,10 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        alert.messageText = appName
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        alert.messageText = "\(appName) \(version)"
         alert.informativeText = "关闭窗口后保留运行，从程序坞重新打开。退出应用会停止本机服务。"
-            + (preview ? "\n升级预览有独立的数据目录，不导入原有数据库。" : "")
+            + (dataDirectoryOverride == nil ? "" : "\n当前使用独立测试目录。")
         alert.runModal()
     }
 
@@ -405,7 +416,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             NSWorkspace.shared.activateFileViewerSelecting([folder])
             return
         }
-        guard message.name == "notify", !NSApp.isActive, !preview,
+        guard message.name == "notify", !NSApp.isActive, dataDirectoryOverride == nil,
               let body = message.body as? [String: Any],
               let title = body["title"] as? String, let text = body["body"] as? String else { return }
         let taskId = body["taskId"] as? String ?? ""

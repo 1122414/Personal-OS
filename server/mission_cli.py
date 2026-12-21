@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import sys
 import time
 from pathlib import Path
 
 from .command_bridge import LIMIT, SOCKET_NAME, owned_socket, private_folder
+from .common import isolated_workspace
 
 
 def send(root, request):
@@ -38,8 +40,9 @@ def send(root, request):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="连接正在运行的 Personal OS，默认连接独立预览。")
-    parser.add_argument("--data-dir", default="~/Library/Application Support/Personal OS Preview")
+    parser = argparse.ArgumentParser(description="连接正在运行的 Personal OS。")
+    parser.add_argument("--data-dir", default=os.environ.get("PERSONAL_OS_DATA_DIR"),
+                        help="指定数据目录，默认连接 Mac 正式版。")
     cmds = parser.add_subparsers(dest="op", required=True)
     cmds.add_parser("doctor", help="核对本次授权与目标编号")
     create = cmds.add_parser("create", help="本次仅限一个目标，重试时复用原请求编号")
@@ -59,6 +62,15 @@ def main(argv=None):
             cmd.add_argument("--text", required=True, help="填 - 从标准输入读取")
     payload = vars(parser.parse_args(argv))
     root = payload.pop("data_dir")
+    desktop = "~/Library/Application Support/Personal OS"
+    if root is None:
+        if isolated_workspace():
+            parser.error("隔离测试需要指定 --data-dir")
+        root = desktop
+    elif not root.strip():
+        parser.error("数据目录不能为空")
+    elif isolated_workspace() and Path(root).expanduser().resolve() == Path(desktop).expanduser().resolve():
+        parser.error("隔离测试需要独立的数据目录")
     for key in ("goal", "text"):
         if payload.get(key) == "-":
             payload[key] = sys.stdin.read(LIMIT + 1).strip()

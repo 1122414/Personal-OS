@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .common import required_text, stamp, synchronized
+from .common import isolated_workspace, required_text, stamp, synchronized
 from .runtime import RUNTIMES
 
 ASSISTANT_KINDS = ("assistant_message",)
@@ -72,7 +72,7 @@ def sdk_available() -> bool:
 
 def key_present() -> bool:
     """Showing the status never needs the value of the Keychain entry."""
-    if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
+    if isolated_workspace():
         return False
     if os.environ.get("DEEPSEEK_API_KEY", "").strip():
         return True
@@ -196,8 +196,8 @@ class AssistantMixin:
         return {"session_id": settings["assistant_session"], "message": "已开始新对话"}
 
     def save_assistant_settings(self, p: dict[str, Any]) -> dict[str, Any]:
-        if os.environ.get("PERSONAL_OS_PREVIEW") == "1" and "api_key" in p:
-            raise ValueError("独立预览不会改动原版助手的钥匙串")
+        if isolated_workspace() and "api_key" in p:
+            raise ValueError("隔离测试目录不会改动助手的钥匙串")
         settings = self.get("settings", "settings")
         if "model" in p:
             settings["assistant_model"] = _clip(p.get("model"), 80) or DEFAULT_MODEL
@@ -211,8 +211,8 @@ class AssistantMixin:
         return {"message": "助手设置已保存"}
 
     def _enqueue_assistant(self, prompt: str, shown: str, note: bool = False) -> dict[str, Any]:
-        if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
-            raise ValueError("独立预览未启用原版付费助手")
+        if isolated_workspace():
+            raise ValueError("隔离测试目录未启用付费助手")
         if not sdk_available():
             raise ValueError("未安装 DeepSeek Harness：python3 -m pip install --pre deepseek-harness-sdk")
         if not self._key_present():
