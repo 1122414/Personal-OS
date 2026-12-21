@@ -37,6 +37,8 @@ A first-project fallback made independent work impossible whenever the user alre
 
 Browser verification initially showed Cancel navigating to a previously opened session. Returning to the dispatch origin preserved the current text and project on retest. Also verified adding and canceling a project, switching back to independent work with registered projects, and independent native execution against a local reply. [Mission tests](../../../tests/test_missions.py) cover rejection of conflicting inputs and continuation after restart. Drafts remain in memory only.
 
+The [V3 prototype](../../../plan_/12.21/ui-preview-v3.html) exposed a synchronous variant. Switching from a saved team to a project without one updated the rules but left the previous roles visible. In `changeProject` and `restoreProfile`, keep a separate team draft for each project and for the unassigned state. Restore the owner, role text, models and effort together, using defaults for a new scope. Verified in Chromium with 23 sample projects by switching A → B → A → unassigned → B → A and checking unsent role edits and owners. This check covers only the prototype.
+
 ## Dispatch from a private conversation (2026-12-21)
 
 The old private prompt deliberately denied delegation. Editing the prompt alone leaves the speaker without a service receipt. Route explicit owner commands through the existing mission actions, persist the turn and request together, then display current results by mission ID. Text supplied as a research subject can name another provider. Check the recipient separately from mentions. “叫停 Kimi” must take precedence over the assignment verb “叫”.
