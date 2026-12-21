@@ -221,6 +221,16 @@ def _tool_line(name: str, arguments: dict[str, Any], state: dict[str, Any]) -> s
     return _brief(f"{name} {detail}".strip())
 
 
+_LOGIN_FAILURE = re.compile(
+    r"authorization grant is invalid|invalid[_ ]grant|please (?:sign|log) in|not (?:logged|signed) in|"
+    r"refresh token (?:is )?(?:invalid|expired)|session has expired|authentication required|"
+    r"invalid authentication credentials|(?:登录|登陆)(?:失效|已过期|状态已失效)|请重新登录", re.I)
+
+
+def login_failure(error):
+    return bool(error and _LOGIN_FAILURE.search(error))
+
+
 class Runtime:
     id = ""
     label = ""

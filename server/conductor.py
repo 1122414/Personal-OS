@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .runtime import RUNTIMES, command_stamp, discover_models
+from .runtime import RUNTIMES, command_stamp, discover_models, model_choice
 
 ALIASES = {
     "codex": ("codex", "gpt", "chatgpt"), "kimi": ("kimi", "月之暗面"),
@@ -86,10 +86,13 @@ def capability(store, requested=()):
         success = next((run for run in runs if run.get("runtime") == key and signature and
                         run.get("channel_stamp") == signature and run.get("status") == "Finished"
                         and run.get("process_started_at") and run.get("result")), None)
+        latest = next((run for run in runs if run.get("runtime") == key and signature and
+                       run.get("channel_stamp") == signature and run.get("status") in ("Finished", "Failed")), None)
         catalog = discover_models(agent, "") if path and agent.local_catalog else {}
         default = settings.get("model_defaults", {}).get(key, {})
         channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote,
-                         "remote": agent.remote, "models": len(catalog.get("models", [])),
+                         "remote": agent.remote, "login_needed": bool(latest and latest.get("failure_reason") == "login"),
+                         "models": len(catalog.get("models", [])),
                          "model": default.get("model") or catalog.get("default") or "",
                          "effort": default.get("effort", ""), "last": success.get("finished_at") if success else None})
     return channels
@@ -102,12 +105,14 @@ def describe(channels):
             what = "外部服务，当前对话不能直接派发"
         elif not r["found"]:
             what = "未找到本机命令，请在执行通道中检查"
+        elif r["login_needed"]:
+            what = "最近一次登录失效，请先在该客户端重新登录"
         else:
             what = "有成功回执" if r["last"] else "已找到本机客户端，暂无成功回执"
             if r["models"]:
                 what += f"，本地清单有 {r['models']} 个模型"
         lines.append(f"**{r['label']}** · {what}")
-    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r["found"] for r in channels)
+    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r["found"] and not r["login_needed"] for r in channels)
              else "我查了这台 Mac，当前还不能通过这个入口派发。")
     return intro + "\n\n" + "\n\n".join(lines) + "\n\n登录、剩余额度和本次执行结果以客户端回执为准。这次仅查询，没有派发。"
 
@@ -266,6 +271,47 @@ def explicit_team(store, question, names, p):
     return {"mode": "team", **selected_routes(store, [writer], "single", p), "members": members}
 
 
+_SPEC = re.compile(r"\s*\(\s*([\w./:@+=-]{1,100})(?:\s*[,， ]\s*([a-zA-Z]{1,12}))?\s*\)")
+
+
+def explicit_models(question, names):
+    """Two distinct models may share one subscription. Parenthesized IDs bind only to the named actor."""
+    if len(names) != 1:
+        return None
+    rid = names[0]
+    runtime = RUNTIMES.get(rid)
+    if not runtime or runtime.remote:
+        return None
+    text = unicodedata.normalize("NFKC", question)
+    choices = []
+    for match in TOOL.finditer(text):
+        if NAMES[match.group().lower()] != rid:
+            continue
+        part = text[match.end():]
+        spec = _SPEC.match(part)
+        if not spec or not (_ACTOR.search(text[:match.start()]) or not match.start()
+                            or re.search(r"[,;。]\s*$", text[:match.start()])):
+            continue
+        model, effort = spec.groups()
+        if runtime.local_catalog and model not in {r["id"] for r in discover_models(runtime, "")["models"]}:
+            raise ValueError(f"本机 {runtime.label} 清单里未找到这个模型，请核对模型 ID。")
+        choice = model_choice(runtime, model, (effort or "").lower())
+        job = re.split(r"[,;。\n]", part[spec.end():].strip(), 1)[0][:700]
+        reviewer = bool(re.match(r"^(?:负责|进行|来|独立|最终|再|\s)*(?:复核|验收|审查|审核|review)", job, re.I))
+        choices.append((choice, reviewer, job))
+    if not choices:
+        return None
+    if len(choices) == 1:
+        return {"mode": "single", "runtime": rid, **choices[0][0]}
+    if len(choices) > 6 or sum(1 for _, review, _ in choices if review) > 1:
+        raise ValueError("最多安排六个会话和一位最终复核者")
+    author = next(i for i, (_, review, _) in enumerate(choices) if not review)
+    main = choices.pop(author)[0]
+    return {"mode": "team", "runtime": rid, **main,
+            "members": [{"runtime": rid, **choice, "assignment": job, "kind": "review" if review else "advise"}
+                        for choice, review, job in choices]}
+
+
 def work_order(store, p, question, key, files):
     names = assignees(question)
     project = None
@@ -285,6 +331,8 @@ def work_order(store, p, question, key, files):
         base["attachments"] = files
     if "multica" in names:
         raise ValueError("Multica 是独立的远端入口，未把你的内容转给外部调度器。")
+    if (specific := explicit_models(question, names)) is not None:
+        return {**base, **specific}
     if not names and team:
         return {**base, "mode": "smart", "team_version": team["version"],
                 "planner_model": p.get("model"), "planner_effort": p.get("effort")}

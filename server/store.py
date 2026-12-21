@@ -36,7 +36,7 @@ from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
 from .reports import folder_name, module_list, report_index, report_overview
-from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, model_choice, resolve_command, stop_process
+from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, login_failure, model_choice, resolve_command, stop_process
 
 
 KINDS = (
@@ -265,6 +265,9 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 recent = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"]
                                and agent["stamp"] and r.get("channel_stamp") == agent["stamp"]
                                and r["status"] == "Finished" and r.get("process_started_at")), None)
+                latest = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"] and agent["stamp"]
+                               and r.get("channel_stamp") == agent["stamp"] and r["status"] in ("Finished", "Failed")), None)
+                agent["login_needed"] = bool(latest and latest.get("failure_reason") == "login")
                 agent["last_response_at"] = recent.get("finished_at") if recent else None
                 agent["last_model"] = recent.get("model") if recent else None
                 agent["last_effort"] = recent.get("effort") if recent else None
@@ -1328,7 +1331,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             run["status"] = "Finished" if outcome.succeeded else "Failed"
             run["result"] = result[:30000]
             run["needs_reply"] = outcome.succeeded and (asked or asked_in_result)
-            run["error"] = outcome.error
+            if not outcome.succeeded and login_failure(outcome.error):
+                run["failure_reason"] = "login"
+                run["error"] = f"{runtime.label} 登录失效，请先在原客户端重新登录，再继续这项工作。"
+            else:
+                run["error"] = outcome.error
             run["finished_at"] = stamp()
             self.put("agent_run", run)
             if task:

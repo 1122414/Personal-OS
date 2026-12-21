@@ -621,6 +621,8 @@ class MissionMixin:
             if not run or run.get("mission_id") != key:
                 raise ValueError("运行回执缺失，先核对副本，未重复执行")
             if run["status"] != "Running":
+                if run.get("failure_reason") == "login":
+                    raise ValueError(f"{run['agent_id']} 登录失效。请在该客户端重新登录，完成后说“继续”。未切换通道。")
                 if run["status"] != "Finished" and any(
                         word in (run.get("error") or "").lower() for word in ("rate limit", "quota exceeded", "usage limit", "额度不足")):
                     self._step(key, cancel, lambda m: self._mission_change(

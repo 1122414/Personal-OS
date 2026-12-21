@@ -328,3 +328,26 @@ class ConductorTests(unittest.TestCase):
                 self.assertFalse(self.store.all("agent_run"))
         with patch.object(self.clients["kimi"], "command_path", return_value="/bin/echo"):
             self.assertTrue(self.send("帮我调研新项目")["rejected"])
+
+    def test_expired_grant_is_localized_and_no_other_subscription_is_used(self):
+        from server.runtime import Outcome
+        message = "The provided authorization grant is invalid\nSee local logs"
+        with patch.object(self.clients["kimi"], "run", return_value=Outcome(False, error=message)):
+            item = self.wait(self.send("请 Kimi 写一篇短文，由 Codex 复核")["work_id"])
+        self.assertEqual(item["status"], "Blocked")
+        self.assertIn("登录失效", item["note"])
+        self.assertFalse(self.clients["codex"].invocations)
+        self.assertIn("登录失效", self.send("你能派 Kimi 干活吗？")["answer"])
+        self.assertNotIn(message, self.store.all("agent_run")[0]["error"])
+        self.assertTrue(next(a for a in self.store.state()["runtime"]["agents"] if a["id"] == "kimi")["login_needed"])
+
+    def test_two_explicit_models_one_channel(self):
+        agent = self.clients["codex"]
+        agent.model_flag = "-m"
+        agent.efforts = ("low", "high")
+        key = self.send("请 Codex（writer-1，low）写三行内容，由 Codex（review-2，high）独立复核。")["work_id"]
+        item = self.wait(key)
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(agent.choices, [("writer-1", "low"), ("review-2", "high")])
+        self.assertNotEqual(item["sessions"]["peer"], item["sessions"]["writer"])
+        self.assertTrue(self.send("请 Codex（writer-1，invalid）写一行内容")["rejected"])

@@ -15,3 +15,9 @@ On 2026-12-21, both installed Codex entry points with Kimi passed ten local repl
 A successful text turn did not prove image input. In the 2026-12-21 local probe, Kimi print mode passed an @path as text. An ACP startup model flag alone also left the fixture default selected. Send image content blocks after setting the model on the created or resumed session. Keep the child environment consistent with the session effort. The environment took precedence in the tested Kimi build.
 
 Use different image bytes for the initial task and a directed follow-up. Verify the bytes received at the local provider for both role orders and match the session IDs. A repeated image, a filename in the prompt, or a peer receiving the directed file must fail the check. Both Codex executables paired with Kimi passed this probe using synthetic responses. See [attachment tests](../../../tests/test_attachments.py) for input validation, storage and routing. These probes establish client behavior only for the tested builds and do not establish cloud vision support.
+
+## A detected client may have several identities (2026-12-21)
+
+The default provider and a subscription-backed model in the same client can use different routes. Keep discovery, explicit model ID, process acknowledgement and actual successful completion separate. A stale OAuth grant must not become another provider's job. Surface a specific sign-in message and leave the task blocked. A prior success is not proof that the last attempted route is still signed in.
+
+Verified once on a real expired grant and independent ChatGPT sessions. [The local regression suite](../../../tests/test_conductor.py) also exercises a more recent login failure, model binding and reply isolation. No stored secret or custom endpoint is required to reproduce the tests.

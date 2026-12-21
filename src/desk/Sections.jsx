@@ -207,7 +207,7 @@ function TeamScope({ agents, project, saved }) {
         <input type="checkbox" checked={members.includes(a.id)} disabled={busy || a.id === 'codex' ||
           (!members.includes(a.id) && (!a.available || members.length >= 6))}
           onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
-        <span>{a.label}<small>{!a.available ? '未找到命令' : choiceLabel(data.settings.model_defaults?.[a.id]) ||
+        <span>{a.label}<small>{!a.available ? '未找到命令' : a.login_needed ? '最近登录失效' : choiceLabel(data.settings.model_defaults?.[a.id]) ||
           (a.id === 'codex' ? '负责分工' : a.last_response_at ? '有成功回执' : '登录未验证')}</small></span></label>)}
     </div>
     <div className="s-row">
@@ -268,8 +268,8 @@ export function Settings() {
       <TeamSettings agents={agents}/>
       {agents.map(agent => <div key={agent.id} className="s-channel-item">
         <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
-          <Status value={agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
-          <span>{choiceLabel(data.settings.model_defaults?.[agent.id]) ||
+          <Status value={agent.login_needed ? 'Blocked' : agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
+          <span>{agent.login_needed ? '最近登录失效 · 请重新登录' : choiceLabel(data.settings.model_defaults?.[agent.id]) ||
             (agent.last_response_at ? '最近返回 ' + agent.last_response_at.slice(0,10) : agent.available ? '已找到命令 · 未验证' : '未配置')}</span><I name="down"/>
         </button>
         {info === agent.id && <div className="s-tip">
