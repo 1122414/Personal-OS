@@ -14,3 +14,8 @@ The user wants both characters to be present and to choose who takes the lead. T
 ## Runtime check (2026-12-21)
 
 The visual speaker can remain the same across audiences. A separate [static template](../../../src/guest/house.html) and sandboxed [preview](../../../src/desk/GuestPreview.jsx) receive only the two approved public scenes. Tests blocked access to the parent page and storage, and observed no external requests from the standalone guest document. A clean Git archive without the local illustration directory built and opened in WKWebView. Verified twice on this Mac. This does not cover an external website's authentication, old reference files in the repository or rights to publish art.
+
+
+## Navigation without desktop authority (2026-12-21)
+
+A public visitor and a signed-in site owner can choose the same portrait. Keep the account check on the site and recheck at navigation. Other programs can also open a custom scheme, so the local [invitation](../../../desktop/HouseInvitation.swift) accepts only two exact URLs, the standard app asks before navigation and the website receives no private data. Verified the [Swift parser](../../../scripts/check-house-invitation.swift) and the [public export allowlist](../../../tests/frontend/guest.test.js). An empty thread previously displayed the same welcome view even after opening a conversation. In a local browser fixture both partners now enter the composer on first visit, keep their own unsent drafts and ignore unknown destinations. This does not prove handoff from a deployed site.

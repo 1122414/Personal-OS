@@ -111,7 +111,8 @@ export default function Companion() {
     { model: previous.requested_model, effort: previous.effort } : modelDefault(data.settings, 'codex'))
   const answering = state?.turns.find(t => t.status === 'Running')
   const busy = sending || state?.busy
-  const thread = view === 'dialog' && (!!discussion || turns.length > 0 || busy)
+  const thread = view === 'dialog'
+  const opening = who === 'qing' ? '窗边还给你留着位置。今天想聊什么？' : '茶刚泡好。慢慢说，我在听。'
   const current = data.missions.find(item => item.lead === who && !['Accepted', 'Canceled'].includes(item.status))
   const hour = new Date().getHours()
   const greeting = hour < 5 ? '夜深了' : hour < 12 ? '早' : hour < 18 ? '下午好' : '晚上好'
@@ -120,6 +121,9 @@ export default function Companion() {
     const node = scroll.current
     if (!thread || !node) return
     follow.current = true
+    if (window.matchMedia('(pointer:fine)').matches) {
+      node.parentElement.querySelector('.s-chat-foot textarea')?.focus({ preventScroll: true })
+    }
     function align() {
       if (follow.current) node.scrollTop = node.scrollHeight
     }
@@ -173,6 +177,10 @@ export default function Companion() {
         {art}
         <div className="s-talk">
           {state?.total > 60 && <div className="s-muted">从最近 60 轮中显示当前话题</div>}
+          {state && !discussion && !turns.length && <div className="s-exchange">
+            <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b></div>
+            <p className="s-text">{opening}</p>
+          </div>}
           {discussion && !turns.length && subject && <div className="s-talk-context">
             <h2>{short(subject.goal, 50)}</h2>
             <p className="s-muted">{subject.project_name} · 第 {subject.revision} 版 · {labels[subject.status]}</p>
@@ -230,7 +238,7 @@ export default function Companion() {
       </footer></> : <div className={'s-welcome' + (!themed ? ' plain' : '')}>
       {art}
       <h1>{greeting}{nickname ? '，' + nickname : ''}。</h1>
-      <p>{who === 'qing' ? '窗边还给你留着位置。今天想聊什么？' : '茶刚泡好。慢慢说，我在听。'}</p>
+      <p>{opening}</p>
       <div className="s-start" {...upload.events}>
         {upload.tray}
         <textarea rows={3} placeholder={draft.files.length ? '想问些什么？留空时将简要概括附件。' :

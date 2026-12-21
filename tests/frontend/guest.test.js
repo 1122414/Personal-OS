@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, copyFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
 import { guestPage, publicScenes } from '../../src/guest/page.js'
 
 const read = name => readFileSync(new URL('../../src/' + name, import.meta.url), 'utf8')
@@ -22,4 +25,26 @@ test('guest art is limited to the two public scenes and cannot insert markup or 
   for (const Guest of ['https://example.invalid', 'data:image/svg+xml,<svg/>', sample + '" onerror="attack', true]) {
     assert.throws(() => guestPage(template, { Guest }), /PNG/)
   }
+})
+
+
+test('the island package contains only reviewed scenes and refuses unexpected files on repeat exports', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'guest-export-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const path of ['scripts', 'src/private-theme', 'src/guest']) mkdirSync(join(dir, path), { recursive: true })
+  for (const path of ['scripts/export-guest.mjs', 'src/guest/house.html', 'src/guest/page.js']) {
+    copyFileSync(new URL('../../' + path, import.meta.url), join(dir, path))
+  }
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  const png = Buffer.from(sample.split(',')[1], 'base64')
+  for (const scene of ['Guest', 'Lounge', 'Qing-Room']) writeFileSync(join(dir, 'src/private-theme', scene + '.png'), png)
+  const build = () => execFileSync(process.execPath, ['scripts/export-guest.mjs', '--for-island'], { cwd: dir, stdio: 'pipe' })
+  const folder = join(dir, 'build/guest/public-house')
+  build()
+  build()
+  assert.deepEqual(readdirSync(folder).sort(), ['Guest.png', 'Lounge.png'])
+  assert.deepEqual(readFileSync(join(folder, 'Guest.png')), png)
+  writeFileSync(join(folder, 'notes.md'), 'leave this here')
+  assert.throws(build, /其他文件/)
+  assert.equal(readFileSync(join(folder, 'notes.md'), 'utf8'), 'leave this here')
 })

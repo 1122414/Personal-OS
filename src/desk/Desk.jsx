@@ -216,6 +216,15 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   }
 
   useEffect(() => {
+    // Reopening the same deep link does not produce a hashchange.
+    const visit = event => {
+      if (event.detail === 'qing' || event.detail === 'yan') go('dialog', { who: event.detail })
+    }
+    window.addEventListener('personal-os-visit', visit)
+    return () => window.removeEventListener('personal-os-visit', visit)
+  }, [])
+
+  useEffect(() => {
     if (!focus) return
     if (index.missions.has(focus)) openMission(index.missions.get(focus), true)
     else if (index.tasks.has(focus)) selectTask(focus)

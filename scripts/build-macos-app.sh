@@ -26,7 +26,7 @@ cp server/*.py "$app/Contents/Resources/runtime/server/"
 swiftc -parse-as-library -swift-version 5 -O \
   -module-cache-path "$project_root/build/swift-module-cache" \
   -sdk "$sdk" -framework AppKit -framework WebKit -framework UserNotifications \
-  desktop/PersonalOSApp.swift -o "$app/Contents/MacOS/PersonalOS"
+  desktop/PersonalOSApp.swift desktop/HouseInvitation.swift -o "$app/Contents/MacOS/PersonalOS"
 
 swiftc -parse-as-library -swift-version 5 -O \
   -module-cache-path "$project_root/build/swift-module-cache" \
@@ -63,6 +63,8 @@ if os.environ.get("PERSONAL_OS_PREVIEW") == "1":
                 CFBundleIdentifier="app.personal-os.desktop.preview", PersonalOSPreview=True)
 else:
     info['PersonalOSLegacyDataPath'] = os.environ['PERSONAL_OS_LEGACY_PATH']
+    info['CFBundleURLTypes'] = [dict(CFBundleURLName='app.personal-os.desktop.visit',
+                                     CFBundleTypeRole='Viewer', CFBundleURLSchemes=['personal-os'])]
 with Path(os.environ['PERSONAL_OS_PLIST_PATH']).open('wb') as stream:
     plistlib.dump(info, stream)
 PY

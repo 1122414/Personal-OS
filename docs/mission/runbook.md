@@ -80,14 +80,21 @@ python3 -m server.mission_cli create --help
 
 ## 插画与个人站
 
-本机插画读取 `src/private-theme/` 下明确列出的九个 PNG 文件，目录受 Git 忽略。设置可以关闭该主题。缺少插画时仍有名字头像、私聊和调度。晴砚居包含门前、客厅、工作室、晴的房间和砚的书房。访客只能使用独立的门廊和客厅预设对话。
+本机插画读取 `src/private-theme/` 下明确列出的九个 PNG 文件，目录受 Git 忽略。设置可以关闭该主题。缺少插画时仍有名字头像、私聊和调度。晴砚居包含门前、客厅、工作室、晴的房间和砚的书房。离线访客预览提供独立的门廊和客厅预设对话。
 
 ```sh
 node scripts/export-guest.mjs
 node scripts/export-guest.mjs --with-local-art
+node scripts/export-guest.mjs --for-island
 ```
 
-第一条生成 `build/guest/index.html`。第二条需要本地 Guest.png、Lounge.png，会另生成 `build/guest/illustrated.html`。只导出静态页，未登录或修改个人站。文件已存在且内容不同时会拒绝覆盖。访客页面省去工作台连接、账号、私聊、模型和持久记忆。公开前仍要审阅素材权利和正文。原仓库的历史插图与参考资料不在本次公开审查范围。
+第一条生成 `build/guest/index.html`。第二条需要本地 Guest.png、Lounge.png，会另生成 `build/guest/illustrated.html`。第三条只导出这两幅图片到 `build/guest/public-house/`。三种方式都不会发布。文件已存在且内容不同时会拒绝覆盖。访客页面省去工作台连接、账号、私聊、模型和持久记忆。公开前仍要审阅素材权利和正文。原仓库的历史插图与参考资料不在本次公开审查范围。
+
+### 回声岛的访客和站主
+
+个人站的配套本地分支 `codex/personal-os-island` 从地点清单或代码工坊进入晴砚居，公开检索只读已发布内容。可选的两张图放在站点数据目录的 `public-house/` 内。站点不读取桌面目录。关窗清空本次来访对话。站主由站点验证身份，发起跳转时再查一次。此版本未发布到线上。
+
+正式包注册两个固定目标 `personal-os://home/qing`、`personal-os://home/yan`，Preview 不注册。外部程序也能申请打开，所以本机还会请求确认。只导航，不接收正文、任务、凭据和路径，也不向网页回传任何数据。参考 [Apple 的 URL 输入校验建议](https://developer.apple.com/documentation/Xcode/defining-a-custom-url-scheme-for-your-app)。可将 `desktop/HouseInvitation.swift` 与 `scripts/check-house-invitation.swift` 一同编译测试。
 
 ## 同一客户端里的不同模型
 
