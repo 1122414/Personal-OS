@@ -162,6 +162,14 @@ class WorkReviewTests(unittest.TestCase):
         agents[0]["stamp"] = "two"
         self.assertIn("命令", review_report([], agents, settings, "2026-12-02")["changes"][0]["reason"])
 
+    def test_first_binary_is_a_change_even_if_acknowledged_list_was_empty(self):
+        settings = {"work_review": {"signals": {}, "date": "2026-12-01"}}
+        agents = [{"id": "codex", "remote": False, "stamp": "cli"}]
+        settings["work_watch"] = {"first": indicators(agents, settings)}
+        report = review_report([], agents, settings, "2026-12-02")
+        self.assertTrue(report["due"])
+        self.assertEqual(report["changes"], [{"runtime": "codex", "reason": "新发现命令", "added": []}])
+
     def test_model_catalog_is_explicit_and_rejects_empty_or_unknown_results(self):
         with patch.object(self.store, "agent_models", return_value={"models": [{"id": "v2"}, {"id": "-x"}]}) as lookup:
             report = self.store.state()["work_review"]
@@ -176,3 +184,85 @@ class WorkReviewTests(unittest.TestCase):
                 self.store.action("acknowledge_work_review", {"signature": report["signature"]})
             self.assertEqual(self.store._settings()["review_catalogs"][self.writer.id], saved)
         self.assertFalse(self.store.all("agent_run"))
+
+    def test_local_observation_without_cli_detects_first_change_and_week(self):
+        from server.app import WorkspaceServer
+        from server.workflow_audit import used_trials
+        backend = self.store
+        settings = backend._settings()
+        service = WorkspaceServer(("127.0.0.1", 0), None, bind_and_activate=False)
+        self.addCleanup(service.server_close)
+        service.store = backend
+        agent = RUNTIMES["codex"]
+        catalog = {"models": [{"id": "old"}]}
+        with patch.object(agent, "command_path", return_value=self.writer.binary), \
+                patch("server.work_review.command_stamp", return_value="file1") as info, \
+                patch("server.work_review.discover_models", return_value=catalog), \
+                patch("server.work_review.local_day", return_value="2026-12-01") as day, \
+                patch.object(backend, "agent_models", side_effect=AssertionError("network discovery")):
+            with patch.object(backend, "action", wraps=backend.action) as action:
+                service.service_actions()
+                service.service_actions()
+                action.assert_called_once_with("review_locally", {})
+            self.assertFalse(backend.action("review_locally", {})["updated"])
+            first = backend.current_work_review()
+            self.assertEqual(len(first["scans"]), 1)
+            day.return_value = "2026-12-08"
+            backend.action("review_locally", {})
+            self.assertEqual(len(backend.current_work_review()["scans"]), 2)
+            info.return_value = "file2"
+            catalog["models"].append({"id": "new"})
+            backend.action("review_locally", {})
+            rows = backend.current_work_review()
+            self.assertIn("new", next(x for x in rows["changes"] if x["runtime"] == "codex")["added"])
+            self.assertEqual(len(rows["scans"]), 3)
+            self.assertFalse(backend.all("agent_run"))
+            self.assertEqual(backend._settings().get("model_defaults"), settings.get("model_defaults"))
+        samples = [{"trial": {"parent": str(i)}, "calls": i % 2, "created_at": "2026-12-07T14:00:00"} for i in range(6)]
+        self.assertEqual(used_trials(samples, "2026-12-12"), 6)
+        self.assertEqual(used_trials(samples, "2026-12-14"), 0)
+
+    def test_model_trial_changes_only_selected_model_and_requires_evidence(self):
+        self.writer.model_flag = "-m"
+        self.writer.efforts = ("high",)
+        parent = self.baseline(mode="single", model="old", effort="high")
+        with patch.object(self.store, "agent_models", return_value={"models": [{"id": "old"}, {"id": "new"}]}):
+            self.store.action("inspect_model_list", {"runtime": self.writer.id})
+        overview = self.store.current_work_review()
+        self.assertEqual(overview["variants"], [{"id": parent["id"], "models": ["new"]}])
+        for candidate in ["old", "unspecified"]:
+            with self.assertRaises(ValueError):
+                self.action("try_alternate_model", parent, model=candidate)
+        item = self.wait(self.action("try_alternate_model", parent, model="new"))
+        self.assertEqual(item["status"], "Ready", item["note"])
+        self.assertEqual(item["checks"], parent["checks"])
+        self.assertEqual(self.writer.choices, [("old", "high"), ("new", "high")])
+        self.assertEqual(self.store.current_work_review()["metrics"]["trials"]["unknown"], 1)
+        accepted = self.action("accept_mission", item, digest=item["evidence"]["digest"])
+        paired = self.store.current_work_review()["metrics"]["trials"]
+        self.assertEqual((paired["accepted"], paired["calls_before"], paired["calls_after"]), (1, 1, 1))
+        self.action("adopt_trial", accepted)
+        self.assertEqual(self.profile()["selection"]["model"], "new")
+        self.assertEqual(self.store.current_work_review()["trial_remaining"], 5)
+        self.store.put("mission", {**accepted, "checks": []})
+        self.assertEqual(self.store.current_work_review()["metrics"]["trials"]["mismatch"], 1)
+
+    def test_opted_in_regression_recovers_only_its_own_profile(self):
+        parent = self.baseline()
+        old = self.profile()
+        trial = self.wait(self.action("try_simple_route", parent))
+        accepted = self.action("accept_mission", trial, digest=trial["evidence"]["digest"])
+        self.action("adopt_trial", accepted, revert_on_failure=True)
+        current = self.profile()
+        self.writer.scenario = "never"
+        item = self.wait(self.store.action("create_mission", {
+            "request_id": "observed-decline-1", "project_id": self.project, "goal": "再次输出页面",
+            "profile_version": current["version"], "checks": parent["checks"]}))
+        self.assertEqual(item["status"], "Blocked", item["note"])
+        self.assertEqual(self.profile(), old)
+        self.assertIn("WorkTrialRolledBack", [e["type"] for e in self.store.events()])
+        self.action("adopt_trial", accepted, revert_on_failure=True)
+        newer = self.profile()
+        self.store.guard_adopted_route(item)
+        self.assertEqual(self.profile(), newer)
+        self.assertNotEqual(current["version"], newer["version"])

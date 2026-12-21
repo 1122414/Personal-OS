@@ -427,6 +427,21 @@ def main() -> None:
         parser.error(str(exc))
 
 
+class WorkspaceServer(ThreadingHTTPServer):
+    """Use the service's existing poll loop. Do not wake a sleeping Mac or start external clients."""
+    next_observation = 0.0
+
+    def service_actions(self):
+        super().service_actions()
+        if time.monotonic() < self.next_observation:
+            return
+        self.next_observation = time.monotonic() + 15 * 60
+        try:
+            self.store.action("review_locally", {})
+        except (ValueError, TypeError, OSError, sqlite3.Error):
+            print("离线回顾未能读取本机清单，保留上次记录", flush=True)
+
+
 def serve(args, database: Path, session: str) -> None:
     preview = os.environ.get("PERSONAL_OS_PREVIEW") == "1"
     if preview and database.exists() and database.stat().st_nlink != 1:
@@ -439,7 +454,8 @@ def serve(args, database: Path, session: str) -> None:
     reports_root = "" if preview else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
     if reports_root and not store.get("settings", "settings").get("reports_root"):
         store.action("save_settings", {"reports_root": reports_root})
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist", desktop_session=session))
+    server = WorkspaceServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist", desktop_session=session))
+    server.store = store
     port = server.server_address[1]
     store.mcp_url = f"http://127.0.0.1:{port}/mcp"
     ready_file = Path(args.ready_file) if args.ready_file else None

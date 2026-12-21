@@ -151,6 +151,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
   const saved = useMemo(() => storedLayout() || data.settings.desk_view, [])
   const initial = data.missions.find(m => decisions.includes(m.status) || live.includes(m.status)) || data.missions[0]
   const [layout, sendLayout] = useReducer(panes, saved, value => restoreLayout(value, index.tasks))
+  const [panel, setPanel] = useState('partners')
   const [view, setView] = useState(() => layout.ids.length ? 'sessions' :
     data.missions.some(m => decisions.includes(m.status)) ? 'attention' : initial ? 'summary' : 'welcome')
   const [target, setTarget] = useState(initial?.id)
@@ -185,6 +186,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
     if (next === 'sessions') setTab('sessions')
     if (next === 'attention') { setTab('tasks'); setFollowing(null) }
     if (next === 'handoff' && mission) { setTarget(mission.id); setTab('tasks') }
+    if (next === 'settings') setPanel(options.panel || 'partners')
     setView(next)
   }
 
@@ -279,7 +281,7 @@ export default function Desk({ data, run, refresh, open, navigate, focus }) {
         {section === 'todos' && <Todos/>}
         {section === 'projects' && <Projects/>}
         {section === 'library' && <Library/>}
-        {section === 'settings' && <Settings/>}
+        {section === 'settings' && <Settings initial={panel}/>}
         {section === 'home' && <HomeBase/>}
       </main>
     </div>

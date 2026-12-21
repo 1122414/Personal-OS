@@ -133,6 +133,8 @@ def classify(question):
                                  or TOOL.match(text) and _ROLE.match(text[TOOL.match(text).end():])))
     if names and re.match(r"^(?:请|帮我|你|现在|直接|先|麻烦){0,4}(?:检查|查看|查查|查一下|列[出一]|看一下|告诉我|确认)", text) and _CAPABILITY.search(text):
         return "capabilities"
+    if not denied and not _QUOTE.search(text) and re.fullmatch(r"(?:请|帮我|你|最近|能否|查看|看看|检查|总结|回顾|更新)*(?:工作方式|精简建议|模型更新|哪些步骤可以省|有哪些步骤可以省掉|有(?:什么|哪些)可以精简)(?:一下|吗|了|呢|\?|的)*", clean):
+        return "audit"
     if not denied and not asking:
         target = re.sub(r"^(?:让|叫(?!停)|请|先)+", "", re.sub(r"\s+", "", TOOL.sub("", short)))
         for kind, pattern in (
@@ -152,6 +154,8 @@ def classify(question):
             return "continue"
         if re.fullmatch(r"(?:帮我)?(?:记住|请记住|记一下|以后记住)[:：,， ]?.{2,500}", clean, re.S):
             return "remember"
+    if not denied and re.search(r"为什么(?:要|会)?(?:这样|这么)?(?:安排|分工|选|用|派)|谁负责什么|怎么分工的", text):
+        return "explain"
     if not wants or asking or denied:
         if _STATUS.search(text) and not re.search(r"^如何|^怎样|为什么|怎么实现|怎么设计", text):
             return "status"
@@ -312,6 +316,23 @@ def explicit_models(question, names):
                         for choice, review, job in choices]}
 
 
+def written_checks(text):
+    """Bind only literal, named deliverables. Never infer quality or use a model's own checklist."""
+    found = []
+    for part in re.split(r"[。；;\n]", text):
+        target = re.search(r"(?:保存[至到为]|写[入到进]|输出[至到为]|存[在到为]|新建|创建)(?:文件)?\s*"
+                           r"[「“]?([\w.-]+(?:/[\w.-]+)*\.[a-zA-Z0-9]{1,10})[」”]?(?=[\s,，。;；!！]|$)", part)
+        if not target:
+            continue
+        path = target[1]
+        rule = re.search(r"(?:必须|务必|需要|要)?(?:包含|含有|写上|出现)\s*[「“]([^」”\n]{1,300})[」”]", part[target.end():])
+        if rule and not re.search(r"不含|不应|不能|严禁|避免|禁止|不包含", part):
+            found.append({"op": "contains", "path": path, "value": rule[1]})
+        else:
+            found.append({"op": "exists", "path": path})
+    return found
+
+
 def work_order(store, p, question, key, files):
     names = assignees(question)
     project = None
@@ -320,6 +341,9 @@ def work_order(store, p, question, key, files):
         if project["updated_at"] != p.get("project_version"):
             raise ValueError("项目已更改。请核对项目后重新发送，尚未派发。")
     base = {"goal": question, "lead": p["partner"], "request_id": "chat-" + key[-64:]}
+    checks = written_checks(question)
+    if checks:
+        base["checks"] = checks
     team = store._settings().get("partner_teams", {}).get(project["id"] if project else "standalone")
     if not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
         return {**base, "project_id": project["id"], "profile_version": project["dispatch_profile"]["version"]}
@@ -349,6 +373,12 @@ def execute(store, p, question, key, files, subject, action):
         names = []
     if action == "clarify":
         return {"answer": "想让它完成什么？告诉我目标或交付物，我会在这里跟进。还没有派发。"}
+    if action == "audit":
+        report = store.current_work_review()
+        t = report["metrics"]["trials"]
+        return {"answer": (f"到目前为止，你接受了 {report['accepted']} 项工作。"
+                           f"已核对的对照试验有 {t['accepted']} 项，未通过或停止的有 {t['rejected']} 项。\n\n"
+                           + report["recommendation"]), "audit": True}
     if action == "capabilities":
         channels = capability(store, names)
         return {"answer": describe(channels), "channels": channels}
@@ -374,6 +404,10 @@ def execute(store, p, question, key, files, subject, action):
     ref = {"id": item["id"], "version": item["version"]}
     if p.get("work_id") and action != "status" and p.get("work_version") != item["version"]:
         raise ValueError("任务已有变动，请刷新后重试。")
+    if action == "explain":
+        who = "、".join(RUNTIMES[r["runtime"]].label for r in item["routes"].values())
+        why = item.get("reason") or ("采用项目常用分工。" if item.get("profile_version") else "沿用本次委派指定的通道。")
+        return {"answer": f"{why} 本次分工涉及 {who}。当前版本有 {len(item['checks'])} 项指定检查。", "work_id": item["id"]}
     if action == "status":
         return {"answer": progress(store, item), "work_id": item["id"]}
     if action == "handoff":

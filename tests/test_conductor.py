@@ -351,3 +351,13 @@ class ConductorTests(unittest.TestCase):
         self.assertEqual(agent.choices, [("writer-1", "low"), ("review-2", "high")])
         self.assertNotEqual(item["sessions"]["peer"], item["sessions"]["writer"])
         self.assertTrue(self.send("请 Codex（writer-1，invalid）写一行内容")["rejected"])
+
+    def test_literal_checks_and_local_review(self):
+        turn = self.send("请 Kimi 生成一份内容，保存为 page.txt，必须包含「rendered」。")
+        item = self.wait(turn["work_id"])
+        self.assertEqual(item["status"], "Ready", item["note"])
+        self.assertEqual(item["checks"], [{"op": "contains", "path": "page.txt", "value": "rendered"}])
+        self.assertEqual(self.send("为什么这样分工？")["work_id"], item["id"])
+        self.assertTrue(self.send("最近有什么可以精简？")["audit"])
+        self.assertEqual(len(self.store.all("agent_run")), 1)
+        self.assertFalse(self.chat_prompts)

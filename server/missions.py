@@ -112,6 +112,8 @@ class MissionMixin:
         item = self.put("mission", {**item, **fields, "note": note})
         self.event("MissionUpdated", "mission", item["id"], item["project_id"],
                    {"lead": item["lead"], "status": item["status"], "revision": item["revision"]})
+        if fields.get("failed_checks") or item["status"] == "Blocked":
+            self.guard_adopted_route(item)
         return item
 
     def _existing_mission(self, p):
@@ -235,7 +237,7 @@ class MissionMixin:
         profile = project.get("dispatch_profile") if project else None
         if quick is not None:
             if (not profile or quick != profile["version"] or profile["source"] != source
-                    or set(p) - {"project_id", "request_id", "goal", "lead", "profile_version"}):
+                    or set(p) - {"project_id", "request_id", "goal", "lead", "profile_version", "checks"}):
                 raise ValueError("常用分工或项目已变更，请重新指定")
             selection = profile["selection"]
         else:
@@ -316,7 +318,9 @@ class MissionMixin:
                    "policy": "local-v1", "work_path": str(self._candidate({"id": key}))}
         if trial:
             parent, comparison = trial
-            if (routes["writer"] != parent["routes"]["writer"] or
+            baseline_writer = parent["routes"]["writer"]
+            expected = {**baseline_writer, "model": routes["writer"]["model"]} if comparison.get("kind") == "model" else baseline_writer
+            if (routes["writer"] != expected or
                     any(mission[k] != parent[k] for k in ("project_id", "source", "goal", "constraints", "decisions", "checks"))):
                 raise ValueError("原始目标、项目约定或主通道发生变化，不能试验")
             mission.update(trial=comparison, policy="single-trial-v1")

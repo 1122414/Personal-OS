@@ -544,3 +544,8 @@
 .s-team-list label small{display:block;overflow-wrap:anywhere}
 .s-team-steps>div{display:flex;align-items:baseline;gap:12px;font-size:13px;padding:6px 0;border-top:1px solid var(--line)}
 .s-team-steps>div small{margin-left:auto;white-space:nowrap}
+
+.s-advice{border-left:2px solid var(--accent);padding:1px 0 2px 18px;margin:18px 0 22px}
+.s-review .s-advice p{margin:0 0 4px;line-height:1.8}
+.s-review .s-audit{margin:14px 0;color:var(--muted)}
+.s-audit>summary{font-weight:500;color:var(--accent);cursor:pointer}

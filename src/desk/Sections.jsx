@@ -236,12 +236,12 @@ function TeamSettings({ agents }) {
   </details>
 }
 
-export function Settings() {
+export function Settings({ initial = 'partners' }) {
   const { data, lead, run, navigate, go, themed, setThemed } = useDesk()
   const [values, setValues] = useState({})
   const agents = data.runtime.agents.filter(a => !a.remote)
   const [info, setInfo] = useState('')
-  const [chosen, setChosen] = useState('partners')
+  const [chosen, setChosen] = useState(initial)
   function heading(label) {
     return <div className="s-heading"><h1>{label}</h1></div>
   }

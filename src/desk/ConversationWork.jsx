@@ -29,6 +29,8 @@ export default function ConversationWork({ item, who, bind }) {
     <small>{lead}跟进 · {item.project_name} · 第 {item.revision} 版{names.length ? ' · ' + names.join(' / ') : ''}</small>
     <p className="s-receipt-note" role="status">{waiting ? '已接收，等待客户端启动。' :
       item.status === 'WaitingInput' && result ? '有一件事需要你决定' : attentionNote(item)}</p>
+    {!item.evidence && item.checks.length > 0 && <small>独立检查 · {item.checks.map(c => c.value && c.op === 'contains' ?
+      c.path + ' 包含「' + short(c.value, 24) + '」' : c.path).join('、')}</small>}
     {item.pending_update && <small>待处理 · {short(item.pending_update.text, 80)}</small>}
     {active && runs.length > 0 && <div className="s-receipt-runs">
       {runs.map(r => <small key={r.id}>{r.agent_id} · {r.status === 'Running' && !r.process_started_at ? '等待启动' : labels[r.status]}</small>)}

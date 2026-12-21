@@ -190,6 +190,7 @@ export default function Companion() {
             {turn.status === 'Running' && !turn.answer && <p role="status">正在想…</p>}
             {turn.work_id && lastReceipt.get(turn.work_id) === turn.id && index.missions.has(turn.work_id) &&
               <ConversationWork item={index.missions.get(turn.work_id)} who={who} bind={discussion ? null : bind}/>}
+            {turn.audit && <button className="s-link" onClick={() => go('settings', { panel: 'review' })}>查看工作方式<I name="right"/></button>}
             {turn.candidates?.map(id => index.missions.get(id)).filter(Boolean).map(item =>
               <button key={item.id} className="s-work-choice" onClick={() => openMission(item, true)}>
                 {short(item.goal, 45)}<small>{item.project_name} · {labels[item.status]}</small><I name="right"/></button>)}

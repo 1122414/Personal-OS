@@ -272,7 +272,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 agent["last_model"] = recent.get("model") if recent else None
                 agent["last_effort"] = recent.get("effort") if recent else None
             result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
-                                                  result["settings"], result["today"])
+                                                  result["settings"], result["today"], result["agent_runs"])
             result["history_dates"] = self.history_dates()
             result["daily_logs"] = [self.log_view(log) for log in result["daily_logs"]]
             result["projects"] = [{**project, "pulse_stale": self.pulse_stale(project)} for project in result["projects"]]
