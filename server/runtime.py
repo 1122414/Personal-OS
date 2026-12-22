@@ -110,7 +110,10 @@ def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
         default = model_name(found.get("default"))
     except ValueError:
         default = ""
+    login_needed = found.get("issue") == "login"
     found = {"models": models, "default": default, "efforts": list(runtime.efforts)}
+    if login_needed:
+        found["issue"] = "login"
     if not runtime.local_catalog and models:
         _model_cache[key] = (now, found)
     return found
@@ -119,6 +122,22 @@ def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
 def _cli_output(*command: str) -> str:
     done = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     return done.stdout + done.stderr
+
+
+def opus_mismatch(requested, reported):
+    """Fail closed on an explicit contradictory model receipt. Absence is not confirmation."""
+    if not reported or "opus" not in requested.lower():
+        return False
+    requested = requested.lower().split("[", 1)[0]
+    reported = reported.lower().split("[", 1)[0]
+    if "opus" not in reported:
+        return True
+
+    def version(name):
+        found = re.search(r"(?<!\d)(\d+)[._-](\d+)(?!\d)", name)
+        return found.groups() if found else None
+
+    return bool(version(requested) and version(requested) != version(reported))
 
 
 def resolve_command(value: str) -> str | None:
@@ -160,6 +179,7 @@ class Outcome:
     detached: bool = False
     transcript: list[dict[str, str]] | None = None
     incomplete: bool = False
+    reported_model: str = ""
 
 
 def _sandbox_string(path: str) -> str:
@@ -224,6 +244,7 @@ def _tool_line(name: str, arguments: dict[str, Any], state: dict[str, Any]) -> s
 _LOGIN_FAILURE = re.compile(
     r"authorization grant is invalid|invalid[_ ]grant|please (?:sign|log) in|not (?:logged|signed) in|"
     r"refresh token (?:is )?(?:invalid|expired)|session has expired|authentication required|"
+    r"authentication token|(?:token|authentication).{0,100}?(?:agent |cursor-agent )?login|"
     r"invalid authentication credentials|(?:登录|登陆)(?:失效|已过期|状态已失效)|请重新登录", re.I)
 
 
@@ -604,7 +625,10 @@ class CursorRuntime(StructuredRuntime):
 
     def models(self, executable: str) -> dict[str, Any]:
         models, default = [], ""
-        for line in _cli_output(executable, "models").splitlines():
+        raw = _cli_output(executable, "models")
+        if login_failure(raw):
+            return {"models": [], "default": "", "issue": "login"}
+        for line in raw.splitlines():
             found = re.fullmatch(r"(\S+) - (.+)", line.replace("\u200b", "").strip())
             if found:
                 models.append({"id": found[1], "label": found[2].strip()})
@@ -620,7 +644,10 @@ class CursorRuntime(StructuredRuntime):
         if event.get("session_id"):
             state["external_id"] = event["session_id"]
         if kind == "system" and subtype == "init":
-            return f"已启动 · {event.get('model') or '默认模型'}"
+            label = event.get("model")
+            if isinstance(label, str) and len(label) <= 120 and label.isprintable():
+                state["reported_model"] = label
+            return f"已启动 · {state.get('reported_model') or '默认模型'}"
         if kind == "assistant":
             parts = []
             for item in (event.get("message") or {}).get("content") or []:
@@ -890,6 +917,10 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
         for stream in (process.stdout, process.stderr):
             getattr(stream, "close", lambda: None)()
         extra = {"external_id": str(state.get("external_id") or ""), "outside_writes": state.get("outside_writes"), "transcript": state.get("transcript")}
+        if runtime.id == "cursor" and state.get("reported_model"):
+            extra["reported_model"] = state["reported_model"]
+            if opus_mismatch(model, state["reported_model"]):
+                return Outcome(False, error="Cursor 回报的模型与指定 Opus 不符，未采用结果", **extra)
         if timed_out.is_set():
             return Outcome(False, error=f"{runtime.label} 执行超时", **extra)
         result = runtime.result(state, "".join(lines), output)

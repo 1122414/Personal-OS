@@ -80,7 +80,8 @@ function Picker({ runtime, agent, value = emptyChoice, onChange, label = '', nam
       </select>
     </span>
     {name && <><input type="hidden" name={name} value={model}/><input type="hidden" name="effort" value={effort}/></>}
-    {catalog && !loading && !models.length && <small role="status">未读到模型，可输入模型 ID 或使用默认。</small>}
+    {catalog && !loading && !models.length && <small role="status">{catalog.issue === 'login'
+      ? '客户端认证失败。请在原客户端刷新登录后重新读取，未切换模型。' : '未读到模型，可输入模型 ID 或使用默认。'}</small>}
     {unknown && !loading && <small role="status">此档位需要重新确认，请刷新模型或选择默认强度。</small>}
   </span>
 }

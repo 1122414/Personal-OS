@@ -115,6 +115,32 @@ support_efforts = ["max"]
         (dist / "codebuddy-lite-wb.mjs").touch()
         self.assertIn("CODEBUDDY_FORCE_LITE_WB_BUNDLE=1", RUNTIMES["workbuddy"].launcher(str(script)))
 
+    def test_cursor_model_authentication_error_and_conflicting_opus_receipt(self):
+        cursor = RUNTIMES["cursor"].for_mission()
+        with patch("server.runtime._cli_output", return_value="Error: authentication token. Run cursor-agent login") as read:
+            listing = discover_models(cursor, str(self.root / "cursor"))
+            self.assertEqual(listing["issue"], "login")
+            self.assertEqual(listing["models"], [])
+            self.assertNotIn("token", str(listing))
+            read.return_value = "opus-5.6 - Claude Opus 5.6"
+            self.assertEqual(discover_models(cursor, str(self.root / "cursor"))["models"][0]["id"], "opus-5.6")
+
+        class Process(FakeAgentProcess):
+            def behave(self, prompt):
+                events = [{"type": "system", "subtype": "init", "model": actual},
+                          {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+                          {"type": "result", "result": "ok", "is_error": False}]
+                return "\n".join(map(json.dumps, events)), "", 0
+
+        with patch("server.runtime.subprocess.Popen", Process), patch("server.runtime.SANDBOX_EXEC", "/bin/sh"):
+            for actual, valid in (("Claude Opus 5.6", True), ("opus-5-6[effort=max]", True),
+                                  ("claude-sonnet", False), ("opus-5.5", False)):
+                result = execute(cursor, "/test", "p", self.root, lambda _: None, lambda _: None, model="opus-5.6")
+                self.assertEqual(result.succeeded, valid, actual)
+                self.assertEqual(result.reported_model, actual)
+                if not valid:
+                    self.assertNotIn("ok", result.result)
+
     def test_antigravity_models_are_filtered_from_cli_text(self):
         with patch("server.runtime._cli_output", return_value="* gemini-demo (default)\n  claude-sample - Test"):
             rows = RUNTIMES["gemini"].models("agy")["models"]

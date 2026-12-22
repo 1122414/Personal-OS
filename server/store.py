@@ -1369,6 +1369,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 if texts:
                     texts[-1]["text"], asked = strip_ask_marker(texts[-1]["text"])
             result, asked_in_result = strip_ask_marker(outcome.result)
+            if run and getattr(outcome, "reported_model", ""):
+                run["reported_model"] = outcome.reported_model
             if run and outcome.transcript:
                 run["transcript"] = outcome.transcript
             if not run or run["status"] != "Running":

@@ -86,7 +86,7 @@ function Run({ run, task, latest }) {
     <p className="s-text">{assignment}</p>
     {task.mission && run.message && run.message !== assignment && !latest &&
       <details className="s-tools"><summary>查看分工原文</summary><p className="s-text">{run.message}</p></details>}
-    <div className="s-speaker"><b>{run.agent_id}</b><small>{[choiceLabel(run),
+    <div className="s-speaker"><b>{run.agent_id}</b><small>{[choiceLabel(run), run.reported_model && '回报 ' + run.reported_model,
       waiting && !run.process_started_at ? (run.transport === 'mcp' ? '等待原生会话领取' : '等待进程回执') : labels[run.status]].filter(Boolean).join(' · ')}</small>
       <time>{time(run.finished_at)}</time></div>
     {tools.length > 0 && <details className="s-tools"><summary>{tools.length} 项操作 · {short(tools.at(-1).text, 40)}</summary>

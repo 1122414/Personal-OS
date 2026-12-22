@@ -167,6 +167,8 @@ class ReviewMixin:
 
         before = find()
         listing = self.agent_models(key)
+        if listing.get("issue") == "login":
+            raise ValueError("客户端无法认证，请先在原客户端刷新登录。保留原模型清单。")
         models = []
         for row in listing.get("models", [])[:100]:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str):
