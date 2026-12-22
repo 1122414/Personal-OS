@@ -463,6 +463,50 @@ def steer_authority(item, text):
     return {"authority": policy, "first": rid, "then_write": "", "fix_by": "", "initial": "write"}
 
 
+def check_cursor_request(question, names, route):
+    if "cursor" not in names or not re.search(r"(?<![a-z])(claude|opus)(?![a-z])", question, re.I):
+        return
+    if route.get("transport") == "mcp":
+        raise ValueError("无法确认原生 Cursor 的实际模型。请用自动启动的 Cursor 通道指定 Claude。")
+    model = route.get("model", "")
+    version = re.search(r"opus\s*(\d+)\.(\d+)", question, re.I)
+    if (not re.search("claude|opus|sonnet|haiku", model, re.I)
+            or ("opus" in question.lower() and "opus" not in model.lower())
+            or (version and not re.search(r"(?<!\d)" + r"[._-]".join(version.groups()) + r"(?!\d)", model))):
+        raise ValueError("请先在「执行通道 → Cursor」选定相符的 Claude 模型，未调用默认模型或独立 Claude Code。")
+
+
+def match_supervised_request(payload, pool):
+    """Resolve owner text inside an already approved pool. Never infer access from a goal."""
+    goal = payload.get("goal", "")
+    if payload.get("bridge_intent") == "consult" or not goal or classify(goal) != "dispatch":
+        return payload
+    names = assignees(goal)
+    if not names:
+        return payload
+    if not set(names) <= set(pool):
+        raise ValueError("文字点名的执行者超出授权范围，请先核对")
+    check_cursor_request(goal, names, pool.get("cursor", {}))
+    plan = supervision_order(goal, names, {"adaptive": True, "version": "", "members": list(pool)}, {})
+    if not plan:
+        plan = {"authority": "A", "first": names[0]}
+    actual, wanted = payload.get("authority", "D"), plan["authority"]
+    if actual != "D" and wanted != "D":
+        if payload.get("first") != plan["first"] or (wanted in ("A", "B") and wanted != actual):
+            raise ValueError("目标中点名的人选与选择的分工冲突，请统一后再派发")
+    bound = dict(payload)
+    if actual == "D" and wanted != "D":
+        bound.update(authority=wanted, first=plan["first"])
+    for field in ("require_review", "then_write", "fix_by", "initial"):
+        choice = plan.get(field)
+        if not choice or (field == "initial" and choice == "write"):
+            continue
+        if bound.get(field) not in (None, "", choice) and not (field == "initial" and bound[field] == "write"):
+            raise ValueError("目标中指定的职责与已选分工不一致，请核对")
+        bound[field] = choice
+    return bound
+
+
 def work_order(store, p, question, key, files):
     names = assignees(question)
     project = _selected_project(store, p)
@@ -501,15 +545,8 @@ def work_order(store, p, question, key, files):
         if use_native:
             raise ValueError("原生会话由客户端选择模型，不能通过本机指令更换。")
         return {**base, **specific}
-    if "cursor" in names and re.search(r"(?<![a-z])(claude|opus)(?![a-z])", question, re.I):
-        if use_native and bridge.routes.get("cursor", {}).get("transport") == "mcp":
-            raise ValueError("无法确认原生 Cursor 的实际模型。请用自动启动的 Cursor 通道指定 Claude。")
-        model = store._settings().get("model_defaults", {}).get("cursor", {}).get("model", "")
-        version = re.search(r"opus\s*(\d+)\.(\d+)", question, re.I)
-        if (not re.search("claude|opus|sonnet|haiku", model, re.I)
-                or ("opus" in question.lower() and "opus" not in model.lower())
-                or (version and not re.search(r"(?<!\d)" + r"[.-]".join(version.groups()) + r"(?!\d)", model))):
-            raise ValueError("请先在「执行通道 → Cursor」选定相符的 Claude 模型，未调用默认模型或独立 Claude Code。")
+    cursor = bridge.routes.get("cursor", {}) if use_native else store._settings().get("model_defaults", {}).get("cursor", {})
+    check_cursor_request(question, names, cursor)
     if use_native:
         from . import partner_models
         if partner_models.resolve(store._settings(), p["partner"], p) != bridge.verify_routes(p["partner"]):

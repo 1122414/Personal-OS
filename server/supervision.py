@@ -33,6 +33,8 @@ def selection(project, settings, payload, native_pool=None):
         for name in members:
             preset = settings.get("model_defaults", {}).get(name, {})
             pool[name] = teams.local_route(name, preset.get("model"), settings, preset.get("effort"))
+    from .conductor import match_supervised_request
+    payload = match_supervised_request(payload, pool)
     policy = payload.get("authority", "D")
     first = payload.get("first", "")
     review = payload.get("require_review", "")

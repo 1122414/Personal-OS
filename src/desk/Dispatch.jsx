@@ -74,6 +74,8 @@ export default function Dispatch() {
   const [first, setFirst] = useState('')
   const [reviewer, setReviewer] = useState('')
   const [initial, setInitial] = useState('write')
+  const [fixBy, setFixBy] = useState('')
+  function resetReview() { setReviewer(''); setFixBy('') }
   const [grantId, setGrantId] = useState('')
   const native = mode === 'native'
   const grant = data.partner_bridge
@@ -115,7 +117,7 @@ export default function Dispatch() {
   const current = projects.find(p => p.id === id)
   const standalone = id === ''
   function selectProject(value) {
-    setTakeover(false); setNewFiles(''); setGrantId(''); setInitial('write'); setId(value); setRefs([]); setRemember(false); setFirst(''); setReviewer(''); setAuthority('D')
+    setTakeover(false); setNewFiles(''); setGrantId(''); setInitial('write'); setId(value); setRefs([]); setRemember(false); setFirst(''); resetReview(); setAuthority('D')
     setMode(data.settings.partner_teams?.[value || 'standalone']?.adaptive ? 'supervised' : 'single')
   }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
@@ -128,7 +130,8 @@ export default function Dispatch() {
       ...(bound && grant.takeover ? { takeover: true, untracked: grant.untracked } : !native && takeover ? { takeover: true, untracked: newFiles.split('\n').map(name => name.trim()).filter(Boolean) } : {}), lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
       ...(supervised ? { mode: 'supervised', ...(native ? { bridge_id: grantId } :
         { team_version: team.version, planner_runtime: planner.runtime, planner_model: planner.model, planner_effort: planner.effort }),
-        authority, initial: authority === 'C' ? initial : 'write', first: authority === 'D' ? '' : firstId, require_review: authority === 'A' ? '' : reviewer } : {}),
+        authority, initial: ['A', 'C'].includes(authority) ? initial : 'write', first: authority === 'D' ? '' : firstId,
+        fix_by: authority === 'C' && initial === 'review' ? fixBy : '', require_review: authority === 'A' ? '' : reviewer } : {}),
       ...(mode === 'auto' ? { planner_runtime: planner.runtime } : {}),
       ...routeChoices(dual ? mode : 'single', model, peerModel, planner),
       ...(mode === 'team' ? { members: members.map(({ kind, runtime, model, effort, assignment }) =>
@@ -162,7 +165,7 @@ export default function Dispatch() {
         !current ? <p className="s-tip">原项目已不可用。请重新选择项目或返回新建任务。</p> :
         current.empty_start ? <p className="s-muted s-source">交付归入「{current.name}」。每次任务从空目录开始，沿用项目约定。</p> :
         !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
-          填写项目工作目录</button>，选择干净的 Git 仓库根目录或空目录。</p> :
+          填写项目工作目录</button>，选择 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
       {bound && <p className="s-muted">沿用本次原生授权 · {grant.project_name}{grant.takeover ? ' · 含未提交修改及 ' + grant.untracked.length + ' 个指定新文件' : ''} · 使用伙伴默认模型</p>}
       {!native && current?.workspace_path && !current.empty_start && <div className="s-takeover">
@@ -177,26 +180,31 @@ export default function Dispatch() {
       {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
       <div className="s-row s-chapter"><h3>会话分工</h3>
         <select aria-label="协作方式" value={mode} onChange={e => {
-          setMode(e.target.value); setFirst(''); setReviewer(''); setInitial('write'); setAuthority('D')
+          setMode(e.target.value); setFirst(''); resetReview(); setInitial('write'); setAuthority('D')
           setGrantId(e.target.value === 'native' ? grant?.id : '')
         }}>{options.filter(([key]) => key !== 'native' || canJoin || native).map(([key, label]) =>
           <option key={key} value={key}>{label}</option>)}</select></div>
       <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
       {native && (!bound || !grant.leads.includes(who)) && <p className="s-tip">原授权或负责人不可用，请在本机指令里核对后重新选择。</p>}
       {supervised && (allowed ? <div className="s-supervised">
-        <label>负责人权限<select aria-label="负责人权限" value={authority} onChange={e => { setAuthority(e.target.value); setReviewer(''); setInitial('write') }}>
+        <label>负责人权限<select aria-label="负责人权限" value={authority} onChange={e => { setAuthority(e.target.value); resetReview(); setInitial('write') }}>
           <option value="D">D · 全权托管</option><option value="C">C · 指定起点</option>
           <option value="B">B · 指定主力</option><option value="A">A · 只用指定执行者</option>
         </select></label>
-        {authority !== 'D' && <label>指定执行者<select value={firstId} onChange={e => { setFirst(e.target.value); setReviewer('') }}>
+        {authority !== 'D' && <label>指定执行者<select value={firstId} onChange={e => { setFirst(e.target.value); resetReview() }}>
           {pool.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
-        {authority === 'C' && <label>第一步<select value={initial} onChange={e => { setInitial(e.target.value); setReviewer('') }}>
+        {['A', 'C'].includes(authority) && <label>第一步<select value={initial} onChange={e => { setInitial(e.target.value); resetReview() }}>
           <option value="write">执行或修改</option><option value="inspect">只读排查</option><option value="review">审核现有成果</option>
+        </select></label>}
+        {authority === 'C' && initial === 'review' && pool.length > 1 && <label>发现问题时<select value={fixBy} onChange={e => setFixBy(e.target.value)}>
+          <option value="">由负责人安排</option>{pool.filter(a => a.id !== firstId).map(a =>
+            <option key={a.id} value={a.id}>交给 {a.label} 修订</option>)}
         </select></label>}
         {authority !== 'A' && initial !== 'review' && pool.length > 1 && <label>最终复核<select value={reviewer} onChange={e => setReviewer(e.target.value)}>
           <option value="">由负责人判断</option>{pool.filter(a => authority === 'D' || a.id !== firstId).map(a =>
             <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
-        <small>{authority === 'A' ? '限定一位执行者' : '已授权 · ' + pool.map(a => a.label).join('、')}</small>
+        <small>{authority === 'A' ? (initial === 'write' ? '限定一位执行者' : '只读检查，遇到问题停下等你决定') :
+          initial === 'review' && fixBy ? '只有发现反例才修订，改完交回原审核方。' : '已授权 · ' + pool.map(a => a.label).join('、')}</small>
       </div> : <button type="button" className="s-link" onClick={() => go('settings', { panel: 'channels' })}>
         先在执行通道确认此范围并允许持续统筹<I name="right"/></button>)}
       {!supervised && <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>}

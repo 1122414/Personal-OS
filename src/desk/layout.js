@@ -57,8 +57,9 @@ export function indexDesk(data) {
   for (const task of data.tasks) {
     if (task.archived_at) continue
     const mission = missions.get(task.mission_id)
-    const peerTitle = mission?.strategy === 'review' || (task.role && mission?.review_role === task.role)
-      ? '独立复核' : mission?.assignments?.[task.role] || mission?.peer_assignment || '独立建议'
+    const review = mission?.strategy === 'review' || (task.role && mission?.review_role === task.role) || task.role?.startsWith('review_')
+    const peerTitle = review ? '独立复核' : task.role?.startsWith('author_') ? '前一位作者' :
+      task.role?.startsWith('inspect_') ? '只读排查' : mission?.assignments?.[task.role] || mission?.peer_assignment || '独立建议'
     const title = mission ? short(task.role === 'writer' ? mission.goal : peerTitle, 26) : task.title
     tasks.set(task.id, { ...task, title, mission, runs: runs.get(task.id) || [] })
   }
@@ -110,6 +111,13 @@ export function grouping(items, projects, search) {
 export function assignmentText(task, run) {
   const goal = task.mission
   if (!goal) return run.message || task.description || task.title
+  if (goal.mode === 'supervised') {
+    const row = goal.journal?.find(item => item.run_id === run.id && item.revision === run.revision)
+    if (row?.job) return row.job
+    const pending = goal.journal?.at(-1)
+    if (run.status === 'Running' && !pending?.run_id && pending?.channel === run.runtime &&
+      pending?.revision === run.revision && pending?.job) return pending.job
+  }
   const message = goal.messages?.find(item => item.revision === run.revision)
   if (run.role === 'writer') return message?.text || goal.goal
   if (message && message.target === run.role) return message.text

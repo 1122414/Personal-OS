@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import attachments
-from .common import stamp, local_day, past_or_today, identifier, required_text, synchronized
+from .common import ASK_MARKER, strip_ask_marker, stamp, local_day, past_or_today, identifier, required_text, synchronized
 from .workspace import WorkspaceMixin, WORKSPACE_KINDS, WORKSPACE_ACTIONS
 from .learning import LearningMixin, LEARNING_KINDS, LEARNING_ACTIONS, PRIVATE_KINDS
 from .learning_summary import LearningSummaryMixin, SUMMARY_KINDS, SUMMARY_ACTIONS, SUMMARY_PRIVATE
@@ -67,21 +67,10 @@ def migrate_manual_theme(value: Any) -> str:
 
 RUN_LOG_LINES = 40
 RUN_LOG_LINE_LIMIT = 300
-ASK_MARKER = "【需要你回复】"
 STATE_EVENTS = 200
 AUTO_BACKUPS = 7
 AGENT_RULE = f"完成后简要说明改了什么、怎么验证的。需要用户决定才能继续时直接提问，不要猜，并在回复最后单独一行写{ASK_MARKER}。"
 FOLLOW_UP_TAIL = "继续在同一工作目录内完成。" + AGENT_RULE
-
-
-def strip_ask_marker(text: str) -> tuple[str, bool]:
-    """Drop a last line that is only the ask marker; agents may wrap it in Markdown."""
-    lines = (text or "").rstrip().splitlines()
-    if not lines or lines[-1].strip(" *_`>#-") != ASK_MARKER:
-        return text or "", False
-    return "\n".join(lines[:-1]).rstrip(), True
-
-
 
 
 class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):

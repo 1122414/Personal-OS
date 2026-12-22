@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .common import identifier, required_text, stamp
+from .common import identifier, required_text, stamp, strip_ask_marker
 from .mission_files import fingerprint, inventory, regular_path, safe_relative
 from .partners import request_key
 
@@ -147,7 +147,9 @@ def handle_work(bridge, item, rid, name, args):
         raise ValueError("隔离副本不匹配")
     if name == "read_work":
         return read_copy(root, run["input_digest"], args)
-    text = required_text(args["result"], "执行结果", 32000)
+    text, question = strip_ask_marker(required_text(args["result"], "执行结果", 32000))
+    if question and (not text or args.get("files")):
+        raise ValueError("请单独交回具体问题，不要在等待答复时一并改动文件")
     if args["digest"] != run["input_digest"] or fingerprint(inventory(root)) != args["digest"]:
         raise ValueError("回执与分配的副本版本不匹配")
     if args.get("files"):
@@ -156,7 +158,7 @@ def handle_work(bridge, item, rid, name, args):
         apply_texts(root, run["input_digest"], args["files"])
     task = store.get("task", run["task_id"])
     with store.atomic():
-        run.update(status="Finished", finished_at=stamp(), result=text, receipt=fingerprint(args))
+        run.update(status="Finished", finished_at=stamp(), result=text, needs_reply=question, receipt=fingerprint(args))
         store._record_artifacts(run, run["before_snapshot"])
         store.put("task", {**task, "status": "Review", "result": text})
         store.event("AgentRunFinished", "agent_run", run["id"], task.get("project_id"), {"agent": run["agent_id"]})

@@ -90,3 +90,19 @@ test('a goal appears once in the decision list, without inflating automated clai
   assert.doesNotMatch(attentionNote({ status: 'NeedsReview', evidence }), /通过/)
   assert.equal(attentionNote({ status: 'Blocked', note: '没有收到回复', evidence }), '没有收到回复')
 })
+
+test('supervised assignments keep their actual job after an author handoff and repeated review', () => {
+  const target = { ...mission, mode: 'supervised', strategy: 'supervised', review_role: 'review_cursor',
+    journal: [{ run_id: 'r1', channel: 'codex', revision: 1, job: '恢复按钮' },
+      { run_id: 'r2', channel: 'gemini', revision: 1, job: '核对导航' },
+      { channel: 'gemini', revision: 1, job: '按反例复测' }] }
+  const tasks = [{ id: 'a1', mission_id: 'a', role: 'author_codex' },
+    { id: 'a2', mission_id: 'a', role: 'review_gemini' }, { id: 'a3', mission_id: 'a', role: 'inspect_codex' }]
+  const index = indexDesk({ ...data, missions: [target], tasks })
+  assert.equal(index.tasks.get('a1').title, '前一位作者')
+  assert.equal(index.tasks.get('a2').title, '独立复核')
+  assert.equal(index.tasks.get('a3').title, '只读排查')
+  assert.equal(assignmentText(index.tasks.get('a1'), { role: 'writer', id: 'r1', revision: 1 }), '恢复按钮')
+  assert.equal(assignmentText(index.tasks.get('a2'), { id: 'r2', revision: 1 }), '核对导航')
+  assert.equal(assignmentText(index.tasks.get('a2'), { id: 'r3', status: 'Running', runtime: 'gemini', revision: 1 }), '按反例复测')
+})

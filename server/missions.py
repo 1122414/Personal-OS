@@ -641,7 +641,7 @@ class MissionMixin(SupervisionMixin):
                     and last["workspace_path"] == str(workspace)):
                 session = last.get("external_id") or ""
             history = "" if fresh or session else self._conversation_history(task, runs)
-            lead = item["lead"] if role == "writer" else ("yan" if item["lead"] == "qing" else "qing")
+            lead = item["lead"] if role == "writer" or item["mode"] == "supervised" else ("yan" if item["lead"] == "qing" else "qing")
             fields = {k: item[k] for k in ("goal", "constraints", "decisions", "checks")}
             contract = json.dumps({**fields, "updates": shared_updates(item)}, ensure_ascii=False)
             refs = json.dumps(item.get("references", []), ensure_ascii=False)

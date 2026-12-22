@@ -45,7 +45,7 @@ function ProjectFields({ item, editing }) {
       <Field label="本地工作目录（可选）"><input name="workspace_path" value={path} onChange={e => setPath(e.target.value)} placeholder="/path/to/repository"/></Field>
       {picker && <Button type="button" onClick={choose}>选择文件夹…</Button>}
     </div>
-    <p className="project-help">{error || (path.trim() ? '工作台会从干净的 Git 仓库或空目录建立副本。' :
+    <p className="project-help">{error || (path.trim() ? '工作台会复制 Git 仓库或空目录。需要带上未提交修改时，在分派任务时选择接管。' :
       editing && !item.empty_start ? '未设置目录的旧项目需要补充工作目录才能派发。' : '留空也能派发。任务归入此项目，每次从独立的空目录开始。')}</p>
     {editing ? details : <details className="project-details"><summary>项目说明与阶段</summary>{details}</details>}
   </>

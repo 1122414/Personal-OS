@@ -19,7 +19,7 @@ GOAL = {"type": "string", "minLength": 1, "maxLength": 6000}
 REQUEST = {**STRING, "pattern": "^[A-Za-z0-9_.-]{8,100}$", "description": "本次唯一编号。重试必须使用原编号。"}
 WAIT = {"type": "integer", "minimum": 0, "maximum": 20, "description": "最多等待几秒。超时可重试相同请求。"}
 OFFSET = {"type": "integer", "minimum": 0}
-START = {"request_id": REQUEST, "goal": GOAL, "first": STRING, "reviewer": STRING,
+START = {"request_id": REQUEST, "goal": GOAL, "first": STRING, "reviewer": STRING, "fix_by": STRING,
          "authority": {"type": "string", "enum": ["A", "B", "C", "D"]},
          "intent": {"type": "string", "enum": ["delegate", "consult", "review", "help"]}}
 CLAIM = {"run_id": STRING, "claim_id": REQUEST, "revision": {"type": "integer", "minimum": 1}}
@@ -27,6 +27,7 @@ TEXTS = {"type": "array", "maxItems": 8, "items": {"type": "object", "additional
          "properties": {"path": STRING, "text": {"type": "string"}}, "required": ["path", "text"]}}
 ASK = ("接收一个目标。consult 只讨论提供的文字，delegate 交办，review 请 first 独立审核，help 请 first 先排查。"
        "A 仅指定执行者，B 指定主力，C 指定首步，D 全权。角色用 partner_status 返回的通道 ID。"
+       "review 时可按用户明确指定的修订人填写 fix_by，只有收到反例才交给该执行者，并交回原审核方。"
        "仅在用户明确要求后使用，不转发私聊、凭据或个人资料。请持续用 mission_status 获取交付。")
 
 

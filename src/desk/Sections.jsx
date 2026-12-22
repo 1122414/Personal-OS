@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { version } from '../../package.json'
 import Markdown from '../Markdown'
 import ModelField from '../ModelField'
 import { choiceLabel, modelDefault } from '../modelChoice'
@@ -326,7 +327,7 @@ export function Settings({ panel, setPanel }) {
   function heading(label) {
     return <div className="s-heading"><h1>{label}</h1></div>
   }
-  return <Page title="设置" icon="gear" crumbs="本机工作台"
+  return <Page title="设置" icon="gear" crumbs={`本机工作台 · ${version}`}
     index={<>
       {[['partners','私人伙伴','home'], ['channels','执行通道','split'], ['review','工作方式','switch'], ['local','本机指令','lock'], ['preferences','个人偏好','gear'], ['reports','日报与来源','doc'], ['data','数据与备份','library']].map(([key,label,icon]) =>
         <Row key={key} active={key === chosen} label={label} icon={icon}
@@ -356,7 +357,9 @@ export function Settings({ panel, setPanel }) {
         {info === agent.id && <div className="s-tip">
           {agent.model_select && <ChannelDefault agent={agent}/>}
           <p>{agent.id === 'glm' ? '只接受独立的 GLM Coding Plan 启动器，需兼容 Claude Code 的输出格式。不要填写密钥或默认 Claude 路径。' :
-            agent.id === 'gemini' ? '使用已登录的 Antigravity CLI（agy）。安装桌面应用并不保证命令可用。' :
+            agent.id === 'gemini' ? <>有 agy 时可以自动派发。仅有桌面应用时，到
+              <button className="s-link" onClick={() => setPanel('local')}>本机指令</button>授权在线的 Antigravity 会话主动领取。</> :
+            agent.id === 'cursor' ? '使用 Cursor 订阅。要让晴或砚点名 Claude，请读取模型并选定实际提供的 Opus 版本。无法读取清单时请在原客户端核对登录。' :
             agent.resumable ? '支持按执行回执续接。请填写本机命令名或绝对路径。' : '请填写本机命令名或绝对路径。'}</p>
           <div className="s-row"><input value={values[agent.setting] ?? data.settings[agent.setting] ?? ''} placeholder={agent.binary} aria-label={agent.label + '命令路径'}
             onChange={e => setValues(prev => ({ ...prev, [agent.setting]: e.target.value }))}/>

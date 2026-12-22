@@ -75,7 +75,8 @@ export function Proof({ mission, compact = false }) {
 }
 
 function Run({ run, task, latest }) {
-  const speaker = people[run.lead]?.name || '我'
+  const step = task.mission?.journal?.find(row => row.run_id === run.id)
+  const speaker = people[step?.lead || run.lead]?.name || '我'
   const assignment = assignmentText(task, run)
   const waiting = run.status === 'Running'
   const texts = (run.transcript || []).filter(t => t.type === 'text').map(t => t.text).join('\n\n')
@@ -84,14 +85,17 @@ function Run({ run, task, latest }) {
     <div className="s-speaker"><b>{speaker}</b><small>{run.step || '交给'} · {run.agent_id}</small><time>{time(run.started_at)}</time></div>
     <FileList files={run.attachments}/>
     <p className="s-text">{assignment}</p>
-    {task.mission && run.message && run.message !== assignment && !latest &&
+    {task.mission && run.message && run.message !== assignment && (!latest || step) &&
       <details className="s-tools"><summary>查看分工原文</summary><p className="s-text">{run.message}</p></details>}
     <div className="s-speaker"><b>{run.agent_id}</b><small>{[choiceLabel(run), run.reported_model && '回报 ' + run.reported_model,
       waiting && !run.process_started_at ? (run.transport === 'mcp' ? '等待原生会话领取' : '等待进程回执') : labels[run.status]].filter(Boolean).join(' · ')}</small>
       <time>{time(run.finished_at)}</time></div>
     {tools.length > 0 && <details className="s-tools"><summary>{tools.length} 项操作 · {short(tools.at(-1).text, 40)}</summary>
       {tools.map((item, i) => <p key={i}>{item.text}</p>)}</details>}
-    {run.result || texts ? <Markdown text={run.result || texts} /> : waiting && <p className="s-muted">{run.transport === 'mcp' ?
+    {step?.action === 'review' && step.summary ? <>
+      <p className="s-text">{step.summary}</p>
+      <details className="s-tools"><summary>复核原文</summary><p className="s-text">{run.result}</p></details>
+    </> : run.result || texts ? <Markdown text={run.result || texts} /> : waiting && <p className="s-muted">{run.transport === 'mcp' ?
       (run.process_started_at ? '原生会话已接手，等待交回…' : '请在对应客户端让 Personal OS 领取本次分工。') :
       run.process_started_at ? '进程已启动，等待回复…' : '正在连接执行通道…'}</p>}
     {run.error && <p className="s-error">{run.error}</p>}
@@ -355,7 +359,9 @@ export function Overview() {
           {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
         {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
           <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b>
-          <span>{[t.role === 'writer' ? '主会话' : t.role?.startsWith('author_') ? '前一位作者' : m.review_role === t.role || m.strategy === 'review' ? '独立复核' : '协作会话', choiceLabel(t), t.runs[0]?.step].filter(Boolean).join(' · ')}</span>
+          <span>{[...new Set([t.role === 'writer' ? '主会话' : t.role?.startsWith('author_') ? '前一位作者' :
+            t.role?.startsWith('review_') || m.review_role === t.role || m.strategy === 'review' ? '独立复核' : '协作会话',
+            choiceLabel(t), t.runs[0]?.step].filter(Boolean))].join(' · ')}</span>
           <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
         {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
         <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>

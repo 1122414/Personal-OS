@@ -248,3 +248,48 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertIn("登录", result["note"])
         self.assertNotIn("private", str(result))
         self.assertEqual(result["history"][-1]["verdict"], "failed")
+
+    def test_native_review_first_assigns_only_a_confirmed_defect(self):
+        self.enable()
+        start = dict(goal="核对菜单", intent="review", first="gemini", reviewer="gemini",
+                     fix_by="cursor", request_id="mcp-review-fix")
+        with self.assertRaises(ValueError):
+            self.send("ask_yan", dict(start, fix_by="codex"))
+        key = self.rpc("ask_yan", start)["id"]
+        job, claim = self.claim("initial")
+        self.assertFalse(self.author.called)
+        self.rpc("return_work", {**claim, "digest": job["digest"],
+                                 "result": '{"verdict":"fail","reason":"找不到菜单"}'}, "antigravity")
+        job, claim = self.claim("after")
+        self.assertEqual(self.author.call_count, 1)
+        self.assertIn("找不到菜单", self.author.call_args.args[1])
+        self.rpc("return_work", {**claim, "digest": job["digest"],
+                                 "result": '{"verdict":"pass","reason":"已显示菜单"}'}, "antigravity")
+        self.assertEqual(self.wait(key)["status"], "NeedsReview")
+        result = self.rpc("mission_status", {"id": key})
+        self.assertEqual((result["lead"], result["repairs"], result["review"]["verdict"]), ("yan", 1, "pass"))
+        self.assertEqual([r["lead"] for r in self.store.all("agent_run")], ["yan"] * 3)
+        self.assertFalse(self.events)
+
+    def test_native_owner_question_and_same_lead_return(self):
+        self.enable()
+        key = self.send("ask_yan", dict(goal="撰写标题", first="gemini", authority="A",
+                                        request_id="ask-user-native"))["id"]
+        job, claim = self.claim("question")
+        request = {**claim, "digest": job["digest"], "result": "标题用哪一个？\n【需要你回复】"}
+        with self.assertRaises(ValueError):
+            self.send("return_work", {**request, "files": [{"path": "title", "text": "不能先写"}]}, "antigravity")
+        self.send("return_work", request, "antigravity")
+        item = self.wait(key)
+        self.assertEqual(item["status"], "WaitingInput")
+        status = self.send("mission_status", {"id": key})
+        self.assertEqual(status["result"], "标题用哪一个？")
+        self.send("follow_up", {"id": key, "version": status["version"], "request_id": "reply-user-native",
+                                "text": "采用海风"})
+        job, claim = self.claim("answer")
+        self.assertIn("采用海风", job["instructions"])
+        self.assertEqual(job["revision"], 2)
+        self.send("return_work", {**claim, "digest": job["digest"], "result": "海风"}, "antigravity")
+        self.assertEqual(self.wait(key)["status"], "NeedsReview")
+        self.assertFalse(self.events)
+        self.assertTrue(all(run["lead"] == "yan" for run in self.store.all("agent_run")))

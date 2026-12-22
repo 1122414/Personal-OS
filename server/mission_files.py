@@ -83,7 +83,7 @@ def source_files(root, *, takeover=False, untracked=()):
     if Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != root:
         raise ValueError("请选择项目仓库的根目录")
     if not takeover and git(root, "status", "--porcelain=v1", "--untracked-files=normal"):
-        raise ValueError("原目录有未提交内容。请先自行处理，或选择一个干净副本，未派发")
+        raise ValueError("原目录有未提交内容。请在分派新任务时勾选「接管当前修改」，或选择干净的副本。未派发。")
     head = git(root, "rev-parse", "--verify", "HEAD").decode("ascii").strip()
     names = [os.fsdecode(raw) for raw in git(root, "ls-files", "-z").split(b"\0") if raw]
     if takeover:

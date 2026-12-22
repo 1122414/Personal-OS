@@ -157,10 +157,13 @@ class PartnerBridge(CommandBridge):
         if intent in ("review", "help"):
             if not first or policy != "C" or (intent == "review" and first == RID[client]):
                 raise ValueError("审核或排查请用 C 指定首步，提交方不能独立审核自己的成果")
+        if "fix_by" in args and intent != "review":
+            raise ValueError("按反例指定返修人只能用于先审核的任务")
         if intent == "consult" and set(args) - {"goal", "intent", "request_id"}:
             raise ValueError("咨询只接收文字，不能附带分工")
         payload = {"request_id": "native-" + digest, "goal": args["goal"], "mode": "supervised", "lead": lead,
                    "first": first, "authority": policy, "initial": initial, "require_review": args.get("reviewer", ""),
+                   "fix_by": args.get("fix_by", ""),
                    "bridge_id": grant["id"], "bridge_origin": client, "bridge_intent": intent}
         if intent != "consult" and grant["project_id"]:
             payload.update(project_id=grant["project_id"], **takeover_files(grant))

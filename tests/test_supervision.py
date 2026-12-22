@@ -317,3 +317,28 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(opts["require_review"], "gemini")
         self.assertNotEqual(conductor.classify("C 模式，如果让 Cursor 审核呢？"), "dispatch")
         self.assertNotEqual(conductor.classify("A，先别让 Codex 做了"), "dispatch")
+
+    def test_form_respects_written_owner_limits_and_refuses_conflicts(self):
+        self.outputs = ["简短说明"]
+        item = self.wait(self.create(goal="只让 Codex 做这件事", authority="D"))
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(item["authority"], "A")
+        self.assertEqual([a[0] for a in self.actions], ["codex"])
+        for n, goal in enumerate(["只让 Kimi 写一份说明", "只让 Cursor 写一份说明", "先让 Claude 审核", "让 Claude Opus 5.4 写代码"]):
+            with self.assertRaises(ValueError):
+                self.create(goal=goal, first="codex", authority="C", request_id="mismatch-" + str(n))
+        with self.assertRaisesRegex(ValueError, "Claude"):
+            self.create(goal="让 Claude Opus 5.5 写代码", request_id="other-version")
+        self.assertEqual(len(self.actions), 1)
+
+    def test_form_repair_is_explicit_and_cannot_call_the_reviewer_as_writer(self):
+        for n, fields in enumerate([dict(fix_by="gemini"), dict(fix_by="kimi"),
+                dict(initial="write", fix_by="cursor"), dict(authority="A", fix_by="cursor")]):
+            p = dict(first="gemini", authority="C", initial="review", request_id=f"fail-route-{n}")
+            with self.assertRaises(ValueError):
+                self.create(**{**p, **fields})
+        self.outputs = ['{"verdict":"unknown","reason":"缺少基准图"}']
+        item = self.wait(self.create(first="gemini", authority="C", initial="review", fix_by="cursor"))
+        self.assertEqual(item["status"], "NeedsReview")
+        self.assertEqual([a[0] for a in self.actions], ["gemini"])
+        self.assertFalse(self.events)
