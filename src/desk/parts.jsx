@@ -136,7 +136,7 @@ export function useDraft(id) {
     setDrafts(items => {
       if (items[id] !== item) return items
       const next = { ...items }
-      if (item?.mode === 'talk') next[id] = { mode: 'talk', choice: item.choice }
+      if (item?.mode === 'talk') next[id] = { mode: 'talk' }
       else delete next[id]
       return next
     })

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import ConversationWork from './ConversationWork'
 import Markdown from '../Markdown'
-import ModelField from '../ModelField'
-import { choiceLabel, modelDefault } from '../modelChoice'
+import { PartnerModel, partnerDefault } from './PartnerModel'
+import { choiceLabel } from '../modelChoice'
 import { FileList, useFileInput } from './Attachments'
 import { fileFields, fileMessage } from './fileInputs'
 import { labels, people, routeLabel, short, time } from './layout'
@@ -107,8 +107,10 @@ export default function Companion() {
   const target = index.missions.get(draft.target?.id)
   const stale = !!draft.target && (target?.lead !== who || target.version !== draft.target.version)
   const previous = turns.at(-1)
-  const choice = draft.choice || (previous?.requested_model !== undefined ?
-    { model: previous.requested_model, effort: previous.effort } : modelDefault(data.settings, 'codex'))
+  const choice = draft.choice || partnerDefault(data.settings, who)
+  const council = draft.mode === 'council'
+  const routes = data.runtime.agents
+  const colleague = partnerDefault(data.settings, who === 'qing' ? 'yan' : 'qing')
   const answering = state?.turns.find(t => t.status === 'Running')
   const busy = sending || state?.busy
   const thread = view === 'dialog'
@@ -139,15 +141,15 @@ export default function Companion() {
     <select className="s-chat-mode" aria-label="对话方式" value={draft.mode} disabled={sending || !!draft.target}
       onChange={e => draft.setMode(e.target.value)}>
       <option value="auto">{person.name}来判断</option><option value="talk">只聊天</option>
+      {!discussion && !draft.target && <option value="council">晴砚共议</option>}
       <option value="delegate">{discussion || draft.target ? '追加要求' : '直接派发'}</option>
     </select>
-    <span>Codex</span>
-    <ModelField compact runtime="codex" agent={data.runtime.agents.find(a => a.id === 'codex')}
-      label="私聊" value={choice} onChange={draft.choose} disabled={sending}/>
+    <PartnerModel compact label="私聊" value={choice} change={draft.choose} disabled={sending}/>
+    {draft.choice && <button className="s-link" onClick={() => draft.choose(null)}>恢复默认</button>}
   </div>
-  const projectPicker = !discussion && !draft.target && draft.mode !== 'talk' &&
+  const projectPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
     <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
-  const hint = draft.mode === 'talk' ? '只与' + person.name + '对话，不派发任务' : draft.mode === 'delegate' ?
+  const hint = council ? '两人独立回答后汇总 · 3 次调用 · 只共享本条与附件 · 另一通道 ' + (routes.find(a => a.id === colleague.runtime)?.label || colleague.runtime) : draft.mode === 'talk' ? '只与' + person.name + '对话，不派发任务' : draft.mode === 'delegate' ?
     '将本条消息和附件交给执行者' : '明确委派时共享本条消息和附件，私聊记录不会转发'
   function bind(item) {
     draft.bind({ id: item.id, version: item.version, title: short(item.goal, 30) })
@@ -157,10 +159,10 @@ export default function Companion() {
     if (sendingRef.current || !text || state?.busy || invalid || stale) return false
     sendingRef.current = true; setSending(true)
     try {
-      const result = await run('chat_partner', { partner: who, question: text, request_id: request, ...choice, ...fileFields(draft.files),
+      const result = await run('chat_partner', { partner: who, question: text, request_id: request, partner_runtime: choice.runtime, model: choice.model, effort: choice.effort, ...fileFields(draft.files),
         dialog_mode: draft.mode, ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } :
           target ? { work_id: target.id, work_version: draft.target.version } :
-            draft.projectId && draft.mode !== 'talk' ? { project_id: draft.projectId, project_version: project?.updated_at } : {}) })
+            draft.projectId && !council && draft.mode !== 'talk' ? { project_id: draft.projectId, project_version: project?.updated_at } : {}) })
       if (!result) return false
       follow.current = true
       if (view === 'welcome') go('dialog', { who })
@@ -205,8 +207,12 @@ export default function Companion() {
             {turn.subject && <small><I name="folder" size={14}/>{short(turn.subject, 38)} · 第 {turn.revision} 版</small>}
             <FileList files={turn.attachments}/>
             <p className="s-text">{turn.question}</p>
-            <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{turn.action ? (turn.rejected ? '未执行' : '工作台回执') : choiceLabel(turn)}</small>
+            <div className="s-speaker"><Portrait small who={who}/><b>{person.name}</b><small>{turn.action ? (turn.rejected ? '未执行' : '工作台回执') : [routes.find(a => a.id === turn.runtime)?.label, choiceLabel(turn)].filter(Boolean).join(' · ')}</small>
               <time>{time(turn.finished_at)}</time></div>
+            {turn.opinions?.map(op => <details key={op.partner} className="s-team-steps">
+              <summary>{people[op.partner].name}的独立意见 · {op.runtime} {op.model}</summary>
+              <Markdown text={op.answer}/></details>)}
+            {turn.council && turn.answer && <b>共同建议与分歧</b>}
             {turn.answer && !(turn.action === 'dispatch' && turn.work_id && lastReceipt.get(turn.work_id) === turn.id && index.missions.has(turn.work_id)) && <Markdown text={turn.answer}/>}
             {turn.status === 'Running' && !turn.answer && <p role="status">正在想…</p>}
             {turn.work_id && lastReceipt.get(turn.work_id) === turn.id && index.missions.has(turn.work_id) &&
@@ -281,10 +287,10 @@ export default function Companion() {
             if (!message || busy) return go('dialog', { who })
             if (await send(message, draft.request)) draft.sent()
           }}><I name="arrow" size={16}/>{!message ? (turns.length ? '继续对话' : '进入对话') :
-            draft.mode === 'delegate' ? '交给' + person.name : '发给' + person.name}</button>
+            council ? '邀请两人讨论' : draft.mode === 'delegate' ? '交给' + person.name : '发给' + person.name}</button>
         </div>
       </div>
-      <div className="s-row s-hint"><span><I name="lock" size={14}/>{draft.mode !== 'talk' && route ? route + ' · ' : ''}{hint}</span>
+      <div className="s-row s-hint"><span><I name="lock" size={14}/>{!council && draft.mode !== 'talk' && route ? route + ' · ' : ''}{hint}</span>
         {memory}<button className="s-link" onClick={prepare}>自己指定会话<I name="right" size={13}/></button>
       </div>
     </div>}

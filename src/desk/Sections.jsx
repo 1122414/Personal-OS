@@ -10,6 +10,7 @@ import { TodayCards } from '../learning/Cards.jsx'
 import { DataSettings, Preferences } from './Preferences'
 import { Shelf, shelfNames } from './Shelf'
 import LocalCommands from './LocalCommands'
+import { PartnerPreset } from './PartnerModel'
 import { WorkReview } from './WorkReview'
 import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
 import { labels, people, routeLabel, short, time } from './layout'
@@ -275,15 +276,15 @@ function TeamScope({ agents, project, saved }) {
     } finally { setBusy(false) }
   }
   return <>
-    <p className="s-muted">没有点名时，晴和砚可通过 Codex 选人。选中的客户端可能收到本次任务、附件{project && '和项目副本'}。
+    <p className="s-muted">没有点名时，由当前伙伴的模型选择执行者。选中的客户端可能收到本次任务、附件{project && '和项目副本'}。
       最多六条通道，同时运行两个会话。点名时按你的指令分工。</p>
     <div className="s-team-list">
       {agents.map(a => <label key={a.id}>
-        <input type="checkbox" checked={members.includes(a.id)} disabled={busy || a.id === 'codex' ||
+        <input type="checkbox" checked={members.includes(a.id)} disabled={busy ||
           (!members.includes(a.id) && (!a.available || members.length >= 6))}
           onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
         <span><b>{a.label}</b><small>{!a.available ? '未找到命令' : a.login_needed ? '最近登录失效' :
-          (a.id === 'codex' ? '负责分工' : a.last_response_at ? '有成功回执' : '登录未验证')}</small></span>
+          (a.last_response_at ? '有成功回执' : '登录未验证')}</small></span>
         <small className="s-team-model">{choiceLabel(data.settings.model_defaults?.[a.id], '通道默认')}</small></label>)}
     </div>
     <div className="s-row">
@@ -315,7 +316,7 @@ function TeamSettings({ agents }) {
 export function Settings({ panel, setPanel }) {
   const { data, lead, run, go, themed, setThemed } = useDesk()
   const [values, setValues] = useState({})
-  const agents = data.runtime.agents.filter(a => !a.remote)
+  const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')
   const [info, setInfo] = useState('')
   const chosen = ['channels','review','local','preferences','data','reports'].includes(panel) ? panel : 'partners'
   function heading(label) {
@@ -330,13 +331,13 @@ export function Settings({ panel, setPanel }) {
     </>}>
     {chosen === 'partners' && <>{heading('私人伙伴')}
       <p className="s-muted">主要伙伴负责接下新目标。已有的工作保持原负责人。</p>
-      {Object.entries(people).map(([id, person]) => <div className="s-line" key={id}>
+      {Object.entries(people).map(([id, person]) => <section key={id}><div className="s-line">
         <Portrait who={id}/><b>{person.name} · {person.alias}</b><span/>
         <button className="s-link" onClick={() => go('dialog', { who: id })}>私聊与约定</button>
-        {lead === id ? <small>主要伙伴</small> : <button className="s-btn" onClick={() => run('set_partner', { partner: id })}>设为主要伙伴</button>}</div>)}
+        {lead === id ? <small>主要伙伴</small> : <button className="s-btn" onClick={() => run('set_partner', { partner: id })}>设为主要伙伴</button>}</div><PartnerPreset who={id}/></section>)}
       {images['Qing-Yan'] && <label className="s-line"><I name="home"/><span>晴砚居 · 本地插画主题</span>
         <input type="checkbox" checked={themed} onChange={e => setThemed(e.target.checked)}/></label>}
-      <p className="s-muted">闲聊通过本机 Codex 处理，对话和约定保存在本机。委派的内容、附件和任务结果会另存在工作台，清空对话不会删除任务。</p>
+      <p className="s-muted">伙伴分别选择通道、模型和强度。临时选择不会覆盖默认设置。委派的内容、附件和任务结果会另存在工作台，清空对话不会删除任务。</p>
       <button className="s-link" onClick={() => setPanel('channels')}>管理执行通道<I name="right"/></button>
     </>}
     {chosen === 'channels' && <>{heading('执行通道')}

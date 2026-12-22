@@ -13,12 +13,12 @@ import threading
 import time
 from pathlib import Path
 
-from . import attachments, teams
+from . import attachments, partner_models, teams
 from .teams import local_route
 from .common import identifier, required_text, stamp
 from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, web_helper
 from .partners import PERSONAS, ask_codex, partner_id, request_key, shared_updates
-from .runtime import RUNTIMES, can_resume, command_stamp, model_choice
+from .runtime import RUNTIMES, can_resume, command_stamp
 
 MISSION_KINDS = ("mission", "mission_base", "mission_receipt")
 MISSION_ACTIONS = ("create_mission", "handoff_mission", "control_mission", "continue_mission", "accept_mission",
@@ -51,19 +51,15 @@ def route_fields(route, prefix=""):
 
 
 def plan_mission(mission, executable, cancel, *, files=()):
-    parts = {}
-    def receive(kind, value):
-        if kind == "message":
-            parts[value["id"]] = value["text"]
     contract = {key: mission[key] for key in ("goal", "constraints", "checks")}
     prompt = json.dumps({**contract, "updates": shared_updates(mission)}, ensure_ascii=False)
     rules = (PERSONAS[mission["lead"]] + "你对交付负责。只选最少的必要协作。"
              "独立能完成用 single，需要不同创意并行用 pair，错误昂贵或事实需核验用 review。"
              "reason 写一句理由。peer_assignment 只描述协作者职责。不要新增授权和项目。")
-    ask_codex(executable, cancel, rules, prompt, receive, PLAN_SCHEMA, **mission.get("planner_choice", {}),
-              **({"files": files} if files else {}))
+    text = partner_models.collect(ask_codex, mission.get("planner_choice", {}), executable, cancel, rules,
+                                  prompt, PLAN_SCHEMA, files)
     try:
-        plan = json.loads(list(parts.values())[-1])
+        plan = json.loads(text)
         if not isinstance(plan, dict) or set(plan) != set(PLAN_SCHEMA["required"]):
             raise ValueError()
         if plan["strategy"] not in ("single", "pair", "review"):
@@ -250,7 +246,7 @@ class MissionMixin:
             if trial or p.get("remember_routes") or quick:
                 raise ValueError("自动分工范围只能在执行通道里保存")
             pool = teams.authorized_pool(project, settings, selection.get("team_version"))
-            routes = {"writer": pool["codex"]}
+            routes = {"writer": pool.get("codex", next(iter(pool.values())))}
             grouping = {"pool": pool, "team_version": selection["team_version"]}
         else:
             writer = local_route(selection.get("runtime", "codex"), selection.get("model"), settings, selection.get("effort"))
@@ -266,16 +262,15 @@ class MissionMixin:
                                                  selection.get("peer_effort"))
         files = p.get("attachments", ())
         attachments.check_routes(files, grouping.get("pool", routes).values())
-        planner = self.codex_command() if mode in ("auto", "smart") else None
-        if mode in ("auto", "smart") and not planner:
-            raise ValueError("自动分工需要本机 Codex，也可以直接指定分工")
-        planner_stamp = command_stamp(planner)
         planning = {}
-        if planner:
-            choice = model_choice(RUNTIMES["codex"], selection.get("planner_model"), selection.get("planner_effort"))
-            attachments.check_routes(files, [{"runtime": "codex", **choice}])
-            if choice["model"]:
+        planner = None
+        if mode in ("auto", "smart"):
+            choice = partner_models.resolve(settings, lead, selection, "planner_")
+            planner = partner_models.command(self, choice)
+            attachments.check_routes(files, [choice])
+            if choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
                 planning["planner_choice"] = choice
+        planner_stamp = command_stamp(planner)
         route_signature = fingerprint({"routes": routes, "planner": planner_stamp, **planning,
                                        **({"review_role": grouping["review_role"]} if mode == "team" else {})})
         if quick is not None and route_signature != profile["signature"]:
@@ -661,7 +656,7 @@ class MissionMixin:
             return current
         if current["calls"] >= MAX_CALLS:
             raise ValueError("本轮已到达调用上限，请核对结果")
-        planner = self.codex_command()
+        planner = partner_models.command(self, current.get("planner_choice", {"runtime": "codex"}))
         if not planner or current.get("planner_stamp") != command_stamp(planner):
             raise ValueError("统筹通道已变更，未将目标转发给新通道")
         mission = self._step(key, cancel, lambda m: self._mission_change(
@@ -674,7 +669,7 @@ class MissionMixin:
             else:
                 response = plan_mission(mission, planner, cancel, **({"files": files} if files else {}))
         except (OSError, ValueError, RuntimeError):
-            raise ValueError("分工失败或返回了无效计划，请检查 Codex 后重试") from None
+            raise ValueError("分工失败或返回了无效计划，请检查负责人模型后重试") from None
 
         def commit_plan(item):
             if item.get("pending_update"):

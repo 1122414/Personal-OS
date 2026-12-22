@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from . import partner_models
 from .common import identifier, required_text, stamp
 from .mission_files import fingerprint
 from .partners import PERSONAS, ask_codex, shared_updates
@@ -31,9 +32,9 @@ def team_stamp(project, routes):
 
 
 def pool_for(project, settings, members):
-    if (not isinstance(members, list) or not 2 <= len(members) <= MAX_MEMBERS or "codex" not in members
+    if (not isinstance(members, list) or not 2 <= len(members) <= MAX_MEMBERS
             or not all(isinstance(x, str) for x in members) or len(set(members)) != len(members)):
-        raise ValueError("请选择 Codex 及至少一条其他本机通道，合计最多六条")
+        raise ValueError("请选择两到六条不同的本机通道")
     routes = {}
     for rid in members:
         choice = settings.get("model_defaults", {}).get(rid, {})
@@ -139,13 +140,6 @@ def choose_team(mission, executable, cancel, files):
     payload = {field: mission[field] for field in ("goal", "constraints", "checks")}
     payload["updates"] = shared_updates(mission)
     payload["channels"] = [{"id": rid, "model": x["model"], "effort": x.get("effort", "")} for rid, x in pool.items()]
-    parts = {}
-
-    def receive(kind, value):
-        if kind == "message":
-            parts[value["id"]] = value["text"]
-    ask_codex(executable, cancel, rules, json.dumps(payload, ensure_ascii=False), receive, plan_schema(pool),
-              **mission.get("planner_choice", {}), **({"files": files} if files else {}))
-    if not parts:
-        raise ValueError("没有收到分工计划")
-    return checked_plan(json.loads(list(parts.values())[-1]), pool)
+    text = partner_models.collect(ask_codex, mission.get("planner_choice", {}), executable, cancel, rules,
+                                  json.dumps(payload, ensure_ascii=False), plan_schema(pool), files)
+    return checked_plan(json.loads(text), pool)

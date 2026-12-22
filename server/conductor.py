@@ -9,11 +9,11 @@ from .runtime import RUNTIMES, command_stamp, discover_models, model_choice
 ALIASES = {
     "codex": ("codex", "gpt", "chatgpt"), "kimi": ("kimi", "月之暗面"),
     "gemini": ("gemini", "antigravity", "谷歌双子座"), "glm": ("glm", "智谱"),
-    "cursor": ("cursor",), "workbuddy": ("workbuddy", "codebuddy", "工作搭子"),
-    "claude": ("claude code", "claude"), "multica": ("multica",),
+    "cursor": ("cursor", "claude", "opus", "opus 5.6"), "workbuddy": ("workbuddy", "codebuddy", "工作搭子"),
+    "claude": ("claude code",), "multica": ("multica",),
 }
 NAMES = {alias: rid for rid, names in ALIASES.items() for alias in names}
-TOOL = re.compile(r"(?<![a-z])(" + "|".join(sorted(NAMES, key=len, reverse=True)) + r")(?![a-z])", re.I)
+TOOL = re.compile(r"(?<![a-z])(" + "|".join(re.escape(name) for name in sorted(NAMES, key=len, reverse=True)) + r")(?![a-z])", re.I)
 ACTIVE = {"Preparing", "Planning", "Running", "Verifying", "Paused"}
 ENDED = {"Accepted", "Canceled"}
 STATUS = {"Preparing": "已接收", "Planning": "正在分工", "Running": "正在处理", "Paused": "已暂停",
@@ -244,22 +244,25 @@ def progress(store, mission):
     return f"「{title}」{header}。{detail}"
 
 
+def planner_options(p):
+    return {"planner_" + name: p[key] for name, key in (("runtime", "partner_runtime"), ("model", "model"),
+                                                        ("effort", "effort")) if key in p}
+
+
 def selected_routes(store, names, mode, p):
     settings = store._settings()
     defaults = settings.get("model_defaults", {})
     chosen = {}
     for prefix, rid in zip(("", "peer_"), names):
         route = defaults.get(rid, {})
-        if rid == "codex" and (p.get("model") or p.get("effort")):
+        if rid == "codex" and not p.get("partner_runtime") and (p.get("model") or p.get("effort")):
             route = p
         chosen[prefix + "runtime"] = rid
         for field in ("model", "effort"):
             if route.get(field):
                 chosen[prefix + field] = route[field]
     if mode == "auto":
-        for field in ("model", "effort"):
-            if p.get(field):
-                chosen["planner_" + field] = p[field]
+        chosen.update(planner_options(p))
     return chosen
 
 
@@ -392,9 +395,17 @@ def work_order(store, p, question, key, files):
         raise ValueError("Multica 是独立的远端入口，未把你的内容转给外部调度器。")
     if (specific := explicit_models(question, names)) is not None:
         return {**base, **specific}
+    if "claude" in names:
+        raise ValueError("当前未启用独立 Claude Code。请使用 Cursor 并选择对应模型。")
+    if "cursor" in names and re.search(r"\b(claude|opus)\b", question, re.I):
+        model = store._settings().get("model_defaults", {}).get("cursor", {}).get("model", "")
+        version = re.search(r"opus\s*(\d+)\.(\d+)", question, re.I)
+        if (not re.search("claude|opus|sonnet|haiku", model, re.I)
+                or ("opus" in question.lower() and "opus" not in model.lower())
+                or (version and not re.search(r"(?<!\d)" + r"[.-]".join(version.groups()) + r"(?!\d)", model))):
+            raise ValueError("请先在「执行通道 → Cursor」选定相符的 Claude 模型，未调用默认模型或独立 Claude Code。")
     if not names and team:
-        return {**base, "mode": "smart", "team_version": team["version"],
-                "planner_model": p.get("model"), "planner_effort": p.get("effort")}
+        return {**base, "mode": "smart", "team_version": team["version"], **planner_options(p)}
     if len(names) > 1:
         return {**base, **explicit_team(store, question, names, p)}
     mode = "single" if names else "auto"

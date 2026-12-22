@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react'
 import ModelField from '../ModelField'
+import { PartnerModel, partnerDefault } from './PartnerModel'
 import { modelDefault, routeChoices } from '../modelChoice'
 import { people, requestId } from './layout'
 import { useFileInput } from './Attachments'
@@ -8,7 +9,7 @@ import { I, ProjectPicker, StudioArt, Tool, useDesk } from './parts'
 
 const options = [
   ['single', '独立完成', '只派一个会话，完成后核对文件条件。'],
-  ['auto', '由负责人安排', '由 Codex 判断是否需要第二个会话，最多使用下面两条通道。'],
+  ['auto', '由负责人安排', '由伙伴判断是否需要第二个会话，最多使用下面两条通道。'],
   ['pair', '并行协作', '两个会话各用一份副本，主会话整合另一个会话的建议。'],
   ['team', '多人分工', '最多六个会话。取材者分批独立工作，主会话汇总，最后可安排一人复核。'],
   ['review', '独立复核', '主会话交付后，另一会话独立复核。发现反例则交回返修。'],
@@ -57,7 +58,7 @@ function CheckRow({ check, set, remove }) {
 
 export default function Dispatch() {
   const { data, assignment: args, lead, open, run, openMission, go } = useDesk()
-  const agents = data.runtime.agents.filter(a => !a.remote)
+  const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')
   const projects = data.projects.filter(p => p.status === 'Active')
   const [id, setId] = useState(args?.todo?.project_id || args?.project || '')
   const [who, setWho] = useState(args?.lead || lead)
@@ -68,7 +69,7 @@ export default function Dispatch() {
   const [model, setModel] = useState(() => modelDefault(data.settings, runtime))
   const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
   const [peerModel, setPeerModel] = useState(() => modelDefault(data.settings, peer))
-  const [planner, setPlanner] = useState(() => args?.planner || modelDefault(data.settings, 'codex'))
+  const [planner, setPlanner] = useState(() => args?.planner || partnerDefault(data.settings, who))
   const [members, setMembers] = useState(() => [{ id: requestId(), kind: 'advise', runtime: peer, assignment: '', ...peerModel }])
   function changeMember(id, fields) {
     setMembers(prev => prev.map(m => m.id === id ? { ...m, ...fields } : m))
@@ -102,6 +103,7 @@ export default function Dispatch() {
     e.preventDefault()
     if (!ready || inFlight.current) return
     const payload = { remember_routes: remember, lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
+      ...(mode === 'auto' ? { planner_runtime: planner.runtime } : {}),
       ...routeChoices(dual ? mode : 'single', model, peerModel, planner),
       ...(mode === 'team' ? { members: members.map(({ kind, runtime, model, effort, assignment }) =>
         ({ kind, runtime, model, effort, assignment: assignment.trim() })) } : {}),
@@ -127,7 +129,7 @@ export default function Dispatch() {
           {upload.picker}
           <ProjectPicker label="所属项目" value={id} onChange={selectProject} locked={!!args?.todo?.project_id} disabled={busy}/>
           <span className="s-spacer"/>
-          <select value={who} aria-label="本次负责人" onChange={e => setWho(e.target.value)}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
+          <select value={who} aria-label="本次负责人" onChange={e => { setWho(e.target.value); setPlanner(partnerDefault(data.settings, e.target.value)) }}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
         </div>
       </div>
       {standalone ? <p className="s-muted s-source">为这次任务单独建一个空目录。不会创建项目，也不带入项目文件或约定。</p> :
@@ -136,13 +138,13 @@ export default function Dispatch() {
         !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
           填写项目工作目录</button>，选择干净的 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
-      {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' ? '负责分工的 Codex 和实际参与的会话' :
+      {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' ? '负责分工的伙伴和实际参与的会话' :
         mode === 'single' ? '主会话' : mode === 'review' ? '主会话和独立复核会话' : '主会话和协作会话'}。PDF 只发送提取的文字。</p>}
       {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
       {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
       <div className="s-row s-chapter"><h3>会话分工</h3>
         <select aria-label="协作方式" value={mode} onChange={e => setMode(e.target.value)}>{options.map(([key, label]) =>
-          <option key={key} value={key} disabled={key === 'auto' && !data.runtime.codex_available}>{label}</option>)}</select></div>
+          <option key={key} value={key}>{label}</option>)}</select></div>
       <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
       <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>
       {dual && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
@@ -167,7 +169,7 @@ export default function Dispatch() {
         })}
         <button className="s-link" type="button" onClick={addMember} disabled={members.length >= 5}><I name="plus"/>添加会话</button>
       </div>}
-      {mode === 'auto' && <Channel agents={agents} label="负责人" value="codex" model={planner} changeModel={setPlanner}/>}
+      {mode === 'auto' && <div className="s-chat-picker"><b>负责人</b><PartnerModel compact label="负责人" value={planner} change={setPlanner}/></div>}
       {persistent && <p className="s-muted">Persistent 会启用客户端的持续模式。每轮委派仍限 45 分钟、最多 8 次调用，可随时停止。</p>}
       {!runtime && <button type="button" className="s-link" onClick={() => go('settings')}>设置本地订阅通道</button>}
       {mode === 'pair' && <label className="s-job">交给协作会话的事
@@ -189,7 +191,7 @@ export default function Dispatch() {
       {current && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
         <span>记住「{current.name}」的分工，下次可直接交给伙伴
           <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>}
-      <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{mode === 'auto' && '自动分工会将目标与条件交给 Codex。'}按各通道当前登录配置运行，额度未知。</p>
+      <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{mode === 'auto' && '自动分工会将目标与条件交给所选负责人通道。'}按各通道当前登录配置运行，额度未知。</p>
     </div>
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
       <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
