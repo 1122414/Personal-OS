@@ -64,6 +64,8 @@ export default function Dispatch() {
   const [id, setId] = useState(args?.todo?.project_id || args?.project || '')
   const [who, setWho] = useState(args?.lead || lead)
   const [goal, setGoal] = useState(args?.goal || '')
+  const [takeover, setTakeover] = useState(false)
+  const [newFiles, setNewFiles] = useState('')
   const [constraints, setConstraints] = useState(args?.constraints || '')
   const team = data.settings.partner_teams?.[id || 'standalone']
   const [mode, setMode] = useState(team?.adaptive ? 'supervised' : 'single')
@@ -105,7 +107,7 @@ export default function Dispatch() {
   const current = projects.find(p => p.id === id)
   const standalone = id === ''
   function selectProject(value) {
-    setId(value); setRefs([]); setRemember(false); setFirst(''); setReviewer(''); setAuthority('D')
+    setTakeover(false); setNewFiles(''); setId(value); setRefs([]); setRemember(false); setFirst(''); setReviewer(''); setAuthority('D')
     setMode(data.settings.partner_teams?.[value || 'standalone']?.adaptive ? 'supervised' : 'single')
   }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
@@ -113,7 +115,8 @@ export default function Dispatch() {
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
-    const payload = { remember_routes: !supervised && remember, lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
+    const payload = { remember_routes: !supervised && remember && !takeover,
+      ...(takeover ? { takeover: true, untracked: newFiles.split('\n').map(name => name.trim()).filter(Boolean) } : {}), lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
       ...(supervised ? { team_version: team.version, planner_runtime: planner.runtime, planner_model: planner.model,
         planner_effort: planner.effort, authority, first: authority === 'D' ? '' : firstId, require_review: authority === 'A' ? '' : reviewer } : {}),
       ...(mode === 'auto' ? { planner_runtime: planner.runtime } : {}),
@@ -128,7 +131,7 @@ export default function Dispatch() {
     inFlight.current = true; setBusy(true)
     try {
       const result = await run('create_mission', { ...payload, request_id: request.current.id })
-      if (result) { args?.onDispatched?.(); openMission(result) }
+      if (result) { args?.onDispatched?.(); openMission(result, result.mode === 'supervised') }
     } finally { inFlight.current = false; setBusy(false) }
   }
   return <form className="s-dispatch s-scroll" onSubmit={submit}>
@@ -151,6 +154,12 @@ export default function Dispatch() {
         !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
           填写项目工作目录</button>，选择干净的 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
+      {current?.workspace_path && !current.empty_start && <div className="s-takeover">
+        <label><input type="checkbox" checked={takeover} onChange={e => { setTakeover(e.target.checked); setRemember(false) }}/> 接管当前修改</label>
+        {takeover && <><p className="s-muted">以磁盘上最新的已跟踪文件为准，含增删和未提交修改。新文件逐项指定，未保存的编辑器内容不会带入。结果留在独立副本。</p>
+          <textarea aria-label="额外的新文件" rows={2} placeholder="还要带上的新文件，每行一个项目相对路径（可选）"
+            value={newFiles} onChange={e => setNewFiles(e.target.value)}/></>}
+      </div>}
       {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' || supervised ? '负责分工的伙伴和实际参与的会话' :
         mode === 'single' ? '主会话' : mode === 'review' ? '主会话和独立复核会话' : '主会话和协作会话'}。PDF 只发送提取的文字。</p>}
       {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
@@ -214,7 +223,7 @@ export default function Dispatch() {
         {prior.map(t => <label key={t.id}><input type="checkbox" checked={refs.includes(t.id)} disabled={!refs.includes(t.id) && refs.length >= 3}
           onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
           <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
-      {current && !supervised && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
+      {current && !supervised && !takeover && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
         <span>记住「{current.name}」的分工，下次可直接交给伙伴
           <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>}
       <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{(mode === 'auto' || supervised) && '自动分工会将目标与条件交给所选负责人通道。'}按各通道当前登录配置运行，额度未知。</p>

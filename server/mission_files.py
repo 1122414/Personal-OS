@@ -66,17 +66,36 @@ def git(root, *args):
     return result.stdout
 
 
-def source_files(root):
+def takeover_files(payload):
+    requested = payload.get("takeover", False)
+    extra = payload.get("untracked", [])
+    if (type(requested) is not bool or not isinstance(extra, list) or len(extra) > 100
+            or (extra and not requested)):
+        raise ValueError("请确认接管范围，最多逐项选择 100 个新文件")
+    return {"takeover": True, "untracked": sorted({safe_relative(name) for name in extra})} if requested else {}
+
+
+def source_files(root, *, takeover=False, untracked=()):
     if not root.is_dir() or root.resolve() != root or root == Path(root.anchor) or root == Path.home().resolve():
         raise ValueError("不能使用这个项目目录")
-    if not any(root.iterdir()):
+    if not any(root.iterdir()) and not takeover:
         return "empty", []
     if Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != root:
         raise ValueError("请选择项目仓库的根目录")
-    if git(root, "status", "--porcelain=v1", "--untracked-files=normal"):
+    if not takeover and git(root, "status", "--porcelain=v1", "--untracked-files=normal"):
         raise ValueError("原目录有未提交内容。请先自行处理，或选择一个干净副本，未派发")
     head = git(root, "rev-parse", "--verify", "HEAD").decode("ascii").strip()
     names = [os.fsdecode(raw) for raw in git(root, "ls-files", "-z").split(b"\0") if raw]
+    if takeover:
+        if git(root, "ls-files", "-u", "-z"):
+            raise ValueError("项目仍有未合并冲突，请先解决冲突")
+        # Index membership, on-disk content. A deleted file stays deleted, even if it is in HEAD.
+        names = [name for name in names if os.path.lexists(root / name)]
+        if untracked:
+            eligible = {os.fsdecode(n) for n in git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if n}
+            if not set(untracked) <= eligible:
+                raise ValueError("指定的新文件已更改、被忽略或不在本次项目内，请逐项核对")
+            names = sorted([*names, *untracked])
     return head, names
 
 
@@ -128,10 +147,11 @@ def _digest_files(root, names, copy_to=None):
     return inventory
 
 
-def snapshot(source, destination):
-    head, names = source_files(source)
+def snapshot(source, destination, **scope):
+    head, names = source_files(source, **scope)
     inventory = _digest_files(source, names, destination)
-    if source_files(source) != (head, names):
+    if (source_files(source, **scope) != (head, names)
+            or scope.get("takeover") and _digest_files(source, names) != inventory):
         raise ValueError("复制期间原工程发生变化，未派发")
     return head, inventory
 

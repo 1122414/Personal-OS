@@ -444,11 +444,15 @@ def work_order(store, p, question, key, files):
     names = assignees(question)
     project = _selected_project(store, p)
     base = {"goal": question, "lead": p["partner"], "request_id": "chat-" + key[-64:]}
+    if re.match(r"^(?:请|帮我|现在|你来)*接管", _owner_text(question)):
+        if not project or not project.get("workspace_path") or project.get("empty_start"):
+            raise ValueError("请先选择要接管的项目。本次只会复制已跟踪的工作区文件。")
+        base["takeover"] = True
     checks = written_checks(question)
     if checks:
         base["checks"] = checks
     team = store._settings().get("partner_teams", {}).get(project["id"] if project else "standalone")
-    if not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
+    if not base.get("takeover") and not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
         return {**base, "project_id": project["id"], "profile_version": project["dispatch_profile"]["version"]}
     if project:
         base.update(project_id=project["id"], expected_workspace=project.get("workspace_path"))
@@ -458,10 +462,10 @@ def work_order(store, p, question, key, files):
         base["attachments"] = files
     if "multica" in names:
         raise ValueError("Multica 是独立的远端入口，未把你的内容转给外部调度器。")
-    if (specific := explicit_models(question, names)) is not None:
-        return {**base, **specific}
     if "claude" in names:
         raise ValueError("当前未启用独立 Claude Code。请使用 Cursor 并选择对应模型。")
+    if (specific := explicit_models(question, names)) is not None:
+        return {**base, **specific}
     if "cursor" in names and re.search(r"\b(claude|opus)\b", question, re.I):
         model = store._settings().get("model_defaults", {}).get("cursor", {}).get("model", "")
         version = re.search(r"opus\s*(\d+)\.(\d+)", question, re.I)

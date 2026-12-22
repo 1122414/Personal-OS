@@ -369,6 +369,7 @@ export function Overview() {
           {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
           <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
           {m.todo_id && <button className="s-link" onClick={() => go('todos')}>查看原待办</button>}
+          {m.takeover && <p className="s-muted s-source">已选工作区快照 · 另含 {m.untracked.length} 个新文件{m.base_digest && ' · ' + m.base_digest.slice(0, 12)} · 原项目未写回</p>}
           {m.project_id && !m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
         </details>
       </div>

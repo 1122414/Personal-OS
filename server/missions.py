@@ -17,7 +17,7 @@ from . import attachments, partner_models, teams
 from .teams import local_route
 from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
-from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, web_helper
+from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, takeover_files, web_helper
 from .partners import PERSONAS, ask_codex, partner_id, request_key, shared_updates
 from .runtime import RUNTIMES, can_resume, command_stamp
 
@@ -228,6 +228,9 @@ class MissionMixin(SupervisionMixin):
         source = self._project_source(project) if project else None
         if "expected_workspace" in p and project.get("workspace_path") != p["expected_workspace"]:
             raise ValueError("项目工作目录已变化，请核对后再派发")
+        scope = takeover_files(p)
+        if scope and (not source or trial or p.get("remember_routes") or p.get("profile_version") is not None):
+            raise ValueError("接管当前修改只能用于本次指定的 Git 项目，不保存为常用分工")
         if source and self._workspace_busy(Path(source)):
             raise ValueError("原目录有任务在运行，请等待结束后再复制")
         quick = p.get("profile_version")
@@ -317,7 +320,7 @@ class MissionMixin(SupervisionMixin):
             links[field] = self._existing(kind, {"id": p[field]})["id"]
         mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project_id, **links,
                    "project_name": project["name"] if project else "不关联项目", "standalone": project is None,
-                   "source": source, "goal": goal, "constraints": constraints,
+                   "source": source, **scope, "goal": goal, "constraints": constraints,
                    "decisions": decisions, "references": references, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,
                    "checks": checks, "status": "Preparing", "version": 1, "revision": 1,
                    "strategy": mode, "reason": "", "peer_assignment": assignment, "sessions": {}, "handoffs": [],
@@ -702,7 +705,7 @@ class MissionMixin(SupervisionMixin):
                 candidate.mkdir(mode=0o700, parents=True, exist_ok=False)
                 sha, baseline = "empty", {}
             else:
-                sha, baseline = snapshot(Path(item["source"]), candidate)
+                sha, baseline = snapshot(Path(item["source"]), candidate, **takeover_files(item))
             trial = item.get("trial")
             if trial and (sha != trial["base_sha"] or fingerprint(baseline) != trial["base_digest"]):
                 raise ValueError("来源基线已变化，试验没有启动模型")

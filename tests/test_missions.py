@@ -459,6 +459,69 @@ class MissionTests(unittest.TestCase):
         self.assertFalse((Path(m["work_path"]) / ".git").exists())
         self.assertNotIn("page.txt", [f.name for f in self.source.iterdir()])
 
+    def _edited_repo(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.source), *args], stdout=subprocess.PIPE, check=True).stdout
+        git("init", "-q")
+        for name in ("old", "keep", "deleted"):
+            (self.source / name).write_text("base")
+        (self.source / ".gitignore").write_text("ignored\n")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "初始状态")
+        (self.source / "old").write_text("staged")
+        (self.source / "added").write_text("added")
+        git("add", "old", "added")
+        (self.source / "old").write_text("latest")
+        (self.source / "deleted").unlink()
+        for name in ("extra", "unrelated", "ignored", ".env.test"):
+            (self.source / name).write_text("fixture")
+        return git
+
+    def test_takeover_uses_saved_content_preserves_index_and_filters_extras(self):
+        from server.conductor import work_order
+        git = self._edited_repo()
+        initial = git("status", "--porcelain=v1")
+        order = work_order(self.store, {"partner": "yan", "project_id": self.project["id"],
+                           "project_version": self.project["updated_at"]}, "砚，接管这个项目的修改", "abc", [])
+        self.assertTrue(order["takeover"])
+        with self.assertRaisesRegex(ValueError, "选择要接管"):
+            work_order(self.store, {"partner": "yan"}, "接管当前工作", "xyz", [])
+        for options in (dict(takeover="true"), dict(untracked=["extra"]), dict(takeover=True, untracked=[".env.test"]),
+                        dict(takeover=True, remember_routes=True), dict(takeover=True, untracked=["../other"])):
+            with self.assertRaises(ValueError):
+                self.create(**options)
+        m = self.wait(self.create(takeover=True, untracked=["extra"])["id"])
+        self.assertEqual(m["status"], "Ready", m["note"])
+        folder = Path(m["work_path"])
+        self.assertEqual((folder / "old").read_text(), "latest")
+        self.assertEqual((folder / "added").read_text(), "added")
+        self.assertEqual((folder / "extra").read_text(), "fixture")
+        for name in ("deleted", "unrelated", "ignored", ".env.test", ".git"):
+            self.assertFalse((folder / name).exists())
+        self.assertEqual(git("status", "--porcelain=v1"), initial)
+        self.assertEqual(git("show", ":old"), b"staged")
+
+    def test_takeover_denies_ignored_links_and_content_race_before_dispatch(self):
+        from server import mission_files
+        self._edited_repo()
+        (self.source / "link").symlink_to("old")
+        for name in ("link", "ignored", "missing"):
+            m = self.wait(self.create(takeover=True, untracked=[name], request_id="extra-00-" + name)["id"])
+            self.assertEqual(m["status"], "Blocked")
+        original = mission_files._digest_files
+
+        def changing(root, names, copy_to=None):
+            result = original(root, names, copy_to)
+            if copy_to:
+                (root / "old").write_text("changed during copy")
+            return result
+
+        with patch.object(mission_files, "_digest_files", side_effect=changing):
+            m = self.wait(self.create(takeover=True)["id"])
+        self.assertEqual(m["status"], "Blocked")
+        self.assertIn("发生变化", m["note"])
+        self.assertFalse(self.writer.invocations)
+
     def test_symlink_source_and_candidate_refused(self):
         target = self.path.parent / "unrelated"
         target.write_text("secret")

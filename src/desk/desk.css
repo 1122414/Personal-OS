@@ -276,6 +276,9 @@
 .s-check{margin:14px 0 0;padding:16px;background:var(--hint);border-radius:8px}
 .s-check input,.s-channel-item input{flex:1;min-width:0}
 .s-check .s-row+.s-row{margin-top:10px}
+.s-takeover{margin:12px 0;font-size:14px}
+.s-takeover label{display:flex;align-items:center;gap:7px;cursor:pointer}
+.s-takeover textarea{width:100%;resize:vertical}
 .s-remember{display:flex;align-items:flex-start;gap:9px;margin:24px 0 14px;cursor:pointer}
 .s-remember input{flex:none;margin-top:4px}
 .s-desk .s-remember small{display:block;margin-top:5px}
