@@ -240,6 +240,19 @@
 .s-channel{display:grid;gap:16px;grid-template-columns:minmax(104px,.62fr) minmax(126px,1.05fr) minmax(0,2.6fr);border-block-start:1px solid var(--line);align-items:start;padding:15px 0 18px}
 .s-role{display:flex;flex-direction:column;gap:4px;align-self:center}
 .s-role small{font-size:12px;white-space:nowrap}
+.s-supervised{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px}
+.s-supervised label{display:grid;gap:6px;color:var(--muted);font-size:12px}
+.s-supervised small{width:100%;color:var(--muted)}
+.s-journal{margin:12px 0;border-block:1px solid var(--border);padding:12px 0;font-size:14px}
+.s-journal summary{cursor:pointer;color:var(--accent);font-size:13px}
+.s-journal ol{list-style:none;padding-left:4px;margin:14px 0 0}
+.s-journal li{position:relative;border-left:1px solid var(--border);padding:0 0 17px 17px;overflow-wrap:anywhere}
+.s-journal li:last-child{padding-bottom:3px}
+.s-journal li:before{content:"";position:absolute;left:-4px;top:7px;width:7px;height:7px;border-radius:50%;background:var(--teal)}
+.s-journal li:is([data-verdict="fail"],[data-verdict="failed"]):before{background:var(--warm)}
+.s-journal li>div{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
+.s-journal li small{font-size:12px;color:var(--muted)}
+.s-journal li>p,.s-journal details>p{margin:4px 0 6px;line-height:1.65;white-space:pre-wrap}
 .s-channel>.model-cell select{height:36px;width:100%;font-size:13px;text-overflow:ellipsis}
 .s-channel-default,.s-grant{padding:2px 0 16px;border-bottom:1px solid var(--line);margin-bottom:14px}
 .s-channel-default .s-row{gap:14px;margin-top:12px;flex-wrap:wrap}

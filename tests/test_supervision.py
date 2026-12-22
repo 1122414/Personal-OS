@@ -1,0 +1,189 @@
+"""Exercise real mission threads, copies and receipts with deterministic model boundaries."""
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from server import conductor, supervision
+from server.runtime import Outcome, RUNTIMES
+from server.store import Store
+
+
+def move(action, channel="", reason="收到真实回执"):
+    return supervision.decision(action, channel, "执行下一项", reason)
+
+
+class SupervisionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.store = Store(self.root / "desk.db")
+        self.addCleanup(self.store.close)
+        self.actions = []
+        self.steps = []
+        self.outputs = []
+        self.events = []
+        for rid in ("codex", "cursor", "gemini", "kimi"):
+            self.enterContext(patch.object(RUNTIMES[rid], "command_path", return_value=sys.executable))
+            self.enterContext(patch.object(RUNTIMES[rid], "run", side_effect=self.worker(rid)))
+        self.enterContext(patch("server.supervision.ask_codex", side_effect=self.plan))
+        self.store.action("save_settings", {"model_default": {"runtime": "cursor", "model": "claude-opus-5.6"}})
+        self.team = self.store.action("set_partner_team", {"confirmed": True, "adaptive": True,
+                                  "members": ["codex", "cursor", "gemini"]})["team"]
+
+    def worker(self, rid):
+        def run(exe, prompt, workspace, start, log, settings, *external, **kw):
+            start(Mock())
+            self.actions.append((rid, prompt, kw["session"], workspace))
+            event = self.outputs.pop(0)
+            if callable(event):
+                return event(workspace)
+            if isinstance(event, tuple):
+                text, content = event
+                (workspace / "page.txt").write_text(content)
+            else:
+                text = event
+            return Outcome(True, result=text, external_id="native-" + rid)
+        return run
+
+    def plan(self, exe, cancel, rules, prompt, receive, schema, **kwargs):
+        self.events.append(json.loads(prompt))
+        step = self.steps.pop(0)
+        if callable(step):
+            step = step()
+        receive("message", {"id": "step", "text": json.dumps(step)})
+
+    def wait(self, key, cond=None):
+        for _ in range(400):
+            item = self.store.get("mission", key)
+            if cond(item) if cond else key not in self.store._workers:
+                return item
+            time.sleep(.02)
+        self.fail(item["note"])
+
+    def send(self, text):
+        result = self.store.action("chat_partner", dict(partner="qing", question=text, request_id="task-0001"))
+        self.assertTrue(result.get("work_id"), self.store.get("partner_turn", result["id"]))
+        return self.wait(result["work_id"])
+
+    def create(self, **kwargs):
+        options = dict(mode="supervised", team_version=self.team["version"], goal="写一份小结",
+                       request_id="goal-0001", standalone=True)
+        return self.store.action("create_mission", {**options, **kwargs})["id"]
+
+    def test_reactive_chain_reviews_repairs_and_resumes_actual_author(self):
+        self.outputs = ["复现：窗框偏移", ("第一版", "offset"), '{"verdict":"fail","reason":"窗框仍偏移"}',
+                        ("已调整", "center"), '{"verdict":"pass","reason":"与基线一致"}']
+        self.steps = [move("write", "cursor"), move("review", "gemini"), move("write", "cursor")]
+        item = self.wait(self.create(authority="C", first="codex", initial="inspect",
+                                     checks=[{"op": "exists", "path": "page.txt"}]))
+        self.assertEqual(item["status"], "Ready", item["note"])
+        self.assertEqual([r[0] for r in self.actions], ["codex", "cursor", "gemini", "cursor", "gemini"])
+        self.assertEqual(self.actions[3][2], "native-cursor")
+        self.assertIn("窗框仍偏移", self.actions[3][1])
+        self.assertEqual(self.events[0]["receipt"], "复现：窗框偏移")
+        self.assertEqual(item["calls"], 8)
+        self.assertEqual(item["repairs"], 1)
+        self.assertEqual(item["evidence"]["review"]["verdict"], "pass")
+        self.assertNotEqual(self.actions[2][3], self.actions[4][3])
+        self.assertEqual(len([j for j in item["journal"] if j.get("run_id")]), 5)
+        self.assertNotIn("第一版", self.actions[2][1])
+        (self.actions[3][3] / "page.txt").write_text("new")
+        with self.assertRaises(ValueError):
+            self.store.action("accept_mission", {"id": item["id"], "version": item["version"],
+                                                 "digest": item["evidence"]["digest"]})
+
+    def test_condition_is_not_a_prearranged_review(self):
+        self.outputs = ["没有问题，可以交付"]
+        self.steps = [move("deliver")]
+        item = self.send("晴，让 Antigravity 先检查工作台，收到结果后你再判断是否需要让 Claude 复核。")
+        self.assertEqual([r[0] for r in self.actions], ["gemini"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(conductor.classify("晴，让 Antigravity 做夜景，如果改动了窗框，再让 Claude 修复。"), "dispatch")
+        self.assertNotEqual(conductor.classify("如果让 Claude 修改，再让 Kimi 复核呢？"), "dispatch")
+
+    def test_sequence_not_parallel_second_is_writer(self):
+        self.outputs = ["发现蓝色缺失", ("改好了", "blue")]
+        self.steps = [move("deliver")]
+        item = self.send("砚，让 Antigravity 先排查，等它返回后再让 Claude 修复。")
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(item["routes"]["writer"]["runtime"], "cursor")
+        self.assertIn("发现蓝色缺失", self.actions[1][1])
+        self.assertEqual(item["evidence"]["changes"], ["page.txt"])
+
+    def test_change_authority_mid_mission_restricts_next_writer(self):
+        self.steps = [move("ask")]
+        key = self.create()
+        first = self.wait(key)
+        self.outputs = ["修好了"]
+        self.store.action("continue_mission", {"id": key, "version": first["version"], "text": "后续只能让 Codex 处理",
+                                                "request_id": "steer-rule"})
+        item = self.wait(key)
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(item["authority"], "A")
+        self.assertEqual([w[0] for w in self.actions], ["codex"])
+        with self.assertRaises(ValueError):
+            conductor.steer_authority(item, "改为只让 Kimi 做")
+
+    def test_author_can_change_and_return_but_cannot_review(self):
+        self.outputs = [("一", "1"), ("二", "2"), ("三", "3")]
+        self.steps = [move("write", "codex"), move("write", "cursor"), move("write", "codex"), move("review", "cursor")]
+        item = self.wait(self.create())
+        self.assertEqual(item["status"], "Blocked")
+        self.assertIn("越界", item["note"])
+        self.assertEqual(self.actions[-1][2], "native-codex")
+        self.assertEqual(len(set(item["sessions"].values())), 2)
+        for role, task in item["sessions"].items():
+            self.assertEqual(self.store.get("task", task)["role"], role)
+
+    def test_b_allows_advice_but_never_another_writer(self):
+        self.outputs = ["初稿", "意见"]
+        self.steps = [move("inspect", "gemini"), move("write", "cursor")]
+        item = self.wait(self.create(authority="B", first="codex"))
+        self.assertEqual(item["status"], "Blocked")
+        self.assertEqual(len(self.actions), 2)
+
+    def test_stop_invalid_plan_and_failed_check_cannot_deliver(self):
+        self.steps = [move("write", "codex"), move("deliver")]
+        self.outputs = ["我已经修复"]
+        item = self.wait(self.create(checks=[{"op": "exists", "path": "page.txt"}]))
+        self.assertEqual(item["status"], "Blocked")
+        self.assertIn("反例", item["note"])
+        for n, bad in enumerate([move("write", "kimi"), dict(move("ask"), permission=True), move("accept")]):
+            self.steps = [bad]
+            self.assertEqual(self.wait(self.create(request_id=f"unsafe-seq-{n}"))["status"], "Blocked")
+        self.assertEqual(len(self.actions), 1)
+
+    def test_ask_and_handoff_during_planning_do_not_send_after_revocation(self):
+        self.steps = [move("ask")]
+        item = self.wait(self.create())
+        self.assertEqual(item["status"], "WaitingInput")
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.steps = [lambda: gate.wait(3) and move("write", "cursor")]
+        key = self.create(request_id="handoff-test")
+        item = self.wait(key, lambda m: m["status"] == "Planning" and len(self.events) > 1)
+        self.store.action("handoff_mission", {"id": key, "version": item["version"], "lead": "yan"})
+        gate.set()
+        self.assertEqual(self.wait(key)["status"], "Blocked")
+        self.assertFalse(self.actions)
+
+    def test_reassignment_only_on_known_failure_with_intact_copy(self):
+        self.outputs = [lambda path: Outcome(False, error="not logged in"), "正常交付"]
+        self.steps = [move("write", "cursor"), move("write", "codex"), move("deliver")]
+        item = self.wait(self.create())
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(self.events[1]["event"], "failed")
+        self.assertNotIn("cursor", [c["channel"] for c in self.events[1]["channels"]])
+        def failed(path):
+            (path / "partial.txt").write_text("changed")
+            return Outcome(False, error="unexpected failure")
+        self.outputs = [failed]
+        self.steps = [move("write", "cursor")]
+        item = self.wait(self.create(request_id="partial-change"))
+        self.assertEqual(item["status"], "Blocked")
+        self.assertEqual(len(self.actions), 3)

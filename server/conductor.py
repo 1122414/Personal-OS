@@ -37,15 +37,15 @@ _STATUS = re.compile(r"进度|进展|做到哪|到哪[里了]|怎么样了|什�
 _SENSITIVE = re.compile(r"转账|付[费款]|刷卡|购买|发邮件|发给客户|发到群|改权限|授权登录|公开发布|上线|部署|"
                          r"删[除掉]|清空|覆盖原|推送到|密码|密钥|令牌|私钥|(?:api[\s_-]?key)|"
                          r"\b(?:sudo|publish|deploy|purchase|payment|send email|delete|git push)\b", re.I)
-_INTRO = r"(?:麻烦|请|现在|直接|马上|立刻|帮忙|那就|就|开始|我想|我希望|我需要|给我|替我|帮我|你来|你去|你|去|来|先)\s*"
-_ASSIGN = r"(?:让|由|叫|安排|喊|派给|派|委派|委托|分派|交给|找|调度|调用|组织|指派|带上|用|使用|请|转给|分配给)"
+_INTRO = r"(?:麻烦|请|现在|直接|马上|立刻|帮忙|那就|就|开始|我想|我希望|我需要|给我|替我|帮我|你来|你去|你|去|来|先|只|只能|只许|必须|优先|可以优先)\s*"
+_ASSIGN = r"(?:让|由|叫|安排|喊|派给|派|委派|委托|分派|交给|找|调度|调用|组织|指派|带上|用|使用|请|转给|分配给|考虑)"
 _ORDER = re.compile(r"^(?:" + _INTRO + r"){0,6}" + _ASSIGN, re.I)
 _GOAL = re.compile(r"^(?:" + _INTRO + r"){1,6}"
                    r"(?:研究|调研|搜[集索]|收集|查[找一下]|做[个一份]|写[个一份篇]|整理|排查|修复|修好|改造|优化|设计|开发|"
                    r"实现|完成|制作|生成|构建|创建|分析一下|对比一下|比较一下|翻译一|检查一下|撰写|规划一|总结一|测试一下)")
 _ACTOR = re.compile(_ASSIGN + r"\s*(?:一下|给|我的|本机的|已登录的|一个|两个|团队中)?\s*$|"
                     r"(?:delegate to|ask|assign to|have|let|use)\s+$", re.I)
-_ROLE = re.compile(r"^\s*(?:负责|来|去|帮我|帮忙|做|写|主笔|执笔|取材|查|搜|梳理|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立)")
+_ROLE = re.compile(r"^\s*(?:负责|来|去|帮我|帮忙|做|写|主笔|执笔|取材|查|搜|梳理|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立|辅助|协助|修复|主导|接手)")
 _QUOTE = re.compile('["“”「」『』‘’]|' + chr(96))
 _LEAD = re.compile(r"^(?:海风|观潮|晴|砚|小晴|阿砚|晴海风|砚观潮)[,，、:：!\s]*")
 _PREFIX = re.compile(r"^(?:请|帮我|替我|麻烦你|把|将|先|现在|立即|马上|你|给我|直接|\s)+")
@@ -137,7 +137,10 @@ def classify(question):
     clean = text.rstrip(" 。.!！~～")
     names = agent_ids(text)
     short = _PREFIX.sub("", clean).strip()
-    denied = bool(_NEGATIVE.search(text))
+    # A condition on a requested second step is different from a hypothetical first step.
+    conditional = re.search(r"[,。;]\s*如果(?=[^。;]{1,90}再(?:让|请|交给|由))", text)
+    guarded = text[:conditional.start()] + text[conditional.end():] if conditional and _ORDER.match(text) else text
+    denied = bool(_NEGATIVE.search(guarded))
     asking = bool(_QUESTION.search(text))
     if _TODO_LIST.fullmatch(clean):
         return "list_todos"
@@ -161,6 +164,8 @@ def classify(question):
         return "capabilities"
     if not denied and not _QUOTE.search(text) and re.fullmatch(r"(?:请|帮我|你|最近|能否|查看|看看|检查|总结|回顾|更新)*(?:工作方式|精简建议|模型更新|哪些步骤可以省|有哪些步骤可以省掉|有(?:什么|哪些)可以精简)(?:一下|吗|了|呢|\?|的)*", clean):
         return "audit"
+    if not denied and not asking and re.match(r"^(?:请|帮我|现在|你来)*接管", text):
+        return "propose" if _SENSITIVE.search(text) or _QUOTE.search(text) else "dispatch"
     if not denied and not asking:
         target = re.sub(r"^(?:让|叫(?!停)|请|先)+", "", re.sub(r"\s+", "", TOOL.sub("", short)))
         for kind, pattern in (
@@ -375,6 +380,66 @@ def _selected_project(store, p):
     return project
 
 
+def supervision_order(question, names, team, p):
+    """Parse only the owner's concrete constraints. Inspecting and writing have distinct permissions."""
+    text = _owner_text(question)
+    adaptive = bool(team and team.get("adaptive"))
+    only = re.search(r"(?:只能|只许|仅限|只)(?:交给|派给|让|允许|用|由)\s*$", text[:TOOL.search(text).start()]) if names else False
+    if only:
+        if len(names) != 1:
+            raise ValueError("只允许一个执行者时不能同时指定其他人")
+        return None
+    if not names:
+        return ({"mode": "supervised", "team_version": team["version"], "authority": "D", **planner_options(p)}
+                if adaptive else None)
+    start = TOOL.search(text)
+    primary = names[0]
+    first_job = re.split("[,。;]", text[start.end():], 1)[0]
+    condition = bool(re.search(r"如果|若有|有问题|必要时|按需|再判断|再决定|视情况|需要时|是否需要", text))
+    sequence = bool(re.search(r"等.*(?:返回|完成)|(?:收到|拿到).*后|之后再|后续你|[,。;]\s*再(?:让|请|由|交给)|先.{1,80}再", text))
+    delegated = bool(re.search(r"你安排|你统筹|自行决定|全权|你来判断|后面你|你负责|接管", text))
+    main = bool(re.search(r"主导|主力|为主|牵头|只负责辅助", text))
+    if not (adaptive or condition or sequence or delegated or main):
+        return None
+    if adaptive and not set(names).issubset(team["members"]):
+        raise ValueError("点名的执行者不在此项目的统筹范围。请先核对执行通道。")
+    pool = {"team_version": team["version"]} if adaptive else {"delegates": names}
+    policy = "B" if main else "C" if sequence or condition or "先" in text[:start.start()] or "先" in first_job else "D"
+    initial = "inspect" if re.search(r"检查|排查|查找|定位|研究|分析|看看|取材|调查", first_job) else "write"
+    if re.search(r"审[查核阅]|复核|验收", first_job):
+        initial, policy = "review", "C"
+    _, reviewer, jobs = named_jobs(question, names) if len(names) > 1 else ("", "", {})
+    if condition:
+        reviewer = ""
+    after = ""
+    if len(names) == 2 and sequence and not condition and not reviewer and re.search(
+            r"修复|开发|实现|改动|处理|编写|修改", jobs.get(names[1], "")):
+        after = names[1]
+    return {"mode": "supervised", **pool, "first": primary, "initial": initial, "authority": policy,
+            "then_write": after, "require_review": reviewer, **planner_options(p)}
+
+
+def steer_authority(item, text):
+    if item["mode"] != "supervised":
+        return {}
+    line = re.sub(r"^(?:补充(?:要求)?|继续|追加要求)[:：，, ]*", "", text)
+    line = re.sub(r"^(?:接下来|之后|后续|改为|切换到|请|全程|这次|以后|再)+", "", line)
+    hit = TOOL.search(line)
+    if re.match(r"^(?:解除人选限制|全权托管|恢复全权|D[模式，, 。]|D$)", line):
+        return {"authority": "D", "first": "", "then_write": ""}
+    if not hit or _QUESTION.search(line) or _QUOTE.search(line) or _NEGATIVE.search(line):
+        return {}
+    rid = NAMES[hit[0].lower()]
+    policy = ("A" if re.match(r"^(?:只能|仅限|只许|只让|只用|只交给|A[模式，, ])", line) else
+              "B" if re.match(r"^(?:主力|B[模式，, ])", line) or re.match(r"^\s*(?:主导|牵头|为主)", line[hit.end():]) else
+              "C" if re.match(r"^(?:先让|先由|先交给|C[模式，, ])", line) else "")
+    if not policy:
+        return {}
+    if rid not in item["pool"] or rid == item.get("require_review") or (policy == "A" and item.get("require_review")):
+        raise ValueError("新的人选限制超出授权或与指定复核冲突，未继续")
+    return {"authority": policy, "first": rid, "then_write": "", "initial": "write"}
+
+
 def work_order(store, p, question, key, files):
     names = assignees(question)
     project = _selected_project(store, p)
@@ -404,6 +469,8 @@ def work_order(store, p, question, key, files):
                 or ("opus" in question.lower() and "opus" not in model.lower())
                 or (version and not re.search(r"(?<!\d)" + r"[.-]".join(version.groups()) + r"(?!\d)", model))):
             raise ValueError("请先在「执行通道 → Cursor」选定相符的 Claude 模型，未调用默认模型或独立 Claude Code。")
+    if supervision := supervision_order(question, names, team, p):
+        return {**base, **supervision}
     if not names and team:
         return {**base, "mode": "smart", "team_version": team["version"], **planner_options(p)}
     if len(names) > 1:
@@ -473,6 +540,8 @@ def execute(store, p, question, key, files, subject, action):
         payload = work_order(store, p, question, key, files)
         mission = store.create_mission(payload)
         label = "、".join(dict.fromkeys(RUNTIMES[r["runtime"]].label for r in mission["routes"].values()))
+        if mission["mode"] == "supervised":
+            return {"work_id": mission["id"], "answer": "已接收。每次收到结果后，我会根据证据决定下一步。"}
         if mission["status"] == "Blocked":
             return {"work_id": mission["id"], "answer": mission["note"]}
         return {"work_id": mission["id"], "answer": f"这件事交给我了。已接收，将通过 {label} 处理。进展和成果会回到这里。"}

@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from server import conductor
 from server.runtime import Outcome, RUNTIMES
@@ -111,9 +111,12 @@ class PartnerModelTests(unittest.TestCase):
         def plan(*args, **kwargs):
             self.calls.append(("cursor", args[1], kwargs))
             return Outcome(True, result=json.dumps(dict(strategy="single", reason="足够", peer_assignment="")))
+        def write(exe, prompt, workspace, start, *args, **kwargs):
+            start(Mock())
+            return Outcome(True, result="ok")
         with patch.object(RUNTIMES["cursor"], "run", side_effect=plan), \
                 patch.object(RUNTIMES["codex"], "command_path", return_value=sys.executable), \
-                patch.object(RUNTIMES["codex"], "run", return_value=Outcome(True, result="ok")):
+                patch.object(RUNTIMES["codex"], "run", side_effect=write):
             turn = self.send("yan", "帮我研究一下蓝色")
             key = turn["work_id"]
             for _ in range(150):
@@ -121,6 +124,7 @@ class PartnerModelTests(unittest.TestCase):
                     break
                 time.sleep(.02)
             mission = self.store.get("mission", key)
+            self.assertEqual(mission["status"], "NeedsReview", mission["note"])
             self.assertEqual(mission["strategy"], "single")
             self.assertEqual(mission["planner_choice"]["runtime"], "cursor")
             self.assertEqual(self.calls[0][2]["model"], "claude-opus-5.6")

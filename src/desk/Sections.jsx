@@ -265,19 +265,23 @@ function ChannelDefault({ agent }) {
 function TeamScope({ agents, project, saved }) {
   const { data, run } = useDesk()
   const [members, setMembers] = useState(saved?.members || ['codex'])
+  const [adaptive, setAdaptive] = useState(saved?.adaptive ?? true)
   const [busy, setBusy] = useState(false)
   const available = members.length >= 2 && members.every(id => agents.some(a => a.id === id && a.available))
   async function apply(next) {
     if (busy) return
     setBusy(true)
     try {
-      await run('set_partner_team', { members: next, version: saved?.version, confirmed: true,
+      await run('set_partner_team', { members: next, adaptive, version: saved?.version, confirmed: true,
         project_id: project?.id, project_version: project?.updated_at })
     } finally { setBusy(false) }
   }
   return <>
-    <p className="s-muted">没有点名时，由当前伙伴的模型选择执行者。选中的客户端可能收到本次任务、附件{project && '和项目副本'}。
-      最多六条通道，同时运行两个会话。点名时按你的指令分工。</p>
+    <p className="s-muted">由当前伙伴的模型选择执行者。选中的客户端可能收到本次任务、附件{project && '和项目副本'}。
+      最多六条通道，同时运行两个会话。可随时限定人选。</p>
+    <label className="s-remember"><input type="checkbox" checked={adaptive} disabled={busy}
+      onChange={e => setAdaptive(e.target.checked)}/><span>允许持续统筹
+      <small>默认全权托管 D。每次返回后可增派、改派或停止。主笔轮流写入同一副本，最多 8 次调用，含统筹决策。取消勾选可沿用一次分工。</small></span></label>
     <div className="s-team-list">
       {agents.map(a => <label key={a.id}>
         <input type="checkbox" checked={members.includes(a.id)} disabled={busy ||
@@ -292,7 +296,7 @@ function TeamScope({ agents, project, saved }) {
       {saved ? <button className="s-link" disabled={busy} onClick={() => apply([])}>关闭自动分工</button> :
         <small>当前未启用</small>}
     </div>
-    {saved && <p className="s-muted">已确认 · {saved.members.map(id => agents.find(a => a.id === id)?.label || id).join('、')}。更改范围会停止原分工的后续派发。</p>}
+    {saved && <p className="s-muted">已确认 · {saved.adaptive ? '持续统筹' : '一次分工'} · {saved.members.map(id => agents.find(a => a.id === id)?.label || id).join('、')}。更改范围会停止原分工的后续派发。</p>}
   </>
 }
 

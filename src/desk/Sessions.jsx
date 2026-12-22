@@ -1,3 +1,4 @@
+import Journal from './Journal'
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
 import ModelField from '../ModelField'
@@ -145,7 +146,7 @@ function NextModel({ route, draft, label }) {
 }
 
 function Pane({ task, single }) {
-  const { layout, sendLayout, run, go, data, setFollowing, navigate } = useDesk()
+  const { layout, sendLayout, run, go, data, setFollowing, navigate, openMission } = useDesk()
   const active = layout.active === task.id
   const mission = task.mission
   const [info, setInfo] = useState(false)
@@ -155,7 +156,7 @@ function Pane({ task, single }) {
   const [latest, ...earlier] = task.runs
   const writerId = mission?.sessions.writer
   const writerDraft = useDraft('session:' + writerId)
-  const canForward = task.role !== 'writer' && task.role !== mission?.review_role && writerId && latest?.status === 'Finished' && latest.result &&
+  const canForward = mission?.mode !== 'supervised' && task.role !== 'writer' && task.role !== mission?.review_role && writerId && latest?.status === 'Finished' && latest.result &&
     ['Ready','NeedsReview','Blocked'].includes(mission?.status) && mission.strategy !== 'review'
   const quote = [writerDraft.text.trim(), '请参考协作会话的这条回复，然后按原目标处理。\n' + (latest?.result || '')].filter(Boolean).join('\n\n')
   function forward() {
@@ -167,7 +168,8 @@ function Pane({ task, single }) {
   }
   const label = task.agent_id || '会话'
   const canReply = task.role && task.role !== 'writer' ? ['Ready','NeedsReview'] : ['Ready','NeedsReview','WaitingInput','WaitingQuota','Blocked']
-  const blocked = mission ? !!mission.trial || !canReply.includes(mission.status)
+  const supervised = mission?.mode === 'supervised'
+  const blocked = mission ? supervised || !!mission.trial || !canReply.includes(mission.status)
     : !['Review','Blocked'].includes(task.status)
   const start = () => {
     if (!active) sendLayout({ type: 'select', id: task.id })
@@ -215,7 +217,9 @@ function Pane({ task, single }) {
       {blocked && !!(draft.text.trim() || draft.files.length) && (live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <small role="status" className="s-draft-note">草稿还没发出。等本轮结束，再按回车发送。</small>}
       {!blocked && <NextModel route={mission?.routes[task.role] || task} label={task.role && task.role !== 'writer' ? '协作会话' : '主会话'} draft={draft}/>}
-      {(!blocked || live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
+      {supervised && <button className="s-link" onClick={() => openMission(mission, true)}>
+        向{people[mission.lead].name}追加要求<I name="right"/></button>}
+      {!supervised && (!blocked || live.includes(mission?.status) || task.status === 'Running' || mission?.paused) &&
         <Editor draft={draft} placeholder={'只发给 ' + label} disabled={blocked} supportsFiles={canAttach(task.runtime)}
           onSend={async (text, key) => {
             const sent = await (mission ? follow(run, mission, task.role, text, key, draft)
@@ -336,8 +340,9 @@ export function Overview() {
         <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
           <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
           <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button></div>
-        {m.reason && <p className="s-muted">{m.reason}</p>}
-        {m.planner_choice && <p className="s-muted">自动分工 · {choiceLabel(m.planner_choice)}</p>}
+        <Journal item={m}/>
+        {m.reason && !m.journal && <p className="s-muted">{m.reason}</p>}
+        {m.planner_choice && <p className="s-muted">统筹 · {m.planner_choice.runtime || 'codex'} · {choiceLabel(m.planner_choice, '默认模型')}</p>}
         {m.pending_update && <div className="s-tip"><b>待处理的补充</b><p className="s-text">{m.pending_update.text}</p>
           <FileList files={m.pending_update.attachments}/></div>}
         {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
@@ -348,7 +353,7 @@ export function Overview() {
           {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
         {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
           <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b>
-          <span>{[t.role === 'writer' ? '主会话' : m.review_role === t.role || m.strategy === 'review' ? '独立复核' : '协作会话', choiceLabel(t), t.runs[0]?.step].filter(Boolean).join(' · ')}</span>
+          <span>{[t.role === 'writer' ? '主会话' : t.role?.startsWith('author_') ? '前一位作者' : m.review_role === t.role || m.strategy === 'review' ? '独立复核' : '协作会话', choiceLabel(t), t.runs[0]?.step].filter(Boolean).join(' · ')}</span>
           <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
         {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
         <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>
@@ -369,8 +374,8 @@ export function Overview() {
       </div>
       {sideFold && editable && <footer className="s-fixed"><div>
         {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
-        {!queuing && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
-        <Editor draft={draft} supportsFiles={Object.values(m.routes).every(route => canAttach(route.runtime))}
+        {!queuing && !m.journal && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
+        <Editor draft={draft} supportsFiles={Object.values(m.pool || m.routes).every(route => canAttach(route.runtime))}
           placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
           const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
             text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
@@ -383,11 +388,11 @@ export function Overview() {
     {!sideFold && <aside className="s-mission-side">
       <div className="s-mission-side-body">
         <div className="s-side-partner">
-          <div className="s-side-partner-id"><Portrait who={m.lead} small/><div><b>{lead}</b><small>验收签核</small></div></div>
+          <div className="s-side-partner-id"><Portrait who={m.lead} small/><div><b>{lead}</b><small>{m.journal && queuing ? '正在统筹' : '验收签核'}</small></div></div>
           <Tool name="panel" label="收起验收栏" onClick={() => setSideFold(true)} />
         </div>
         <div className="s-side-note">
-          <p className="quote">{m.evidence?.review?.reason || m.note || '请核对这一版是否达到目标。'}</p>
+          <p className="quote">{m.evidence?.review?.reason || (queuing && m.journal?.at(-1)?.reason) || m.note || '请核对这一版是否达到目标。'}</p>
           <p className="detail">{m.result ? short(m.result, 180) : (m.reason || '完成后会把证据和复核意见放在这里。')}</p>
         </div>
         <div className="s-side-checks">
@@ -408,8 +413,8 @@ export function Overview() {
           </div>
           {editable && <div className="s-note-box" ref={note}>
             {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
-            {!queuing && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
-            <Editor draft={draft} supportsFiles={Object.values(m.routes).every(route => canAttach(route.runtime))}
+            {!queuing && !m.journal && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
+            <Editor draft={draft} supportsFiles={Object.values(m.pool || m.routes).every(route => canAttach(route.runtime))}
               placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
               const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
                 text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)

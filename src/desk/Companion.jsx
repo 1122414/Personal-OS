@@ -94,7 +94,7 @@ export default function Companion() {
   const project = index.projects.get(draft.projectId)
   const profile = !draft.files.length && project?.status === 'Active' && project.dispatch_profile
   const team = data.settings.partner_teams?.[draft.projectId || 'standalone']
-  const route = team ? '自动分工 · ' + team.members.length + ' 条候选通道' : routeLabel(profile, data.runtime.agents)
+  const route = team ? (team.adaptive ? '持续统筹 · ' : '自动分工 · ') + team.members.length + ' 条候选通道' : routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
   const upload = useFileInput(draft.files, draft.attach, sending)

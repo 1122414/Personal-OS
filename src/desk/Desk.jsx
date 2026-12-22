@@ -143,6 +143,11 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
   </aside>
 }
 
+function pairedSessions(m) {
+  const sessions = m.sessions
+  return [...new Set([sessions.writer, sessions[m.review_role], sessions.peer, ...Object.values(sessions).reverse()].filter(Boolean))].slice(0, 2)
+}
+
 function Toolbar() {
   const { view, lead, go, who, mission, project, assignment, layout, index, openMission, start, sendLayout, setDrawer, selectTask } = useDesk()
   const [menu, setMenu] = useState(false)
@@ -282,7 +287,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   function openMission(m, detail = false) {
     setTarget(m.id)
     setProjectId(m.project_id)
-    const ids = [m.sessions.writer, m.sessions.peer].filter(Boolean)
+    const ids = pairedSessions(m)
     setFollowing(detail ? null : m.id)
     if (!detail && ids.length) sendLayout({ type: 'pair', ids })
     setTab(detail ? 'tasks' : 'sessions')
@@ -319,7 +324,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   useEffect(() => {
     const current = index.missions.get(following)
     if (!current || !['summary', 'sessions'].includes(view)) return
-    const ids = [current.sessions.writer, current.sessions.peer].filter(Boolean)
+    const ids = pairedSessions(current)
     if (ids.length && (view === 'summary' || layout.ids.join() !== ids.join())) {
       sendLayout({ type: 'pair', ids, active: layout.active })
       setView('sessions')

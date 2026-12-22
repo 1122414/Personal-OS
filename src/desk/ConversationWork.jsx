@@ -1,4 +1,5 @@
 import React from 'react'
+import Journal from './Journal'
 import Markdown from '../Markdown'
 import { attentionNote, labels, live, other, people, short } from './layout'
 import { I, Status, useDesk } from './parts'
@@ -32,6 +33,7 @@ export default function ConversationWork({ item, who, bind }) {
     {!item.evidence && item.checks.length > 0 && <small>独立检查 · {item.checks.map(c => c.value && c.op === 'contains' ?
       c.path + ' 包含「' + short(c.value, 24) + '」' : c.path).join('、')}</small>}
     {item.pending_update && <small>待处理 · {short(item.pending_update.text, 80)}</small>}
+    <Journal item={item} compact/>
     {active && runs.length > 0 && <div className="s-receipt-runs">
       {runs.map(r => <small key={r.id}>{r.agent_id} · {r.status === 'Running' && !r.process_started_at ? '等待启动' : labels[r.status]}</small>)}
     </div>}

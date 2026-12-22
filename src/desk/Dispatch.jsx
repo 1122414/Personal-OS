@@ -8,6 +8,7 @@ import { canAttach, fileFields, fileMessage } from './fileInputs'
 import { I, ProjectPicker, StudioArt, Tool, useDesk } from './parts'
 
 const options = [
+  ['supervised', '持续统筹', '每次收到回执后重新判断。允许更换作者、独立审核、派回原会话，最多 8 次调用。'],
   ['single', '独立完成', '只派一个会话，完成后核对文件条件。'],
   ['auto', '由负责人安排', '由伙伴判断是否需要第二个会话，最多使用下面两条通道。'],
   ['pair', '并行协作', '两个会话各用一份副本，主会话整合另一个会话的建议。'],
@@ -64,7 +65,14 @@ export default function Dispatch() {
   const [who, setWho] = useState(args?.lead || lead)
   const [goal, setGoal] = useState(args?.goal || '')
   const [constraints, setConstraints] = useState(args?.constraints || '')
-  const [mode, setMode] = useState('single')
+  const team = data.settings.partner_teams?.[id || 'standalone']
+  const [mode, setMode] = useState(team?.adaptive ? 'supervised' : 'single')
+  const [authority, setAuthority] = useState('D')
+  const [first, setFirst] = useState('')
+  const [reviewer, setReviewer] = useState('')
+  const supervised = mode === 'supervised'
+  const pool = agents.filter(a => team?.members.includes(a.id))
+  const firstId = first || pool[0]?.id
   const [runtime, setRuntime] = useState(agents.find(a => a.available)?.id || '')
   const [model, setModel] = useState(() => modelDefault(data.settings, runtime))
   const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
@@ -81,7 +89,7 @@ export default function Dispatch() {
     setMembers(prev => [...prev, next])
   }
   const dual = ['pair', 'review', 'auto'].includes(mode)
-  const persistent = [model, dual && peerModel, mode === 'auto' && planner, ...(mode === 'team' ? members : [])]
+  const persistent = [model, dual && peerModel, (mode === 'auto' || supervised) && planner, ...(mode === 'team' ? members : [])]
     .some(v => v?.effort === 'persistent')
   const [peerAssignment, setPeerAssignment] = useState('')
   const [remember, setRemember] = useState(false)
@@ -92,17 +100,22 @@ export default function Dispatch() {
   const request = useRef({})
   const [files, setFiles] = useState(args?.files || [])
   const upload = useFileInput(files, next => { setFiles(next); request.current = {} }, busy,
-    canAttach(runtime) && (!dual || canAttach(peer)) && (mode !== 'team' || members.every(m => canAttach(m.runtime))))
+    supervised ? canAttach(planner.runtime) && pool.every(a => canAttach(a.id)) : canAttach(runtime) && (!dual || canAttach(peer)) && (mode !== 'team' || members.every(m => canAttach(m.runtime))))
   const message = fileMessage(goal, files)
   const current = projects.find(p => p.id === id)
   const standalone = id === ''
-  function selectProject(value) { setId(value); setRefs([]); setRemember(false) }
+  function selectProject(value) {
+    setId(value); setRefs([]); setRemember(false); setFirst(''); setReviewer(''); setAuthority('D')
+    setMode(data.settings.partner_teams?.[value || 'standalone']?.adaptive ? 'supervised' : 'single')
+  }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
-  const ready = (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && runtime && (!dual || peer) && (mode !== 'team' || members.every(m => m.runtime))
+  const ready = (!supervised || (team?.adaptive && firstId && (authority === 'D' || reviewer !== firstId))) && (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && runtime && (!dual || peer) && (mode !== 'team' || members.every(m => m.runtime))
   async function submit(e) {
     e.preventDefault()
     if (!ready || inFlight.current) return
-    const payload = { remember_routes: remember, lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
+    const payload = { remember_routes: !supervised && remember, lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
+      ...(supervised ? { team_version: team.version, planner_runtime: planner.runtime, planner_model: planner.model,
+        planner_effort: planner.effort, authority, first: authority === 'D' ? '' : firstId, require_review: authority === 'A' ? '' : reviewer } : {}),
       ...(mode === 'auto' ? { planner_runtime: planner.runtime } : {}),
       ...routeChoices(dual ? mode : 'single', model, peerModel, planner),
       ...(mode === 'team' ? { members: members.map(({ kind, runtime, model, effort, assignment }) =>
@@ -138,7 +151,7 @@ export default function Dispatch() {
         !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
           填写项目工作目录</button>，选择干净的 Git 仓库根目录或空目录。</p> :
         <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
-      {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' ? '负责分工的伙伴和实际参与的会话' :
+      {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' || supervised ? '负责分工的伙伴和实际参与的会话' :
         mode === 'single' ? '主会话' : mode === 'review' ? '主会话和独立复核会话' : '主会话和协作会话'}。PDF 只发送提取的文字。</p>}
       {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
       {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
@@ -146,7 +159,20 @@ export default function Dispatch() {
         <select aria-label="协作方式" value={mode} onChange={e => setMode(e.target.value)}>{options.map(([key, label]) =>
           <option key={key} value={key}>{label}</option>)}</select></div>
       <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
-      <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>
+      {supervised && (team?.adaptive ? <div className="s-supervised">
+        <label>负责人权限<select aria-label="负责人权限" value={authority} onChange={e => { setAuthority(e.target.value); setReviewer('') }}>
+          <option value="D">D · 全权托管</option><option value="C">C · 指定起点</option>
+          <option value="B">B · 指定主力</option><option value="A">A · 只用指定执行者</option>
+        </select></label>
+        {authority !== 'D' && <label>指定执行者<select value={firstId} onChange={e => { setFirst(e.target.value); setReviewer('') }}>
+          {pool.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
+        {authority !== 'A' && <label>最终复核<select value={reviewer} onChange={e => setReviewer(e.target.value)}>
+          <option value="">由负责人判断</option>{pool.filter(a => authority === 'D' || a.id !== firstId).map(a =>
+            <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
+        <small>{authority === 'A' ? '限定一位执行者' : '已授权 · ' + pool.map(a => a.label).join('、')}</small>
+      </div> : <button type="button" className="s-link" onClick={() => go('settings', { panel: 'channels' })}>
+        先在执行通道确认此范围并允许持续统筹<I name="right"/></button>)}
+      {!supervised && <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>}
       {dual && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
         value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
       {mode === 'team' && <div className="s-team">
@@ -169,7 +195,7 @@ export default function Dispatch() {
         })}
         <button className="s-link" type="button" onClick={addMember} disabled={members.length >= 5}><I name="plus"/>添加会话</button>
       </div>}
-      {mode === 'auto' && <div className="s-chat-picker"><b>负责人</b><PartnerModel compact label="负责人" value={planner} change={setPlanner}/></div>}
+      {(mode === 'auto' || supervised) && <div className="s-chat-picker"><b>负责人</b><PartnerModel compact label="负责人" value={planner} change={setPlanner}/></div>}
       {persistent && <p className="s-muted">Persistent 会启用客户端的持续模式。每轮委派仍限 45 分钟、最多 8 次调用，可随时停止。</p>}
       {!runtime && <button type="button" className="s-link" onClick={() => go('settings')}>设置本地订阅通道</button>}
       {mode === 'pair' && <label className="s-job">交给协作会话的事
@@ -188,12 +214,12 @@ export default function Dispatch() {
         {prior.map(t => <label key={t.id}><input type="checkbox" checked={refs.includes(t.id)} disabled={!refs.includes(t.id) && refs.length >= 3}
           onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
           <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
-      {current && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
+      {current && !supervised && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
         <span>记住「{current.name}」的分工，下次可直接交给伙伴
           <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>}
-      <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{mode === 'auto' && '自动分工会将目标与条件交给所选负责人通道。'}按各通道当前登录配置运行，额度未知。</p>
+      <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{(mode === 'auto' || supervised) && '自动分工会将目标与条件交给所选负责人通道。'}按各通道当前登录配置运行，额度未知。</p>
     </div>
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
-      <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
+      <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' || supervised ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
   </form>
 }

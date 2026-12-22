@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import attachments, partner_models, teams
 from .teams import local_route
+from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
 from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, web_helper
 from .partners import PERSONAS, ask_codex, partner_id, request_key, shared_updates
@@ -71,7 +72,7 @@ def plan_mission(mission, executable, cancel, *, files=()):
         raise ValueError("未收到有效分工，未启动任何工作会话") from None
 
 
-class MissionMixin:
+class MissionMixin(SupervisionMixin):
     def init_missions(self):
         self._mission_cancels = {}
         self._mission_deadlines = {}
@@ -239,10 +240,14 @@ class MissionMixin:
         else:
             selection = p
         mode = selection.get("mode", "single")
-        if mode not in ("auto", "single", "pair", "review", "team", "smart"):
+        if mode not in ("auto", "single", "pair", "review", "team", "smart", "supervised"):
             raise ValueError("未识别的协作方式")
         grouping = {}
-        if mode == "smart":
+        if mode == "supervised":
+            if trial or quick or p.get("remember_routes"):
+                raise ValueError("动态统筹不保存为项目快捷分工")
+            routes, grouping = supervision_selection(project, settings, selection)
+        elif mode == "smart":
             if trial or p.get("remember_routes") or quick:
                 raise ValueError("自动分工范围只能在执行通道里保存")
             pool = teams.authorized_pool(project, settings, selection.get("team_version"))
@@ -264,11 +269,11 @@ class MissionMixin:
         attachments.check_routes(files, grouping.get("pool", routes).values())
         planning = {}
         planner = None
-        if mode in ("auto", "smart"):
+        if mode in ("auto", "smart", "supervised"):
             choice = partner_models.resolve(settings, lead, selection, "planner_")
             planner = partner_models.command(self, choice)
             attachments.check_routes(files, [choice])
-            if choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
+            if mode == "supervised" or choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
                 planning["planner_choice"] = choice
         planner_stamp = command_stamp(planner)
         route_signature = fingerprint({"routes": routes, "planner": planner_stamp, **planning,
@@ -371,6 +376,9 @@ class MissionMixin:
             raise ValueError("对照试验保持原负责人")
         if item["status"] in FINISHED or lead == item["lead"]:
             raise ValueError("目标已结束或负责人未变化")
+        if item["mode"] == "supervised":
+            route = partner_models.resolve(self._settings(), lead, {})
+            item.update(planner_choice=route, planner_stamp=command_stamp(partner_models.command(self, route)))
         handoff = {"at": stamp(), "from": item["lead"], "to": lead, "revision": item["revision"],
                    "note": item["note"], "sessions": item["sessions"], "status": item["status"]}
         return self._mission_change(item, item["note"], lead=lead, version=item["version"] + 1,
@@ -445,6 +453,8 @@ class MissionMixin:
         if item["status"] not in ("Blocked", "WaitingInput", "WaitingQuota", "NeedsReview", "Ready"):
             raise ValueError("请先等当前工作结束")
         role = p.get("target", "goal")
+        if item["mode"] == "supervised" and (role != "goal" or "model" in p or "effort" in p):
+            raise ValueError("统筹中的会话仅供查看。请在任务详情向负责人追加要求。")
         if not isinstance(role, str) or (role not in ("writer", "goal") and (role not in item["sessions"] or role not in item["routes"])):
             raise ValueError("会话不属于当前目标")
         if role not in ("goal", "writer") and (item["status"] not in ("Ready", "NeedsReview") or not item.get("evidence")):
@@ -473,7 +483,7 @@ class MissionMixin:
         message = {**(pending or {}), "target": role, "text": text, "revision": item["revision"]}
         if files := p.get("attachments"):
             routes = item["routes"]
-            recipients = item.get("pool", routes) if item["strategy"] == "smart" else routes
+            recipients = item.get("pool", routes) if item["strategy"] in ("smart", "supervised") else routes
             attachments.check_routes(files, recipients.values() if role == "goal" else [routes[role]])
             refs = [*message.get("attachments", []), *attachments.save_files(self, item["id"], files)]
             if len(refs) > attachments.MAX_FILES or sum(f["size"] for f in refs) > attachments.MAX_BYTES:
@@ -630,6 +640,9 @@ class MissionMixin:
             if run["status"] != "Running":
                 if run.get("failure_reason") == "login":
                     raise ValueError(f"{run['agent_id']} 登录失效。请在该客户端重新登录，完成后说“继续”。未切换通道。")
+                if (run["status"] != "Finished" and self.get("mission", key)["mode"] == "supervised"
+                        and run["status"] == "Failed" and not run.get("outside_writes")):
+                    raise ValueError("执行失败，等待负责人核对")
                 if run["status"] != "Finished" and any(
                         word in (run.get("error") or "").lower() for word in ("rate limit", "quota exceeded", "usage limit", "额度不足")):
                     self._step(key, cancel, lambda m: self._mission_change(
@@ -745,6 +758,8 @@ class MissionMixin:
 
     def _run_revision(self, key, cancel, message, target, previous):
         candidate, baseline = self._prepare_mission(key, cancel)
+        if self._step(key, cancel, lambda m: m["mode"]) == "supervised":
+            return self._supervise(key, cancel, candidate, baseline, message)
         item = self._choose_plan(key, cancel)
         strategy = item["strategy"]
         if target not in ("writer", "goal"):

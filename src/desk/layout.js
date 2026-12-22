@@ -40,7 +40,7 @@ export function attentionNote(mission) {
   if (evidence.change_count) parts.push(evidence.change_count + ' 个文件有改动')
   return parts.join(' · ')
 }
-export const styles = { smart: '自动分工', team: '多人分工', single: '独立完成', auto: '由负责人安排', pair: '并行协作', review: '独立复核' }
+export const styles = { supervised: '持续统筹', smart: '自动分工', team: '多人分工', single: '独立完成', auto: '由负责人安排', pair: '并行协作', review: '独立复核' }
 export const short = (text, count = 22) => (text || '').split('\n')[0].slice(0, count)
 export const time = value => value?.slice(11, 16) || ''
 export const requestId = () => crypto.randomUUID()

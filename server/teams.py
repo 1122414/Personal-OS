@@ -66,7 +66,8 @@ def set_team(store, p):
         teams.pop(key, None)
     else:
         routes = pool_for(project, store._settings(), members)
-        teams[key] = {"version": identifier(), "members": members, "signature": team_stamp(project, routes), "at": stamp()}
+        teams[key] = {"version": identifier(), "members": members, "signature": team_stamp(project, routes),
+                      "adaptive": p.get("adaptive") is True, "at": stamp()}
     store.put("settings", {**settings, "partner_teams": teams})
     return {"project_id": p.get("project_id"), "team": teams.get(key)}
 
