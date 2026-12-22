@@ -21,3 +21,9 @@ Use different image bytes for the initial task and a directed follow-up. Verify 
 The default provider and a subscription-backed model in the same client can use different routes. Keep discovery, explicit model ID, process acknowledgement and actual successful completion separate. A stale OAuth grant must not become another provider's job. Surface a specific sign-in message and leave the task blocked. A prior success is not proof that the last attempted route is still signed in.
 
 Verified once on a real expired grant and independent ChatGPT sessions. [The local regression suite](../../../tests/test_conductor.py) also exercises a more recent login failure, model binding and reply isolation. No stored secret or custom endpoint is required to reproduce the tests.
+
+### Subscription discovery and final outputs (2026-12-22)
+
+Cursor returned success for its account status while both model-list commands reported an authentication failure. A selected product name cannot establish which account or version is usable. Require a matching model identifier from the intended client for named Opus requests. A reported mismatch, a login error or an incomplete receipt must remain visible. Avoid retrying through a standalone client or guessing another ID. A successful MCP handshake establishes the local tool protocol only.
+
+A separate failure can occur after a valid model response. Mixing intermediate commentary into a final JSON response breaks structured planning. Keep the final answer by message ID and ignore commentary when collecting a decision. See [partner model tests](../../../tests/test_partner_models.py) and [supervision tests](../../../tests/test_supervision.py). Verified with local fixtures. The status discrepancy was observed on one installation, and live Opus inference remains unverified.

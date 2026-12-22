@@ -20,3 +20,7 @@ A missing database leaf can retain the /private/tmp spelling while Foundation ha
 From 0.4.0, run the same signed application with a separate data root for a smoke test. The [native check](../../../scripts/check-macos-app.swift) starts the application twice, rejects the old bundle, checks for a working temporary database and closes the server. Check the signature again after exit. The release build passed twice in this environment.
 
 For a sandbox test, place the disposable HOME outside both the system temporary directory and /tmp. [The runtime profile](../../../server/runtime.py) permits temporary files. Putting HOME there made the "outside" file in [RealSandboxTests](../../../tests/test_runtime.py) writable. The unchanged test passed when the test HOME moved outside the writable region. No runtime policy or assertion needed changing.
+
+### Release verification (2026-12-22)
+
+Repeated the two isolated launches and post-exit signature check on 0.5.0 (8). Compared the packaged Python sources and built assets with the merged tree. Old readiness files can outlive a launcher. Count the active application, its child, the open database handle and the listener before diagnosing duplicate services. One application and one loopback-only database owner were observed despite multiple readiness files. See [W07](../../mission/verification.md#晴砚持续统筹与原生交接).

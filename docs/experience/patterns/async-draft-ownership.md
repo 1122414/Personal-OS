@@ -51,3 +51,9 @@ Verified once with [conversation tests](../../../tests/test_conductor.py) and de
 ### Incomplete assignment (2026-12-21)
 
 A bare recipient such as “派 Kimi 干活” gives no deliverable. Clearing the input after the clarification can lose the named recipient, while inferring it later from a private transcript can misroute an unrelated message. The receipt supplies an editable prefix only. The [draft hook](../../../src/desk/parts.jsx) applies it only to the submitted draft, generates a new request ID and drops the hint when edited away. Verified with [conductor tests](../../../tests/test_conductor.py) and a browser fixture that canceled the suggestion, repeated it and completed a single standalone assignment. No cross-provider claim follows from that fixture.
+
+### Native jobs can finish between polls (2026-12-22)
+
+A client submitted and finished a short task while both running-job samples were empty. The UI waited for the next full snapshot, making a valid submission look lost. Include a small activity marker in the authenticated lightweight poll and refresh the full snapshot on change. Preserve request ordering, avoid using a heartbeat as a change signal and deduplicate the notification by goal.
+
+The [poller](../../../src/useWorkspaceData.js) and [activity transition test](../../../tests/test_native.py) cover the signal. Verified once in an isolated browser connected to the installed stdio adapter. A short request and its result appeared after the next activity poll without a manual refresh. The adapter client and worker replies were scripted.
