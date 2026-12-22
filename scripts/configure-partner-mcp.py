@@ -19,6 +19,7 @@ ENDPOINT = BASE / "partner_mcp.py"
 SOURCE = Path(__file__).resolve().parents[1] / "server/partner_mcp.py"
 CONFIGS = {"codex": HOME / ".codex/config.toml", "cursor": HOME / ".cursor/mcp.json",
            "antigravity": HOME / ".gemini/config/mcp_config.json"}
+ANTIGRAVITY_ALTERNATE = HOME / ".gemini/antigravity/mcp_config.json"
 APPS = {"codex": "ChatGPT", "cursor": "Cursor", "antigravity": "Antigravity"}
 SERVICE = "personal_os"
 BEGIN = "# Personal OS / managed MCP entry"
@@ -51,7 +52,7 @@ def replace(path, data, expected):
         return
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        if expected is not None and path in CONFIGS.values():
+        if expected is not None and (path in CONFIGS.values() or path == ANTIGRAVITY_ALTERNATE):
             os.fchmod(f.fileno(), stat.S_IMODE(path.stat().st_mode))
         f.write(data)
         f.flush()
@@ -128,7 +129,7 @@ def probe(config):
 
 def run(clients, apply=False, remove=False):
     modifications = {}
-    targets = []
+    targets = {}
     if not remove:
         probe(entry(clients[0], SOURCE))
         old = read(ENDPOINT)
@@ -140,15 +141,20 @@ def run(clients, apply=False, remove=False):
     for client in clients:
         path = CONFIGS[client]
         before = read(path)
+        if client == "antigravity" and before is None:
+            alternate = read(ANTIGRAVITY_ALTERNATE)
+            if alternate is not None:
+                path, before = ANTIGRAVITY_ALTERNATE, alternate
+        label = f"{client} · ~/{path.relative_to(HOME)}"
         if before is None and not any((folder / (APPS[client] + ".app")).is_dir() for folder in
                                      (Path("/Applications"), HOME / "Applications")):
-            print(f"{client} 没有找到客户端或配置，已跳过")
+            print(f"{label} · 没有找到客户端或配置，已跳过")
             continue
         after = modify(client, before, remove)
-        targets.append(client)
+        targets[client] = path
         if before != after:
             modifications[path] = (before, after)
-        print(f"{client} · " + ("保持原样" if before == after else "移除托管条目" if remove else "合并托管条目"))
+        print(f"{label} · " + ("保持原样" if before == after else "移除托管条目" if remove else "合并托管条目"))
     if not targets:
         raise ValueError("未找到已安装的客户端")
     if not apply:
@@ -169,8 +175,8 @@ def run(clients, apply=False, remove=False):
         for path, (before, after) in modifications.items():
             replace(path, after, before)
             written.append(path)
-        for client in targets:
-            raw = read(CONFIGS[client])
+        for client, path in targets.items():
+            raw = read(path)
             if modify(client, raw, remove) != raw:
                 raise ValueError("写入后复查失败")
             if not remove:

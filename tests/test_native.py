@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from server import partner_mcp as mcp
+from server.mission_files import fingerprint, inventory
+from server.native_work import apply_texts
 from server.partner_bridge import PartnerBridge
 from server.runtime import Outcome, RUNTIMES
 from server.store import Store
@@ -175,10 +177,38 @@ class NativeHandoffTests(unittest.TestCase):
                 self.send("return_work", {**body, "files": [*data, {"path": bad, "text": "no"}]}, "antigravity")
             self.assertEqual(self.send("read_work", claim, "antigravity")["files"], [])
         self.send("return_work", {**body, "files": data}, "antigravity")
-        self.assertEqual(self.wait(key)["status"], "NeedsReview")
+        mission = self.wait(key)
+        self.assertEqual(mission["status"], "NeedsReview")
+        self.assertEqual(list(self.store._candidate(mission).parent.glob("previous-*")), [])
         self.assertEqual(self.send("read_delivery", {"id": key, "path": "title.txt"})["text"], "Breeze")
         self.assertEqual([a["name"] for a in self.store.all("artifact")], ["title.txt"])
         self.assertFalse(self.author.called)
+
+    def test_failed_candidate_switch_restores_original_and_preserves_other_copies(self):
+        root = self.root / "candidate"
+        root.mkdir()
+        (root / "title.txt").write_text("original")
+        other = self.root / "previous-unrelated"
+        other.mkdir()
+        (other / "keep").write_text("untouched")
+        digest = fingerprint(inventory(root))
+        changes = [{"path": "title.txt", "text": "edited"}]
+        rename = Path.rename
+
+        def fail_second_rename(path, target):
+            if path.name == "new" and target == root:
+                raise OSError("failed to publish staged copy")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", fail_second_rename):
+            with self.assertRaisesRegex(OSError, "failed to publish"):
+                apply_texts(root, digest, changes)
+        self.assertEqual((root / "title.txt").read_text(), "original")
+        self.assertEqual(list(self.root.glob("previous-*")), [other])
+        apply_texts(root, digest, changes)
+        self.assertEqual((root / "title.txt").read_text(), "edited")
+        self.assertEqual(list(self.root.glob("previous-*")), [other])
+        self.assertEqual((other / "keep").read_text(), "untouched")
 
     def test_revoked_or_canceled_claim_never_authorizes_a_late_answer(self):
         self.enable()

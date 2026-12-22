@@ -59,7 +59,9 @@ python3 -I -B scripts/configure-partner-mcp.py --apply
 | --- | --- | --- |
 | [Codex](https://developers.openai.com/codex/mcp/) | `~/.codex/config.toml` | `mcp_servers.personal_os` |
 | [Cursor](https://cursor.com/docs/context/mcp) | `~/.cursor/mcp.json` | `mcpServers.personal_os` |
-| [Antigravity](https://antigravity.google/docs/mcp/) | `~/.gemini/config/mcp_config.json` | `mcpServers.personal_os` |
+| [Antigravity](https://antigravity.google/docs/mcp/) | `~/.gemini/config/mcp_config.json`（官方默认）或已有的 `~/.gemini/antigravity/mcp_config.json` | `mcpServers.personal_os` |
+
+预检会显示每个客户端的目标路径。Antigravity 只有一份配置时沿用该文件，两份同时存在或新装尚无配置时选官方默认路径。每次只处理选中的一份，写入和移除遵循相同规则。若选中的配置无效或路径含符号链接，脚本会停止。可用 `python3 -I -B scripts/configure-partner-mcp.py --clients antigravity` 单独预检，再与客户端 MCP 设置中的配置路径核对。
 
 **手动配置**也可以。在上表对应文件里合并以下条目，保留其他条目。把示例的 Python 和脚本路径替换为本机绝对路径。脚本也可以直接指向稳定的仓库目录下的 `server/partner_mcp.py`。Antigravity 复用 JSON 示例，将最后的 `cursor` 换成 `antigravity`。若客户端版本使用其他配置文件，以其 MCP 设置显示的路径为准。
 

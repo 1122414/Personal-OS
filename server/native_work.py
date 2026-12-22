@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -85,6 +86,7 @@ def apply_texts(root, digest, files):
         except OSError:
             previous.rename(root)
             raise
+        shutil.rmtree(previous, ignore_errors=True)
 
 
 def offer(store, item, task, runtime, workspace, message, prompt, extra):
