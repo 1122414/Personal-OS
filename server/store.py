@@ -36,7 +36,7 @@ from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
 from .reports import folder_name, module_list, report_index, report_overview
-from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, login_failure, model_choice, resolve_command, stop_process
+from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, login_failure, model_choice, opus_mismatch, resolve_command, stop_process
 
 
 KINDS = (
@@ -1384,7 +1384,12 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             if not outcome.succeeded and login_failure(outcome.error):
                 run["failure_reason"] = "login"
                 run["error"] = f"{runtime.label} 登录失效，请先在原客户端重新登录，再继续这项工作。"
+            elif not outcome.succeeded and runtime.id == "cursor" and opus_mismatch(run.get("model", ""), run.get("reported_model")):
+                run["failure_reason"] = "model"
+                run["error"] = "Cursor 回报的实际模型与指定的 Opus 不符，请核对客户端设置"
             else:
+                if outcome.incomplete:
+                    run["failure_reason"] = "incomplete"
                 run["error"] = outcome.error
             run["finished_at"] = stamp()
             self.put("agent_run", run)

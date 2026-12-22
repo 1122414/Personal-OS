@@ -37,17 +37,22 @@ def selection(project, settings, payload, native_pool=None):
     first = payload.get("first", "")
     review = payload.get("require_review", "")
     after = payload.get("then_write", "")
+    fix_by = payload.get("fix_by", "")
     initial = payload.get("initial", "write")
     if ("claude" in pool or policy not in ("A", "B", "C", "D") or initial not in ("write", "inspect", "review")
-            or any(not isinstance(n, str) or (n and n not in pool) for n in (first, review, after))
+            or any(not isinstance(n, str) or (n and n not in pool) for n in (first, review, after, fix_by))
             or (policy != "D" and not first) or (after and not first)):
         raise ValueError("指定的执行者或职责不在已确认的分工范围内")
-    if (policy == "A" and (review or after or initial != "write")) or (
-            policy == "B" and (review == first or (after and after != first))):
+    if ((policy == "A" and (review or after or fix_by))
+            or (policy == "B" and (review == first or (after and after != first)))
+            or (policy == "C" and review == first and initial == "write")
+            or (fix_by and (policy != "C" or initial != "review" or after or fix_by in (first, review)))
+            or (after and after == review)):
         raise ValueError("指定的分工与执行限制冲突，请重新选择")
     leader = first or next(iter(pool))
     return {"writer": pool[leader]}, {"pool": pool, "team_version": version, "authority": policy,
-            "first": first, "initial": initial, "then_write": after, "require_review": review, "journal": []}
+            "first": first, "initial": initial, "then_write": after, "fix_by": fix_by,
+            "require_review": review, "journal": []}
 
 
 def permitted(item, contributors):
@@ -55,7 +60,8 @@ def permitted(item, contributors):
     return {k: [a for a in ("write", "inspect", "review")
                 if not (a == "write" and ((item["authority"] == "B" and k != primary)
                                          or k == item.get("require_review")))
-                and not (a == "review" and k in contributors)]
+                and not (a == "review" and k in contributors)
+                and (item["authority"] != "A" or a == item["initial"])]
             for k in item["pool"] if item["authority"] != "A" or k == primary}
 
 
@@ -203,17 +209,21 @@ class SupervisionMixin:
             item = self._step(key, cancel, lambda m: self._mission_change(current(m), "已更新本轮执行限制", **change))
         first = item["first"]
         queued = []
-        if first and item["authority"] != "D" and (not instruction or change):
+        previous = item["journal"][-1] if item["journal"] else {}
+        if instruction and not change and previous.get("verdict") == "question":
+            queued.append(decision(previous["action"], previous["channel"], instruction[:1600], "将你的补充交还提出问题的会话。"))
+        elif first and item["authority"] != "D" and (not instruction or change or item["authority"] == "A" or
+                (previous.get("verdict") == "failed" and previous.get("channel") == first)):
             queued.append(decision(item["initial"], first, item["goal"][:1600], "按指定的起点开始，完成后再检查回执。"))
             if item["then_write"]:
                 queued.append(decision("write", item["then_write"], "根据第一步排查结论处理原目标。", "按指定次序接手。"))
         inputs = {"event": "start", "supplement": instruction, "candidate": fingerprint(inventory(candidate))}
-        contributors = {j["channel"] for j in item["journal"] if j["action"] == "write"}
+        contributors = {j["channel"] for j in item["journal"] if j["action"] == "write" and j.get("verdict") != "failed"}
         if item.get("bridge_intent") == "review":
             from .partner_bridge import RID
             contributors.add(RID[item["bridge_origin"]])
         required = item.get("require_review", "")
-        last_vote = next((j for j in reversed(item["journal"]) if j["action"] == "review" and "verdict" in j), None)
+        last_vote = next((j for j in reversed(item["journal"]) if j["action"] == "review" and j.get("verdict") in ("pass", "fail", "unknown")), None)
         if last_vote and last_vote["verdict"] == "fail":
             required = last_vote["channel"]
         result, author, evidence, review = "", "", None, None
@@ -297,12 +307,14 @@ class SupervisionMixin:
                 run = self.get("agent_run", run_id)
                 # Only a confirmed failed attempt with an intact workspace can be reassigned.
                 if (not run or run["status"] != "Failed" or run.get("outside_writes") or not run.get("process_started_at")
+                        or run.get("failure_reason") in ("model", "incomplete") or rid in (item["first"], item["then_write"], item.get("fix_by"))
                         or fingerprint(inventory(candidate)) != digest or rid == required
                         or item["authority"] in ("A", "B") or len(item["pool"]) <= len(excluded) + 1):
                     raise
                 excluded.add(rid)
                 queued.clear()
-                inputs.update(event="failed", receipt=f"{rid} 执行失败，副本未变化。须改派或停止。")
+                cause = "登录失效" if run.get("failure_reason") == "login" else "执行失败"
+                inputs.update(event="failed", receipt=f"{rid} {cause}，副本未变化。须改派或停止。")
                 self._supervised_receipt(key, cancel, run_id, inputs["receipt"], digest, "failed", None, result)
                 continue
             self._step(key, cancel, lambda m: self._mission_change(current(m), "正在核对本轮交付", status="Verifying"))
@@ -317,10 +329,14 @@ class SupervisionMixin:
                 result = run["result"]
             if action == "review":
                 review = opinion(run["result"], run_id)
+                if not author:
+                    result = review["reason"]
                 if not measured["change_count"] and len(result) > 16000 and review["verdict"] == "pass":
                     review.update(verdict="unknown", reason="全文超出复核长度")
                 if review["verdict"] == "fail":
                     required = rid
+                    if item.get("fix_by") and not queued:
+                        queued.append(decision("write", item["fix_by"], "根据反例修订并说明验证结果。", "发现具体反例，按你的要求交给指定作者。"))
             failures = [c["path"] + " · " + c["reason"] for c in measured["checks"] if not c["passed"]]
             if review and review["verdict"] == "fail":
                 failures.append(review["reason"])
@@ -332,7 +348,12 @@ class SupervisionMixin:
             if action != "inspect":
                 needs_fix = bool(failures)
             status = review["verdict"] if action == "review" else measured["verdict"]
-            self._supervised_receipt(key, cancel, run_id, run["result"], measured["digest"], status, evidence, result)
+            summary = review["reason"] if action == "review" else run["result"]
+            self._supervised_receipt(key, cancel, run_id, summary, measured["digest"], status, evidence, result)
+            if needs_fix and item["authority"] == "A" and action != "write":
+                self._step(key, cancel, lambda m: self._mission_change(current(m), "已按要求只读检查。请判断如何处理反例。",
+                    status="WaitingInput", result=summary, evidence=evidence))
+                return
             if needs_fix and action != "inspect":
                 signature = fingerprint([measured["digest"], fingerprint(result) if not measured["change_count"] else "", failures])
                 if signature in failed:
@@ -346,6 +367,20 @@ class SupervisionMixin:
                     queued.append(decision("review", required, "核对同一版本和原先的反例。", "按要求交回独立审核。"))
                 elif action == "review" or item["authority"] == "A":
                     queued.append(decision("deliver", "", "", "已收到本轮核验回执，提交主人判断。"))
+
+    def _interrupted_receipt(self, key, cancel, run):
+        def receive(m):
+            rows = m["journal"]
+            if not rows or run["revision"] != m["revision"] or rows[-1].get("run_id"):
+                return
+            question = run.get("needs_reply")
+            summary = run["result"] if question else {
+                "login": "登录失效", "model": "客户端实际模型不符", "incomplete": "回执不完整",
+            }.get(run.get("failure_reason"), "执行失败，详情请查看会话")
+            row = {**rows[-1], "run_id": run["id"], "verdict": "question" if question else "failed",
+                   "summary": summary[:480]}
+            self._mission_change(m, "收到执行者提问" if question else "已收到失败回执", journal=[*rows[:-1], row])
+        self._step(key, cancel, receive)
 
     def _supervised_receipt(self, key, cancel, run_id, text, digest, verdict, evidence, result):
         def receive(m):

@@ -230,3 +230,90 @@ class SupervisionTests(unittest.TestCase):
         metrics = supervision_outcomes([m], runs)
         self.assertEqual((metrics["reviews"], metrics["corrected"]), (2, 0))
         self.assertEqual(supervision_outcomes([m], [])["reviews"], 0)
+
+    def test_own_choice_of_opus_is_the_first_writer_and_no_silent_login_reroute(self):
+        self.steps = [move("write", "codex"), move("deliver")]
+        self.outputs = [lambda path: Outcome(False, error="not logged in"), "不应改派"]
+        item = self.send("请用 Cursor 里的 Claude Opus 5.6 修复按钮")
+        self.assertEqual([a[0] for a in self.actions], ["cursor"])
+        self.assertEqual(item["status"], "Blocked")
+        self.assertIn("登录失效", item["note"])
+        self.assertFalse(self.events)
+        self.assertEqual(item["journal"][-1]["verdict"], "failed")
+        self.assertTrue(item["journal"][-1]["run_id"])
+
+    def test_quota_or_wrong_model_or_lost_receipt_requires_reconciliation(self):
+        failures = [(Outcome(False, error="quota exceeded"), "WaitingQuota"),
+                    (Outcome(False, error="wrong", reported_model="Claude Sonnet"), "Blocked"),
+                    (Outcome(False, error="empty turn", incomplete=True), "Blocked")]
+        for n, (outcome, status) in enumerate(failures):
+            self.steps = [move("write", "cursor"), move("write", "codex"), move("deliver")]
+            self.outputs = [lambda path: outcome, "材料不应转给下一位"]
+            item = self.wait(self.create(request_id=f"bad-receipt-{n}"))
+            self.assertEqual(item["status"], status, item["note"])
+            self.assertEqual([a[0] for a in self.actions], ["cursor"] * (n + 1))
+
+    def test_review_then_specific_author_only_on_failure(self):
+        self.outputs = ['{"verdict":"fail","reason":"标题断行"}', ("已修正", "one line"),
+                        '{"verdict":"pass","reason":"已在窄屏复测"}']
+        item = self.send("先让 Antigravity 审核当前修改，有问题交给 Claude 修复，再交回原审核方")
+        self.assertEqual([a[0] for a in self.actions], ["gemini", "cursor", "gemini"])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertIn("标题断行", self.actions[1][1])
+        self.assertEqual(item["repairs"], 1)
+        self.assertFalse(self.events)
+
+    def test_review_pass_never_runs_a_conditional_writer(self):
+        self.outputs = ['{"verdict":"pass","reason":"原版标题正确"}']
+        item = self.send("先让 Antigravity 审核当前修改，有问题交给 Cursor 修复")
+        self.assertEqual([a[0] for a in self.actions], ["gemini"])
+        self.assertEqual(item["result"], "原版标题正确")
+        self.assertEqual(item["status"], "NeedsReview")
+        self.assertEqual(item["calls"], 1)
+
+    def test_explicit_review_only_cannot_become_a_write_on_failure(self):
+        self.outputs = ['{"verdict":"fail","reason":"标题断行"}']
+        item = self.send("只让 Antigravity 审核这份报告")
+        self.assertEqual([a[0] for a in self.actions], ["gemini"])
+        self.assertEqual(item["journal"][-1]["action"], "review")
+        self.assertIn("标题断行", item["result"])
+        self.assertEqual(item["status"], "WaitingInput")
+        self.assertFalse(self.events)
+
+    def test_real_owner_question_goes_back_to_asking_session(self):
+        self.outputs = ["要保留哪个标题？\n【需要你回复】", ("已修改", "海风")]
+        self.steps = [move("deliver")]
+        item = self.wait(self.create(first="cursor", authority="C"))
+        self.assertEqual(item["status"], "WaitingInput")
+        self.assertEqual(item["journal"][-1]["verdict"], "question")
+        self.assertEqual(item["journal"][-1]["summary"], "要保留哪个标题？")
+        self.store.action("continue_mission", {"id": item["id"], "version": item["version"],
+                          "request_id": "answer-2026", "text": "用海风。"})
+        delivered = self.wait(item["id"])
+        self.assertEqual(delivered["status"], "NeedsReview", delivered["note"])
+        self.assertEqual(self.actions[-1][2], "native-cursor")
+        self.assertIn("用海风", self.actions[1][1])
+        self.assertEqual(len(self.events), 1)
+
+    def test_staged_writers_are_reviewed_against_the_latest_copy(self):
+        self.outputs = ['{"verdict":"fail","reason":"导航和页尾均缺失"}',
+                        ("补上导航", "nav"), '{"verdict":"fail","reason":"页尾仍缺失"}',
+                        ("补上页尾", "nav + footer"), '{"verdict":"pass","reason":"均已显示"}']
+        self.steps = [move("write", "codex"), move("write", "cursor")]
+        item = self.send("让 Antigravity 审核 Codex 和 Claude 做的东西，有问题交给他俩修正")
+        self.assertEqual([a[0] for a in self.actions], ["gemini", "codex", "gemini", "cursor", "gemini"])
+        self.assertEqual(item["repairs"], 2)
+        self.assertIn("页尾仍缺失", self.actions[3][1])
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(item["evidence"]["review"]["verdict"], "pass")
+
+    def test_natural_mode_prefix_and_sequenced_review(self):
+        for text, policy in (("B，先让 Codex 做按钮", "B"), ("C 模式，让 Cursor 检查样式", "C"),
+                             ("D，帮我把标题改成海风，你来统筹", "D"), ("让 Codex 先修改再让 Antigravity 审核", "C")):
+            self.assertEqual(conductor.classify(text), "dispatch", text)
+            opts = conductor.supervision_order(text, conductor.assignees(text), self.team, {})
+            self.assertEqual(opts["authority"], policy, text)
+        self.assertEqual(opts["initial"], "write")
+        self.assertEqual(opts["require_review"], "gemini")
+        self.assertNotEqual(conductor.classify("C 模式，如果让 Cursor 审核呢？"), "dispatch")
+        self.assertNotEqual(conductor.classify("A，先别让 Codex 做了"), "dispatch")

@@ -121,7 +121,7 @@ def collect(codex, route, exe, cancel, rules, prompt, schema=None, files=()):
     parts = {}
 
     def receive(kind, value):
-        if kind == "message":
+        if kind == "message" and value.get("phase") != "commentary":
             parts[value["id"]] = value["text"]
 
     turn(codex, route, exe, cancel, rules, prompt, receive, schema, files)

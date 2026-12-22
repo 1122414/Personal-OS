@@ -45,7 +45,8 @@ _GOAL = re.compile(r"^(?:" + _INTRO + r"){1,6}"
                    r"实现|完成|制作|生成|构建|创建|分析一下|对比一下|比较一下|翻译一|检查一下|撰写|规划一|总结一|测试一下)")
 _ACTOR = re.compile(_ASSIGN + r"\s*(?:一下|给|我的|本机的|已登录的|一个|两个|团队中)?\s*$|"
                     r"(?:delegate to|ask|assign to|have|let|use)\s+$", re.I)
-_ROLE = re.compile(r"^\s*(?:负责|来|去|帮我|帮忙|做|写|主笔|执笔|取材|查|搜|梳理|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立|辅助|协助|修复|主导|接手)")
+_MODE = re.compile(r"^([ABCD])\s*(?:模式)?\s*[:,]\s*")
+_ROLE = re.compile(r"^\s*(?:最后|最终|先)?(?:负责|来|去|帮我|帮忙|做|写|主笔|执笔|取材|查|搜|梳理|调研|研究|整理|撰写|执行|检查|复核|审[核查阅]|验证|汇总|整合|总结|实现|开发|独立|辅助|协助|修复|主导|接手)")
 _QUOTE = re.compile('["“”「」『』‘’]|' + chr(96))
 _LEAD = re.compile(r"^(?:海风|观潮|晴|砚|小晴|阿砚|晴海风|砚观潮)[,，、:：!\s]*")
 _PREFIX = re.compile(r"^(?:请|帮我|替我|麻烦你|把|将|先|现在|立即|马上|你|给我|直接|\s)+")
@@ -58,7 +59,7 @@ def agent_ids(text):
 
 def assignees(text):
     """A product mentioned as the subject of research is not an authorized recipient."""
-    text = _LEAD.sub("", unicodedata.normalize("NFKC", text).strip()).strip()
+    text = _owner_text(text)
     names, end, previous = [], 0, False
     for match in TOOL.finditer(text):
         before = text[end:match.start()]
@@ -131,9 +132,13 @@ _TODO_LIST = re.compile(r"^(?:请|帮我|替我)?(?:看看|查看|列出|打开|
                         r"(?:待办(?:事项|池|清单)?|todo)(?:有哪些|还有什么|有什么|呢|吗)?[?？]?$", re.I)
 
 
-def _owner_text(question):
+def _owner_line(question):
     text = unicodedata.normalize("NFKC", question).strip()
     return text if text.startswith(("晴和砚", "砚和晴")) else _LEAD.sub("", text).strip()
+
+
+def _owner_text(question):
+    return _MODE.sub("", _owner_line(question))
 
 
 def classify(question):
@@ -163,6 +168,7 @@ def classify(question):
     actors = assignees(text)
     wants = bool((order and (actors or re.match(r"\s*(?:伙伴|团队|智能体|agent)", text[order.end():], re.I)))
                  or _GOAL.match(text) or _WAKE.match(text)
+                 or (_MODE.match(_owner_line(question)) and re.match(r"^(?:请|帮我|替我|现在)*把.{1,60}(?:改成|改为|修好|整理成|做成)", text))
                  or actors and (re.match(r"^(?:delegate to |ask |assign to |have |let |use )", text, re.I)
                                  or TOOL.match(text) and _ROLE.match(text[TOOL.match(text).end():])))
     if names and re.match(r"^(?:请|帮我|你|现在|直接|先|麻烦){0,4}(?:检查|查看|查查|查一下|列[出一]|看一下|告诉我|确认)", text) and _CAPABILITY.search(text):
@@ -389,39 +395,49 @@ def supervision_order(question, names, team, p):
     """Parse only the owner's concrete constraints. Inspecting and writing have distinct permissions."""
     text = _owner_text(question)
     adaptive = bool(team and team.get("adaptive"))
-    only = re.search(r"(?:只能|只许|仅限|只)(?:交给|派给|让|允许|用|由)\s*$", text[:TOOL.search(text).start()]) if names else False
+    mode = _MODE.match(_owner_line(question))
+    forced = mode[1] if mode else ""
+    if not names:
+        if forced and forced != "D":
+            raise ValueError("请明确指定执行者，未派发")
+        return ({"mode": "supervised", "team_version": team["version"], "authority": "D", **planner_options(p)}
+                if adaptive else None)
+    start = next(m for m in TOOL.finditer(text) if NAMES[m[0].lower()] == names[0])
+    prefix = text[:start.start()]
+    primary = names[0]
+    first_job = re.split(r"[,。;]|\s*再(?:让|请|由|交给)", text[start.end():], 1)[0]
+    only = forced == "A" or re.search(r"(?:只能|只许|仅限|只)(?:交给|派给|让|允许|用|由)\s*$", prefix)
+    condition = bool(re.search(r"如果|若有|有问题|发现问题|必要时|按需|再判断|再决定|视情况|需要时|是否需要", text))
+    sequence = bool(re.search(r"等.*(?:返回|完成)|(?:收到|拿到).*后|之后再|后续你|[,。;]\s*再(?:让|请|由|交给)|先.{1,80}再", text))
+    delegated = bool(re.search(r"你安排|你统筹|自行决定|全权|你来判断|后面你|你负责|接管", text))
+    main = forced == "B" or bool(re.search(r"主导|主力|为主|牵头|只负责辅助", text))
+    initial = "inspect" if re.match(r"\s*(?:先|来|去|负责|帮我|只|独立)*(?:检查|排查|查找|定位|研究|分析|看看|取材|调查)", first_job) else "write"
+    if re.match(r"\s*(?:先|来|去|负责|帮我|只|独立|进行)*(?:审[查核阅]|复核|验收|复查)", first_job):
+        initial = "review"
     if only:
         if len(names) != 1:
             raise ValueError("只允许一个执行者时不能同时指定其他人")
-        return None
-    if not names:
-        return ({"mode": "supervised", "team_version": team["version"], "authority": "D", **planner_options(p)}
-                if adaptive else None)
-    start = TOOL.search(text)
-    primary = names[0]
-    first_job = re.split("[,。;]", text[start.end():], 1)[0]
-    condition = bool(re.search(r"如果|若有|有问题|必要时|按需|再判断|再决定|视情况|需要时|是否需要", text))
-    sequence = bool(re.search(r"等.*(?:返回|完成)|(?:收到|拿到).*后|之后再|后续你|[,。;]\s*再(?:让|请|由|交给)|先.{1,80}再", text))
-    delegated = bool(re.search(r"你安排|你统筹|自行决定|全权|你来判断|后面你|你负责|接管", text))
-    main = bool(re.search(r"主导|主力|为主|牵头|只负责辅助", text))
-    if not (adaptive or condition or sequence or delegated or main):
+        if initial == "write" and not forced:
+            return None
+    if not (adaptive or condition or sequence or delegated or main or only or forced):
         return None
     if adaptive and not set(names).issubset(team["members"]):
         raise ValueError("点名的执行者不在此项目的统筹范围。请先核对执行通道。")
     pool = {"team_version": team["version"]} if adaptive else {"delegates": names}
-    policy = "B" if main else "C" if sequence or condition or "先" in text[:start.start()] or "先" in first_job else "D"
-    initial = "inspect" if re.search(r"检查|排查|查找|定位|研究|分析|看看|取材|调查", first_job) else "write"
-    if re.search(r"审[查核阅]|复核|验收", first_job):
-        initial, policy = "review", "C"
+    # A direct assignment is binding. Only soft preferences leave the first step to the planner.
+    preference = forced == "D" or bool(re.search(r"优先考虑|可选|可以用|可用|你自行决定", prefix))
+    policy = "A" if only else "B" if main else "D" if preference and initial == "write" and not sequence else "C"
     _, reviewer, jobs = named_jobs(question, names) if len(names) > 1 else ("", "", {})
     if condition:
         reviewer = ""
-    after = ""
-    if len(names) == 2 and sequence and not condition and not reviewer and re.search(
-            r"修复|开发|实现|改动|处理|编写|修改", jobs.get(names[1], "")):
-        after = names[1]
+    after, fix_by = "", ""
+    if len(names) == 2 and re.search(r"修[复正改]|返修|开发|实现|改动|处理|编写", jobs.get(names[1], "")):
+        if initial == "review" and re.search(r"(?:有问题|有错|发现问题|未通过|不通过)[就则\s]*(?:派给|交给|让|由)", text):
+            fix_by = names[1]
+        elif sequence and not condition and not reviewer:
+            after = names[1]
     return {"mode": "supervised", **pool, "first": primary, "initial": initial, "authority": policy,
-            "then_write": after, "require_review": reviewer, **planner_options(p)}
+            "then_write": after, "fix_by": fix_by, "require_review": reviewer, **planner_options(p)}
 
 
 def steer_authority(item, text):
@@ -430,9 +446,11 @@ def steer_authority(item, text):
     line = re.sub(r"^(?:补充(?:要求)?|继续|追加要求)[:：，, ]*", "", text)
     line = re.sub(r"^(?:接下来|之后|后续|改为|切换到|请|全程|这次|以后|再)+", "", line)
     hit = TOOL.search(line)
+    if _QUESTION.search(line) or _QUOTE.search(line) or _NEGATIVE.search(line):
+        return {}
     if re.match(r"^(?:解除人选限制|全权托管|恢复全权|D[模式，, 。]|D$)", line):
-        return {"authority": "D", "first": "", "then_write": ""}
-    if not hit or _QUESTION.search(line) or _QUOTE.search(line) or _NEGATIVE.search(line):
+        return {"authority": "D", "first": "", "then_write": "", "fix_by": "", "initial": "write"}
+    if not hit:
         return {}
     rid = NAMES[hit[0].lower()]
     policy = ("A" if re.match(r"^(?:只能|仅限|只许|只让|只用|只交给|A[模式，, ])", line) else
@@ -442,7 +460,7 @@ def steer_authority(item, text):
         return {}
     if rid not in item["pool"] or rid == item.get("require_review") or (policy == "A" and item.get("require_review")):
         raise ValueError("新的人选限制超出授权或与指定复核冲突，未继续")
-    return {"authority": policy, "first": rid, "then_write": "", "initial": "write"}
+    return {"authority": policy, "first": rid, "then_write": "", "fix_by": "", "initial": "write"}
 
 
 def work_order(store, p, question, key, files):

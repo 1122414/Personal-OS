@@ -249,7 +249,11 @@
 .s-journal li{position:relative;border-left:1px solid var(--border);padding:0 0 17px 17px;overflow-wrap:anywhere}
 .s-journal li:last-child{padding-bottom:3px}
 .s-journal li:before{content:"";position:absolute;left:-4px;top:7px;width:7px;height:7px;border-radius:50%;background:var(--teal)}
-.s-journal li:is([data-verdict="fail"],[data-verdict="failed"]):before{background:var(--warm)}
+.s-journal li:is([data-verdict="fail"],[data-verdict="failed"],[data-verdict="question"]):before{background:var(--warm)}
+.s-journal-outcome{margin-left:10px;font-size:12px;font-weight:500;color:var(--warm)}
+.s-journal li[data-verdict="pass"] .s-journal-outcome{color:var(--teal)}
+.s-journal li[data-verdict="unknown"] .s-journal-outcome{color:var(--muted)}
+.s-journal-finding{color:var(--ink);border-inline-start:2px solid var(--warm);padding-inline-start:10px}
 .s-journal li>div{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
 .s-journal li small{font-size:12px;color:var(--muted)}
 .s-journal li>p,.s-journal details>p{margin:4px 0 6px;line-height:1.65;white-space:pre-wrap}

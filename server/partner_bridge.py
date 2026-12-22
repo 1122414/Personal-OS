@@ -178,6 +178,15 @@ class PartnerBridge(CommandBridge):
         result["waiting"] = item["status"] in ("Preparing", "Planning", "Running", "Verifying")
         result["history"] = [{k: j.get(k) for k in ("action", "channel", "verdict", "run_id")}
                              for j in item["journal"][-8:]]
+        if item["status"] in ("WaitingQuota", "Blocked", "Paused"):
+            result["note"] = {"Blocked": "请在工作台核对受阻原因，勿重复提交。",
+                              "Paused": "目标已暂停。", "WaitingQuota": "客户端额度不足，未切换计费方式。"}[item["status"]]
+            if item["status"] == "Blocked" and item.get("journal"):
+                # Never export raw exception strings, paths or worker logs to the submitting client.
+                run = self.store.get("agent_run", item["journal"][-1].get("run_id", "")) or {}
+                result["note"] = {"login": "指定通道登录已失效，请在客户端恢复登录后继续。",
+                                  "incomplete": "未取得完整回执，请在工作台核对副本。",
+                                  "model": "实际模型与指定模型不一致，未采用结果。"}.get(run.get("failure_reason"), result["note"])
         if delivery and not self.store._delivery_intact(item):
             raise ValueError("交付已经变化，不返回过期内容")
         if delivery or item["status"] == "WaitingInput":

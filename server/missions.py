@@ -683,12 +683,15 @@ class MissionMixin(SupervisionMixin):
                         raise ValueError("原生会话十分钟内未领取，请检查客户端和 MCP 连接，未重复派发")
                 self._step(key, cancel, monitor)
             if run["status"] != "Running":
+                if self.get("mission", key)["mode"] == "supervised" and (run["status"] == "Failed" or run.get("needs_reply")):
+                    self._interrupted_receipt(key, cancel, run)
                 if run.get("failure_reason") == "login":
                     raise ValueError(f"{run['agent_id']} 登录失效。请在该客户端重新登录，完成后说“继续”。未切换通道。")
-                if (run["status"] != "Finished" and self.get("mission", key)["mode"] == "supervised"
-                        and run["status"] == "Failed" and not run.get("outside_writes")):
-                    raise ValueError("执行失败，等待负责人核对")
-                if run["status"] != "Finished" and any(
+                if run.get("failure_reason") == "model":
+                    raise ValueError("Cursor 回报的实际模型与指定 Opus 不符，未采用结果或自动改派")
+                if run.get("failure_reason") == "incomplete":
+                    raise ValueError("客户端未返回完整回执，请先核对副本。未自动改派。")
+                if run["status"] != "Finished" and not run.get("outside_writes") and any(
                         word in (run.get("error") or "").lower() for word in ("rate limit", "quota exceeded", "usage limit", "额度不足")):
                     self._step(key, cancel, lambda m: self._mission_change(
                         m, "通道报告额度限制。未切换计费方式，请确认额度恢复后继续", status="WaitingQuota"))

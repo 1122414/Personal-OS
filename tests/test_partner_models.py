@@ -129,3 +129,16 @@ class PartnerModelTests(unittest.TestCase):
             self.assertEqual(mission["planner_choice"]["runtime"], "cursor")
             self.assertEqual(self.calls[0][2]["model"], "claude-opus-5.6")
             self.assertEqual(mission["routes"]["writer"]["model"], "")
+
+    def test_progress_is_not_part_of_a_decision_or_saved_chat(self):
+        from server import partner_models
+        import threading
+
+        def stream(exe, cancel, rules, prompt, receive, *schema, **choice):
+            receive("delta", {"id": "note", "text": "中间进度"})
+            receive("message", {"id": "note", "text": "中间进度", "phase": "commentary"})
+            receive("message", {"id": "final", "text": '{"final":true}', "phase": "final_answer"})
+        with patch("server.partners.ask_codex", side_effect=stream):
+            self.assertEqual(self.send("qing", "今天读了什么？")["answer"], '{"final":true}')
+        raw = partner_models.collect(stream, {"runtime": "codex"}, "mock", threading.Event(), "", "", {"type": "object"})
+        self.assertEqual(json.loads(raw), {"final": True})

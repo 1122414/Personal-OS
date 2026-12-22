@@ -297,7 +297,10 @@ class PartnerMixin:
                     turn["model"] = value.get("model") or turn.get("model", "")
                 elif kind in ("delta", "message"):
                     name = value["id"]
-                    parts[name] = (parts.get(name, "") if kind == "delta" else "") + value["text"]
+                    if value.get("phase") == "commentary":
+                        parts.pop(name, None)
+                    else:
+                        parts[name] = (parts.get(name, "") if kind == "delta" else "") + value["text"]
                     turn["answer"] = "\n\n".join(parts.values())
                     if len(turn["answer"]) > 80000:
                         raise ValueError("回复过长，已保留前面部分")

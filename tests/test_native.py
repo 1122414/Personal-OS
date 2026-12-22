@@ -237,3 +237,14 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(self.bridge.view()["remaining"], 1)
         with self.assertRaises(ValueError):
             self.send("return_work", {**claim, "digest": job["digest"], "result": "late"}, "antigravity")
+
+    def test_origin_sees_safe_block_reason_after_failure(self):
+        self.enable()
+        self.author.side_effect = lambda exe, prompt, root, start, *args, **kw: (
+            start(Mock()) or Outcome(False, error="client not logged in /private/user-credential"))
+        key = self.send("ask_qing", self.request)["id"]
+        self.assertEqual(self.wait(key)["status"], "Blocked")
+        result = self.send("mission_status", {"id": key})
+        self.assertIn("登录", result["note"])
+        self.assertNotIn("private", str(result))
+        self.assertEqual(result["history"][-1]["verdict"], "failed")
