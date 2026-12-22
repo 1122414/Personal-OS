@@ -7,6 +7,7 @@ import TodoReminder from './TodoReminder.jsx'
 import ModelField from './ModelField.jsx'
 import { modelChoice, modelDefault } from './modelChoice'
 import { filePayload } from './workspace'
+import { applyDocumentTheme, resolveTheme } from './theme'
 
 function TaskAgent({ item, agents, settings }) {
   const [runtime, setRuntime] = useState(item.runtime || agents.find(agent => agent.available)?.id || 'codex')
@@ -185,9 +186,11 @@ export default function App() {
 
 
   const preferences = data?.settings
-  const appearance = preferences?.theme_mode === 'manual' ? preferences.manual_theme : 'system'
+  const autoTheme = preferences?.theme_mode !== 'manual'
+  const theme = resolveTheme(preferences)
   const tint = 100 - (preferences?.theme_transparency ?? 8)
-  return <div className="studio-shell" data-appearance={appearance} style={{ '--rail-tint': tint + '%' }}>
+  useEffect(() => { applyDocumentTheme(theme, autoTheme) }, [theme, autoTheme])
+  return <div className="studio-shell" data-theme={theme} data-auto-theme={autoTheme ? '1' : '0'} style={{ '--rail-tint': tint + '%' }}>
     {loading ? <div className="s-empty">正在读取工作台…</div> : data ?
       <Desk {...{ data, run, open, navigate, refresh, request }} /> :
       <div className="s-empty"><p>暂时无法连接本机服务</p><Button onClick={() => refresh().catch(e => setNotice({ error: e.message }))}>重新连接</Button></div>}

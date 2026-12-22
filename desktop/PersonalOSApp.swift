@@ -46,6 +46,7 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         window.minSize = NSSize(width: 900, height: 620)
         window.setFrameAutosaveName("PersonalOSMainWindow")
         window.center()
+        applyTheme(Self.themeForHour(Calendar.current.component(.hour, from: Date())))
         showStatus("正在启动 Personal OS…", "正在准备本地工作空间。", retry: false)
         window.makeKeyAndOrderFront(nil)
         if dataDirectoryOverride == nil { NSApp.activate(ignoringOtherApps: true) }
@@ -113,17 +114,43 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         NSApp.mainMenu = bar
     }
 
+    private static func themeForHour(_ hour: Int) -> String {
+        if hour >= 6 && hour < 14 { return "cove" }
+        if hour >= 14 && hour < 20 { return "amber" }
+        return "lantern"
+    }
+
+    private static func themeColor(_ id: String) -> NSColor {
+        switch id {
+        case "amber": return NSColor(calibratedRed: 0.953, green: 0.906, blue: 0.847, alpha: 1)
+        case "lantern": return NSColor(calibratedRed: 0.075, green: 0.141, blue: 0.212, alpha: 1)
+        default: return NSColor(calibratedRed: 0.957, green: 0.949, blue: 0.925, alpha: 1)
+        }
+    }
+
+    private func applyTheme(_ id: String) {
+        let color = Self.themeColor(id)
+        window.backgroundColor = color
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = color.cgColor
+        if #available(macOS 12.0, *) {
+            webView?.underPageBackgroundColor = color
+        }
+    }
+
     private func showStatus(_ title: String, _ detail: String, retry: Bool) {
         let background = NSView()
         background.wantsLayer = true
-        background.layer?.backgroundColor = NSColor(calibratedRed: 0.075, green: 0.105, blue: 0.145, alpha: 1).cgColor
+        let theme = Self.themeForHour(Calendar.current.component(.hour, from: Date()))
+        background.layer?.backgroundColor = Self.themeColor(theme).cgColor
+        let dark = theme == "lantern"
         let heading = NSTextField(labelWithString: title)
         heading.font = NSFont.systemFont(ofSize: 23, weight: .semibold)
-        heading.textColor = .white
+        heading.textColor = dark ? .white : NSColor(calibratedRed: 0.071, green: 0.157, blue: 0.227, alpha: 1)
         heading.alignment = .center
         let explanation = NSTextField(labelWithString: detail)
         explanation.font = NSFont.systemFont(ofSize: 13)
-        explanation.textColor = NSColor(calibratedWhite: 0.78, alpha: 1)
+        explanation.textColor = dark ? NSColor(calibratedWhite: 0.78, alpha: 1) : NSColor(calibratedRed: 0.286, green: 0.380, blue: 0.451, alpha: 1)
         explanation.alignment = .center
         explanation.maximumNumberOfLines = 5
         explanation.lineBreakMode = .byWordWrapping
@@ -299,12 +326,14 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(self, name: "notify")
         configuration.userContentController.add(self, name: "revealMission")
+        configuration.userContentController.add(self, name: "theme")
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseProjectDirectory")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
         webView = view
         window.contentView = view
+        applyTheme(Self.themeForHour(Calendar.current.component(.hour, from: Date())))
         var request = URLRequest(url: url)
         request.setValue(session, forHTTPHeaderField: "X-Personal-OS-Session")
         view.load(request)
@@ -406,6 +435,12 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard isDesktopPage(message) else { return }
+        if message.name == "theme" {
+            let body = message.body as? [String: Any]
+            let id = body?["id"] as? String ?? Self.themeForHour(Calendar.current.component(.hour, from: Date()))
+            applyTheme(id)
+            return
+        }
         if message.name == "revealMission" {
             guard let key = message.body as? String, key.utf8.count == 72,
                   key.range(of: "^mission-[a-f0-9]{64}$", options: .regularExpression) != nil,

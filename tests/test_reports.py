@@ -298,6 +298,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.store.state()['settings']['theme_transparency'], 8)
         self.assertEqual(self.store.state()['daily_reports']['latest_date'], self.day)
 
+    def test_legacy_manual_theme_ids_migrate_to_cove_amber_lantern(self):
+        self.assertEqual(self.store.state()['settings']['manual_theme'], 'cove')
+        for old, new in (('morning', 'cove'), ('afternoon', 'amber'), ('night', 'lantern')):
+            item = self.settings()
+            item['manual_theme'] = old
+            item['theme_mode'] = 'manual'
+            self.store.put('settings', item)
+            self.assertEqual(self.store.state()['settings']['manual_theme'], new)
+        self.store.action('save_settings', {'theme_mode': 'manual', 'manual_theme': 'amber'})
+        self.assertEqual(self.store.state()['settings']['manual_theme'], 'amber')
+        with self.assertRaisesRegex(ValueError, '主题'):
+            self.store.action('save_settings', {'manual_theme': 'dusk'})
+
     def test_report_http_route_reads_only_allowed_content(self):
         handler = object.__new__(make_handler(self.store, self.root))
         handler.headers = {'Host': '127.0.0.1:8765'}

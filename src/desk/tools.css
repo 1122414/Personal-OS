@@ -1,5 +1,5 @@
 /* Shared reading, editing and task surfaces in the workbench */
-.studio-shell{--font-label:var(--font-body);--font-mono:ui-monospace,Menlo,monospace}
+.studio-shell{--font-label:var(--font-ui,var(--font-body));--font-mono:var(--font-mono,'JetBrains Mono',ui-monospace,Menlo,monospace)}
 .studio-shell input,.studio-shell select,.studio-shell textarea{accent-color:var(--accent);color:var(--ink)}
 .studio-shell select{appearance:none;-webkit-appearance:none;padding-right:27px;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 14px) center,calc(100% - 10px) center;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
 .studio-shell :is(input,select,textarea,button):focus-visible{outline:2px solid var(--teal);outline-offset:1px}
@@ -26,7 +26,7 @@
 .s-desk .s-tools :is(input,textarea,select,img,video,audio){max-width:100%}
 .s-tools .field input[type=range]{border:none;padding:0}
 .s-desk .s-tools .button,.studio-shell .modal .button{flex:none;align-self:flex-start;display:inline-flex;align-items:center;justify-content:center;min-height:34px;font:500 14px var(--font-body);border:1px solid var(--border);padding:7px 13px;border-radius:7px;background:var(--paper);color:var(--ink);box-shadow:none;transform:none}
-.s-desk .s-tools .button.primary,.studio-shell .modal .button.primary{background:var(--accent);border-color:var(--accent);color:var(--paper)}
+.s-desk .s-tools .button.primary,.studio-shell .modal .button.primary{background:var(--cta-bg,var(--accent));border-color:var(--cta-bg,var(--accent));color:var(--cta-ink,var(--paper))}
 .s-tools .button.danger,.studio-shell .modal .button.danger{color:var(--warm)}
 .s-tools .button:hover:not(:disabled),.studio-shell .modal .button:hover:not(:disabled){filter:brightness(.94)}
 .s-tools .tabs,.s-switches{display:flex;flex-wrap:wrap;gap:14px;padding:0;align-items:center;background:none}

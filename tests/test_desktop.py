@@ -44,9 +44,11 @@ class DesktopTests(unittest.TestCase):
             for key in ["left", "right", "old"]:
                 store.put("task", {"id": key, "title": key, "status": "Review",
                                    "archived_at": "2026" if key == "old" else None})
-            view = {"ids": ["right", "left"], "active": "left", "ratio": 47, "themed": False}
+            view = {"ids": ["right", "left"], "active": "left", "ratio": 47, "themed": False,
+                    "side_width": 356, "side_fold": False}
             for change in [{"ids": ["left", "left"]}, {"ids": ["left", "missing"]}, {"ids": ["left", "old"]},
-                           {"active": "other"}, {"ratio": 80}, {"themed": 1}, {"ids": [{"text": "x"}]}]:
+                           {"active": "other"}, {"ratio": 80}, {"themed": 1}, {"ids": [{"text": "x"}]},
+                           {"side_width": 100}, {"side_fold": 1}]:
                 with self.assertRaises(ValueError):
                     store.action("save_desk_view", {**view, **change})
             store.action("save_desk_view", {**view, "private_draft": "never persist"})

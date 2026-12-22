@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Button, Field, Panel } from '../ui'
 import useReportIndex from '../useReportIndex'
 import { useDesk } from './parts'
+import { migrateTheme } from '../theme'
 
 function ReportModules({ data, run }) {
   const index = useReportIndex(data)
@@ -42,13 +43,15 @@ export function Preferences({ sources = false }) {
     </> : <>
       <Panel title="工作台">
         <Field label="我的称呼"><input value={form.nickname || ''} onChange={e => update('nickname',e.target.value)} maxLength={50}/></Field>
-        <Field label="外观"><select aria-label="外观" value={form.theme_mode === 'auto' ? 'system' : form.manual_theme}
+        <Field label="外观"><select aria-label="外观" value={form.theme_mode === 'auto' ? 'auto' : migrateTheme(form.manual_theme)}
           onChange={e => {
-            update('theme_mode', e.target.value === 'system' ? 'auto' : 'manual')
-            if (e.target.value !== 'system') update('manual_theme', e.target.value)
+            update('theme_mode', e.target.value === 'auto' ? 'auto' : 'manual')
+            if (e.target.value !== 'auto') update('manual_theme', e.target.value)
           }}>
-          <option value="system">跟随系统</option><option value="morning">浅色</option>
-          <option value="afternoon">暖白</option><option value="night">深色</option>
+          <option value="auto">随时间自动切换</option>
+          <option value="cove">晴海青瓷</option>
+          <option value="amber">日落映画</option>
+          <option value="lantern">月潮漆夜</option>
         </select></Field>
         <Field label="侧栏底色强度"><input type="range" min="0" max="100" value={100 - (form.theme_transparency ?? 8)}
           onChange={e => update('theme_transparency',100 - Number(e.target.value))}/></Field>

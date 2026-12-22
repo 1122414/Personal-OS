@@ -96,7 +96,7 @@ function Run({ run, task, latest }) {
   </article>
 }
 
-export function Control({ mission, compact = false }) {
+export function Control({ mission, compact = false, signoff = false }) {
   const { run, openMission } = useDesk()
   const [confirm, setConfirm] = useState(null)
   const active = live.includes(mission.status)
@@ -112,7 +112,7 @@ export function Control({ mission, compact = false }) {
   return <div className="s-actions">
     {(active || mission.paused) && <button className="s-link" onClick={() => control(mission.paused ? 'resume' : 'pause')}>{mission.paused ? '继续' : '暂停'}</button>}
     {!['Accepted', 'Canceled'].includes(mission.status) && !compact && <button className="s-link danger" onClick={() => setConfirm('cancel')}>取消任务</button>}
-    {ready && <button className="s-btn primary" onClick={() => setConfirm('accept')}>验收成果</button>}
+    {ready && <button className="s-btn primary" onClick={() => setConfirm('accept')}>{signoff ? '收下这一版' : '验收成果'}</button>}
     {confirm && <Sheet title={confirm === 'cancel' ? '停止这项目标？' : '确认接受这一版？'} close={() => setConfirm(null)}>
       <p>{confirm === 'cancel' ? '停止关联的运行，保留副本和已有记录。' :
         mission.status === 'NeedsReview' ? '自动检查不足以证明目标达成。请亲自核对文件和会话后决定。' : '本次检查已通过。确认后保留独立副本，不会自动合并或发布。'}</p>
@@ -282,66 +282,144 @@ function Location({ mission }) {
     <button className="s-link" onClick={reveal}>{finder ? '在访达显示' : copied || '复制路径'}<I name={finder ? 'external' : 'copy'}/></button></div>
 }
 
+function MissionHandle() {
+  const { sideWidth, setSideWidth, setSideFold, setFollowing } = useDesk()
+  const dragging = useRef(false)
+  function widthFrom(event) {
+    const rect = event.currentTarget.parentElement.getBoundingClientRect()
+    return rect.right - event.clientX
+  }
+  return <div className="s-mission-handle" role="separator" tabIndex={0} aria-label="调整验收栏宽度" aria-orientation="vertical"
+    aria-valuenow={sideWidth} aria-valuemin="280" aria-valuemax="540"
+    onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); dragging.current = true; setFollowing(null); e.currentTarget.classList.add('dragging') }}
+    onPointerMove={e => {
+      if (!dragging.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+      const raw = widthFrom(e)
+      if (raw < 200) { setSideFold(true); return }
+      setSideFold(false)
+      setSideWidth(Math.max(280, Math.min(540, Math.round(raw))))
+    }}
+    onPointerUp={e => { dragging.current = false; e.currentTarget.classList.remove('dragging') }}
+    onDoubleClick={() => { setSideWidth(356); setSideFold(false) }}
+    onKeyDown={e => {
+      if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault()
+        setSideWidth(Math.max(280, Math.min(540, sideWidth + (e.key === 'ArrowLeft' ? 12 : -12))))
+      }
+    }} />
+}
+
 export function Overview() {
-  const { mission: m, index, openMission, selectTask, run, go, navigate } = useDesk()
+  const { mission: m, index, openMission, selectTask, run, go, navigate, sideWidth, sideFold, setSideFold } = useDesk()
   const draft = useDraft('mission:' + m.id)
+  const note = useRef(null)
   const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
   const lead = people[m.lead].name
   const trial = m.status === 'Accepted' && !m.trial && Array.from(index.missions.values()).find(item => item.trial?.parent === m.id)
   const queuing = live.includes(m.status) || m.paused
   const editable = !m.trial && (queuing || (['Blocked','WaitingInput','WaitingQuota','Ready','NeedsReview'].includes(m.status) && m.base_sha))
-  return <div className="s-overview s-scroll">
-    <div className="s-page">
-      <div className="s-row s-title"><div><h1>{short(m.goal, 50)}</h1>
-        <p><Status value={m.status}/>{labels[m.status]} · {m.note}</p></div><Control mission={m}/></div>
-      {m.trial && <TrialNote key={m.id} mission={m}/>}
-      {trial && <button className="s-link" onClick={() => openMission(trial, true)}>对照单会话试验<I name="right" size={14}/></button>}
-      <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
-        <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
-        <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button>
-        {!m.trial && !['Accepted','Canceled'].includes(m.status) && <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}</div>
-      {m.reason && <p className="s-muted">{m.reason}</p>}
-      {m.planner_choice && <p className="s-muted">自动分工 · {choiceLabel(m.planner_choice)}</p>}
-      {m.pending_update && <div className="s-tip"><b>待处理的补充</b><p className="s-text">{m.pending_update.text}</p>
-        <FileList files={m.pending_update.attachments}/></div>}
-      {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
-      {m.evidence && <><h3 className="s-chapter">验收证据</h3><Proof mission={m}/>
-        <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)} · 第 {m.revision} 版</p></>}
-      <Location mission={m}/>
-      <div className="s-row s-chapter"><h3>参与会话</h3>
-        {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
-      {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
-        <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b>
-        <span>{[t.role === 'writer' ? '主会话' : m.review_role === t.role || m.strategy === 'review' ? '独立复核' : '协作会话', choiceLabel(t), t.runs[0]?.step].filter(Boolean).join(' · ')}</span>
-        <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
-      {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
-      <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>
-        <FileList files={m.attachments}/>
-        {m.constraints && <p className="s-text">{m.constraints}</p>}
-        {Object.entries(m.assignments || {}).map(([id, job]) => <p key={id} className="s-text">{m.routes[id].runtime} · {job}</p>)}
-        {!m.assignments && m.peer_assignment && <p className="s-text">协作分工 · {m.peer_assignment}</p>}
-        {m.decisions.map((d, i) => <p key={i}>{d.title} · {d.content}</p>)}
-        {m.references?.map(r => <p key={r.id}>引用 · {r.title}</p>)}
-        {m.messages?.map(msg => <div key={msg.revision}><p>第 {msg.revision} 版 · {({ goal: '整个任务', writer: '只发给主会话', peer: '只发给协作会话' })[msg.target] || '只发给 ' + m.routes[msg.target]?.runtime} · {msg.text}</p>
-          <FileList files={msg.attachments}/></div>)}
-        {m.handoffs.map(h => <p key={h.at}>{time(h.at)} · {people[h.from].name}交给{people[h.to].name} · {h.note}</p>)}
-        {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
-        <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
-        {m.todo_id && <button className="s-link" onClick={() => go('todos')}>查看原待办</button>}
-        {m.project_id && !m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
-      </details>
+  const ready = ['Ready', 'NeedsReview'].includes(m.status)
+  const checks = m.evidence?.checks || []
+  return <div className={'s-mission' + (sideFold ? ' side-fold' : '')} style={{ '--side-w': sideWidth + 'px' }}>
+    <div className="s-overview s-mission-main s-scroll">
+      <div className="s-page">
+        <div className="s-row s-crumb-bar">
+          <p className="s-muted">{m.project_name} · {labels[m.status]}</p>
+          {sideFold && <button className="s-side-reopen" onClick={() => setSideFold(false)}>
+            <Portrait who={m.lead} small/><span>展开验收栏</span><I name="panel" size={14}/>
+          </button>}
+        </div>
+        <div className="s-row s-title"><div><h1>{short(m.goal, 50)}</h1>
+          <p><Status value={m.status}/>{labels[m.status]} · {m.note}</p></div></div>
+        {m.trial && <TrialNote key={m.id} mission={m}/>}
+        {trial && <button className="s-link" onClick={() => openMission(trial, true)}>对照单会话试验<I name="right" size={14}/></button>}
+        <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
+          <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
+          <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button></div>
+        {m.reason && <p className="s-muted">{m.reason}</p>}
+        {m.planner_choice && <p className="s-muted">自动分工 · {choiceLabel(m.planner_choice)}</p>}
+        {m.pending_update && <div className="s-tip"><b>待处理的补充</b><p className="s-text">{m.pending_update.text}</p>
+          <FileList files={m.pending_update.attachments}/></div>}
+        {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
+        {m.evidence && <><h3 className="s-chapter">验收证据</h3><Proof mission={m}/>
+          <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)} · 第 {m.revision} 版</p></>}
+        <Location mission={m}/>
+        <div className="s-row s-chapter"><h3>参与会话</h3>
+          {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
+        {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
+          <Status value={t.runs[0]?.status || t.status}/><b>{t.agent_id}</b>
+          <span>{[t.role === 'writer' ? '主会话' : m.review_role === t.role || m.strategy === 'review' ? '独立复核' : '协作会话', choiceLabel(t), t.runs[0]?.step].filter(Boolean).join(' · ')}</span>
+          <small>{t.runs.length} 轮</small><I name="right" size={14}/></button>)}
+        {!tasks.length && <p className="s-muted">暂未启动执行会话</p>}
+        <details className="s-prior"><summary>目标、约定与执行记录</summary><p className="s-text">{m.goal}</p>
+          <FileList files={m.attachments}/>
+          {m.constraints && <p className="s-text">{m.constraints}</p>}
+          {Object.entries(m.assignments || {}).map(([id, job]) => <p key={id} className="s-text">{m.routes[id].runtime} · {job}</p>)}
+          {!m.assignments && m.peer_assignment && <p className="s-text">协作分工 · {m.peer_assignment}</p>}
+          {m.decisions.map((d, i) => <p key={i}>{d.title} · {d.content}</p>)}
+          {m.references?.map(r => <p key={r.id}>引用 · {r.title}</p>)}
+          {m.messages?.map(msg => <div key={msg.revision}><p>第 {msg.revision} 版 · {({ goal: '整个任务', writer: '只发给主会话', peer: '只发给协作会话' })[msg.target] || '只发给 ' + m.routes[msg.target]?.runtime} · {msg.text}</p>
+            <FileList files={msg.attachments}/></div>)}
+          {m.handoffs.map(h => <p key={h.at}>{time(h.at)} · {people[h.from].name}交给{people[h.to].name} · {h.note}</p>)}
+          {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
+          <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
+          {m.todo_id && <button className="s-link" onClick={() => go('todos')}>查看原待办</button>}
+          {m.project_id && !m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
+        </details>
+      </div>
+      {sideFold && editable && <footer className="s-fixed"><div>
+        {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
+        {!queuing && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
+        <Editor draft={draft} supportsFiles={Object.values(m.routes).every(route => canAttach(route.runtime))}
+          placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
+          const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
+            text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
+          if (next && !queuing) openMission(next)
+          return !!next
+        }}/>
+      </div></footer>}
     </div>
-    {editable && <footer className="s-fixed"><div>
-      {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
-      {!queuing && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
-      <Editor draft={draft} supportsFiles={Object.values(m.routes).every(route => canAttach(route.runtime))}
-        placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
-        const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
-          text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
-        if (next && !queuing) openMission(next)
-        return !!next
-      }}/>
-    </div></footer>}
+    {!sideFold && <MissionHandle />}
+    {!sideFold && <aside className="s-mission-side">
+      <div className="s-mission-side-body">
+        <div className="s-side-partner">
+          <div className="s-side-partner-id"><Portrait who={m.lead} small/><div><b>{lead}</b><small>验收签核</small></div></div>
+          <Tool name="panel" label="收起验收栏" onClick={() => setSideFold(true)} />
+        </div>
+        <div className="s-side-note">
+          <p className="quote">{m.evidence?.review?.reason || m.note || '请核对这一版是否达到目标。'}</p>
+          <p className="detail">{m.result ? short(m.result, 180) : (m.reason || '完成后会把证据和复核意见放在这里。')}</p>
+        </div>
+        <div className="s-side-checks">
+          <span className="s-muted">复核清单</span>
+          {checks.length ? checks.map((c, n) => <div className="s-side-check-row" key={n}>
+            <span className="k"><Status value={c.passed ? 'Finished' : 'Failed'}/>{c.path}</span>
+            <span className="v">{c.passed ? '通过' : c.reason}</span>
+          </div>) : <p className="s-muted">{m.evidence ? '没有指定自动检查，请亲自核对。' : '交付后会出现检查项。'}</p>}
+        </div>
+        <div className="s-side-decision">
+          <div className="s-side-actions-row">
+            {ready ? <Control mission={m} signoff /> : <Control mission={m} />}
+            <button className="s-btn" onClick={() => note.current?.querySelector('textarea')?.focus()}>继续调整</button>
+          </div>
+          <div className="s-side-sub-act">
+            {!m.trial && !['Accepted','Canceled'].includes(m.status) &&
+              <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}
+          </div>
+          {editable && <div className="s-note-box" ref={note}>
+            {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
+            {!queuing && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
+            <Editor draft={draft} supportsFiles={Object.values(m.routes).every(route => canAttach(route.runtime))}
+              placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
+              const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
+                text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
+              if (next && !queuing) openMission(next)
+              return !!next
+            }}/>
+          </div>}
+        </div>
+      </div>
+    </aside>}
   </div>
 }
 

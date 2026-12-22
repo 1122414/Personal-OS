@@ -282,8 +282,9 @@ function TeamScope({ agents, project, saved }) {
         <input type="checkbox" checked={members.includes(a.id)} disabled={busy || a.id === 'codex' ||
           (!members.includes(a.id) && (!a.available || members.length >= 6))}
           onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
-        <span>{a.label}<small>{!a.available ? '未找到命令' : a.login_needed ? '最近登录失效' : choiceLabel(data.settings.model_defaults?.[a.id]) ||
-          (a.id === 'codex' ? '负责分工' : a.last_response_at ? '有成功回执' : '登录未验证')}</small></span></label>)}
+        <span><b>{a.label}</b><small>{!a.available ? '未找到命令' : a.login_needed ? '最近登录失效' :
+          (a.id === 'codex' ? '负责分工' : a.last_response_at ? '有成功回执' : '登录未验证')}</small></span>
+        <small className="s-team-model">{choiceLabel(data.settings.model_defaults?.[a.id], '通道默认')}</small></label>)}
     </div>
     <div className="s-row">
       <button className="s-btn" disabled={!available || busy} onClick={() => apply(members)}>{saved ? '重新确认范围' : '启用自动分工'}</button>
@@ -336,7 +337,7 @@ export function Settings({ panel, setPanel }) {
       {images['Qing-Yan'] && <label className="s-line"><I name="home"/><span>晴砚居 · 本地插画主题</span>
         <input type="checkbox" checked={themed} onChange={e => setThemed(e.target.checked)}/></label>}
       <p className="s-muted">闲聊通过本机 Codex 处理，对话和约定保存在本机。委派的内容、附件和任务结果会另存在工作台，清空对话不会删除任务。</p>
-      <button className="s-link" onClick={() => setChosen('channels')}>管理执行通道<I name="right"/></button>
+      <button className="s-link" onClick={() => setPanel('channels')}>管理执行通道<I name="right"/></button>
     </>}
     {chosen === 'channels' && <>{heading('执行通道')}
       <p className="s-muted">找到命令仅代表本机可以定位它。登录状态、订阅额度和费用以对应通道为准。Personal OS 不代填密钥，也不切换计费方式。</p>

@@ -47,7 +47,7 @@ KINDS = (
 TASK_STATES = {"Inbox", "Planned", "Running", "Review", "Done", "Blocked"}
 TASK_SOURCES = {"Manual", "Morning Brief", "Intelligence", "Project", "Agent Suggestion", "Yesterday Carryover"}
 DEFAULT_SETTINGS = {
-    "theme_mode": "auto", "manual_theme": "morning", "nickname": "博士",
+    "theme_mode": "auto", "manual_theme": "cove", "nickname": "博士",
     "reports_root": "", "motion": "low",
     "workbuddy_root": "", "workbuddy_enabled": False, "workbuddy_since": "",
     "theme_transparency": 8, "daily_reports_folder": "每日AI",
@@ -56,6 +56,15 @@ DEFAULT_SETTINGS = {
     "multica_profile": "", "multica_agent": "",
     "assistant_model": "", "assistant_session": "", "partner_lead": "qing",
 }
+THEME_IDS = ("cove", "amber", "lantern")
+THEME_LEGACY = {"morning": "cove", "afternoon": "amber", "night": "lantern"}
+
+
+def migrate_manual_theme(value: Any) -> str:
+    mapped = THEME_LEGACY.get(str(value or ""), str(value or "cove"))
+    return mapped if mapped in THEME_IDS else "cove"
+
+
 RUN_LOG_LINES = 40
 RUN_LOG_LINE_LIMIT = 300
 ASK_MARKER = "【需要你回复】"
@@ -252,7 +261,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         with self.lock:
             result = {
                 **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", "mission_base", "mission_receipt", *PARTNER_KINDS, *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
-                "settings": {**DEFAULT_SETTINGS, **self.get("settings", "settings")},
+                "settings": self._public_settings(),
                 "events": self.events(limit=STATE_EVENTS),
                 "today": local_day(),
                 "brief": self.brief(),
@@ -874,7 +883,12 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             task = self._existing("task", {"id": key})
             if task.get("archived_at"):
                 raise ValueError("会话已归档，请刷新工作台")
-        view = {"ids": ids, "active": active, "ratio": ratio, "themed": themed}
+        side_width = p.get("side_width", 356)
+        side_fold = p.get("side_fold", False)
+        if type(side_width) is not int or not 280 <= side_width <= 540 or not isinstance(side_fold, bool):
+            raise ValueError("工作台布局无效")
+        view = {"ids": ids, "active": active, "ratio": ratio, "themed": themed,
+                "side_width": side_width, "side_fold": side_fold}
         settings = self.get("settings", "settings")
         if settings.get("desk_view") != view:
             self.put("settings", {**settings, "desk_view": view})
@@ -914,8 +928,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             raise ValueError("Multica 配置档名称只能包含字母、数字、点、下划线和连字符")
         if item.get("repo_scan_root", previous_scan_root) != previous_scan_root and not Path(item["repo_scan_root"] or "~/My-Item").expanduser().is_dir():
             raise ValueError("仓库扫描目录不存在")
-        if item["theme_mode"] not in ("auto", "manual") or item["manual_theme"] not in ("morning", "afternoon", "night"):
+        raw_theme = str(item.get("manual_theme") or "")
+        mapped_theme = THEME_LEGACY.get(raw_theme, raw_theme)
+        if item["theme_mode"] not in ("auto", "manual") or mapped_theme not in THEME_IDS:
             raise ValueError("主题设置无效")
+        item["manual_theme"] = mapped_theme
         item["nickname"] = item["nickname"][:50]
         if item.get("reports_root") and not Path(item["reports_root"]).expanduser().is_dir():
             raise ValueError("日报根目录不存在")
@@ -1565,8 +1582,13 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 raise ValueError("服务正在关闭，生成结果未写入")
             return output.read_text(encoding="utf-8").strip()
 
+    def _public_settings(self) -> dict[str, Any]:
+        item = {**DEFAULT_SETTINGS, **(self.get("settings", "settings") or {})}
+        item["manual_theme"] = migrate_manual_theme(item.get("manual_theme"))
+        return item
+
     def _settings(self) -> dict[str, Any]:
-        return {**DEFAULT_SETTINGS, **(self.get("settings", "settings") or {})}
+        return self._public_settings()
 
     def codex_command(self) -> str | None:
         return RUNTIMES["codex"].command_path(self._settings())

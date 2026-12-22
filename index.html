@@ -1,10 +1,24 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="cove" data-auto-theme="1">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#142a3a" />
+    <meta name="theme-color" content="#F4F2EC" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
     <title>Personal OS</title>
+    <script>
+      try {
+        var theme = localStorage.getItem('personal-os.theme.v1')
+        var hour = new Date().getHours()
+        if (theme !== 'cove' && theme !== 'amber' && theme !== 'lantern') {
+          theme = hour >= 6 && hour < 14 ? 'cove' : hour >= 14 && hour < 20 ? 'amber' : 'lantern'
+        }
+        document.documentElement.dataset.theme = theme
+        document.documentElement.style.colorScheme = theme === 'lantern' ? 'dark' : 'light'
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

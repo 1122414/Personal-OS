@@ -4,11 +4,12 @@ import { DeskContext, I, Portrait, Status, StudioArt, Tool, images, useDesk } fr
 import Companion from './Companion'
 import Dispatch from './Dispatch'
 import { Handoff, Overview, Sessions } from './Sessions'
-import { HomeBase, Library, Projects, Settings, Todos } from './Sections'
+import { Library, Projects, Settings, Todos } from './Sections'
 import Queue from './Queue'
 import { ungrouped } from './routes'
+import { THEMES, migrateTheme, resolveTheme, themeByHour } from '../theme'
 
-const sections = { work: '工作台', todos: '待办', projects: '项目', library: '资料库', home: '晴砚居', settings: '设置' }
+const sections = { work: '工作台', todos: '待办', projects: '项目', library: '资料库', settings: '设置' }
 const primary = [['work', 'desk'], ['todos', 'todo'], ['projects', 'folder'], ['library', 'library']]
 const storageKey = 'personal-os.layout.v1'
 
@@ -17,8 +18,73 @@ function storedLayout() {
   catch { return null }
 }
 
+function Sky({ theme }) {
+  const sky = useRef(null)
+  useEffect(() => {
+    const node = sky.current
+    if (!node || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    function move(event) {
+      const x = (event.clientX / window.innerWidth - 0.5) * 10
+      const y = (event.clientY / window.innerHeight - 0.5) * 8
+      node.style.setProperty('--px', x + 'px')
+      node.style.setProperty('--py', y + 'px')
+    }
+    window.addEventListener('pointermove', move)
+    return () => window.removeEventListener('pointermove', move)
+  }, [])
+  return <>
+    <div id="sky" ref={sky} aria-hidden="true">
+      {Object.entries(THEMES).map(([id, item]) => <div key={id} className={'layer' + (theme === id ? ' on' : '')} data-w={id}
+        style={images[item.art] ? { backgroundImage: 'url(' + images[item.art] + ')' } : undefined} />)}
+    </div>
+    <div id="grain" aria-hidden="true" />
+  </>
+}
+
+function ThemeMenu({ folded }) {
+  const { data, run } = useDesk()
+  const [open, setOpen] = useState(false)
+  const auto = data.settings.theme_mode !== 'manual'
+  const theme = resolveTheme(data.settings)
+  const now = new Date()
+  const hourTheme = themeByHour(now.getHours())
+  useEffect(() => {
+    if (!open) return
+    const close = event => { if (event.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [open])
+  async function save(patch) {
+    await run('save_settings', patch)
+  }
+  return <div className="s-theme-wrap">
+    <button className="s-theme-btn" title="切换主题" aria-label="切换主题" aria-expanded={open} aria-haspopup="dialog"
+      onClick={() => setOpen(!open)}>
+      <i className="s-swatch" />
+      <span>{auto ? '自动 · ' : ''}{THEMES[theme].name}</span>
+    </button>
+    {open && <>
+      <button className="s-dismiss" aria-label="关闭主题菜单" onClick={() => setOpen(false)} />
+      <div className="s-theme-pop" role="dialog" aria-label="主题">
+        <div className="s-switch-row">
+          <span>随时间自动切换</span>
+          <button type="button" className="s-toggle" role="switch" aria-checked={auto} aria-label="随时间自动切换"
+            onClick={() => save(auto ? { theme_mode: 'manual', manual_theme: theme } : { theme_mode: 'auto' })} />
+        </div>
+        <p className="s-theme-now">{String(now.getHours()).padStart(2, '0')}:{String(now.getMinutes()).padStart(2, '0')} · {THEMES[hourTheme].range}</p>
+        {Object.entries(THEMES).map(([id, item]) => <button key={id} type="button" className="s-theme-preview"
+          aria-pressed={!auto && migrateTheme(data.settings.manual_theme) === id}
+          onClick={() => save({ theme_mode: 'manual', manual_theme: id })}>
+          {images[item.art] ? <img className="s-theme-thumb" src={images[item.art]} alt="" /> : <i className="s-theme-thumb" />}
+          <span><b>{item.name}</b><small>{item.range}</small></span>
+        </button>)}
+      </div>
+    </>}
+  </div>
+}
+
 function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
-  const { data, index, go, section, view, who, lead, mission, layout, selectTask, openMission, start, themed, open } = useDesk()
+  const { data, index, go, section, view, who, lead, mission, layout, selectTask, openMission, start, open } = useDesk()
   const isWork = section === 'work'
   const tasks = tab === 'tasks'
   const items = useMemo(() => grouping(tasks ? data.missions : [...index.tasks.values()], index.projects, search),
@@ -70,9 +136,10 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
         <div className="s-row s-subtitle">今天要做<Tool name="plus" label="打开待办" onClick={() => go('todos')}/></div>
         {today.slice(0, 4).map(t => <button key={t.id} className="s-pin" onClick={() => go('todos')}><Status value="Inbox"/><span>{t.title}</span></button>)}
       </div></div>}
-    <nav className="s-foot">{themed && <button title="晴砚居" className={section === 'home' ? 'selected' : ''} onClick={() => go('home')}><I name="home"/><span>晴砚居</span></button>}
-      <button title="设置" aria-label="设置" className={section === 'settings' ? 'selected' : ''} onClick={() => go('settings')}><I name="gear"/><span>设置</span>{data.work_review?.due && (data.work_review.last || data.work_review.total > 0) && <em>回顾</em>}</button>
-    </nav>
+    <footer className="s-foot">
+      <ThemeMenu folded={folded} />
+      <button title="设置" aria-label="设置" className={'s-tool' + (section === 'settings' ? ' selected' : '')} onClick={() => go('settings')}><I name="gear"/>{data.work_review?.due && (data.work_review.last || data.work_review.total > 0) && <em>回顾</em>}</button>
+    </footer>
   </aside>
 }
 
@@ -171,6 +238,11 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   const [search, setSearch] = useState('')
   const [following, setFollowing] = useState(null)
   const [themed, setThemed] = useState(() => Boolean(images['Qing-Yan']) && (saved?.themed ?? true))
+  const [sideWidth, setSideWidth] = useState(() => {
+    const n = saved?.side_width
+    return Number.isInteger(n) ? Math.max(280, Math.min(540, n)) : 356
+  })
+  const [sideFold, setSideFold] = useState(() => saved?.side_fold === true)
   const section = Object.hasOwn(sections, view) ? view : 'work'
   const active = index.tasks.get(layout.active)
   const mission = view === 'sessions' ? active?.mission : index.missions.get(target)
@@ -255,7 +327,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
     if (!live.includes(current.status) || ids.length === 2) setFollowing(null)
   }, [following, index, view])
 
-  const viewState = JSON.stringify({ ids: layout.ids, active: layout.active || null, ratio: Math.round(layout.ratio), themed })
+  const viewState = JSON.stringify({ ids: layout.ids, active: layout.active || null, ratio: Math.round(layout.ratio), themed, side_width: sideWidth, side_fold: sideFold })
   const stored = useRef(viewState)
   useEffect(() => {
     try { localStorage.setItem(storageKey, viewState) }
@@ -286,8 +358,10 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   }, [section, layout.ids.length])
 
   const context = { data, direct, tool, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout, discussion,
-    sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing }
+    sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing,
+    sideWidth, setSideWidth, sideFold, setSideFold }
   return <DeskContext.Provider value={context}>
+    <Sky theme={resolveTheme(data.settings)} />
     <div className="s-desk">
       {drawer && <button className="s-shade" onClick={() => setDrawer(false)} aria-label="收起导航"/>}
       <Rail {...{ folded, setFolded, tab, setTab, drawer, search, setSearch }} />
@@ -305,7 +379,6 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
         {section === 'projects' && <Projects/>}
         {section === 'library' && <Library/>}
         {section === 'settings' && <Settings panel={panel} setPanel={setPanel}/>}
-        {section === 'home' && <HomeBase/>}
       </main>
     </div>
   </DeskContext.Provider>

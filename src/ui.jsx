@@ -51,7 +51,7 @@ export function Panel({ title, action, children, className = '' }) {
 }
 
 export function Empty({ title, detail, action }) {
-  return <div className="empty"><div className="empty-mark">✧</div><strong>{title}</strong>{detail && <p>{detail}</p>}{action}</div>
+  return <div className="empty"><strong>{title}</strong>{detail && <p>{detail}</p>}{action}</div>
 }
 
 export function Field({ label, children }) {
