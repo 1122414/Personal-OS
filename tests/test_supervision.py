@@ -187,3 +187,46 @@ class SupervisionTests(unittest.TestCase):
         item = self.wait(self.create(request_id="partial-change"))
         self.assertEqual(item["status"], "Blocked")
         self.assertEqual(len(self.actions), 3)
+
+    def test_simplification_requires_one_verified_author_and_rechecks_grant(self):
+        from server.work_review import trial_reason
+        self.outputs = [("第一版", "clear"), ("对照版", "clear")]
+        self.steps = [move("write", "cursor"), move("deliver")]
+        m = self.wait(self.create(checks=[{"op": "contains", "path": "page.txt", "value": "clear"}]))
+        self.assertEqual(m["status"], "Ready", m["note"])
+        accepted = self.store.action("accept_mission", dict(id=m["id"], version=m["version"], digest=m["evidence"]["digest"]))
+        self.assertTrue(trial_reason(accepted))
+        self.assertEqual(self.store.current_work_review()["suggestions"][0]["id"], accepted["id"])
+        for patch_fields in ({"authority": "A"}, {"require_review": "codex"}, {"first": "cursor"}, {"takeover": True},
+                             {"bridge_id": "bound"}, {"failed_checks": [1]}, {"journal": accepted["journal"][:1]}):
+            self.assertFalse(trial_reason({**accepted, **patch_fields}))
+        trial = self.store.action("try_simple_route", dict(id=accepted["id"], version=accepted["version"], confirmed=True))
+        checked = self.wait(trial["id"])
+        self.assertEqual(checked["status"], "Ready", checked["note"])
+        self.assertEqual(checked["calls"], 1)
+        self.assertEqual(checked["checks"], accepted["checks"])
+        self.assertEqual([a[0] for a in self.actions], ["cursor", "cursor"])
+        self.store.action("accept_mission", dict(id=checked["id"], version=checked["version"], digest=checked["evidence"]["digest"]))
+        report = self.store.current_work_review()
+        self.assertEqual(report["metrics"]["trials"]["accepted"], 1)
+        self.assertEqual(report["metrics"]["supervision"]["completed_steps"], 1)
+        self.assertEqual(report["metrics"]["trials"]["calls_before"], 3)
+        self.store.action("set_partner_team", {"members": [], "confirmed": True, "version": self.team["version"]})
+        with self.assertRaisesRegex(ValueError, "范围已变更"):
+            self.store._check_team(accepted)
+
+    def test_audit_counts_a_returned_fix_only_once_with_nonidentical_versions(self):
+        from server.workflow_audit import supervision_outcomes
+        self.outputs = [("第一版", "off"), '{"verdict":"fail","reason":"遮挡"}', ("已调整", "on"),
+                        '{"verdict":"pass","reason":"已移开"}']
+        self.steps = [move("write", "cursor")]
+        m = self.wait(self.create(first="cursor", authority="C", require_review="gemini"))
+        runs = self.store.all("agent_run")
+        metrics = supervision_outcomes([m], runs)
+        self.assertEqual((metrics["reviews"], metrics["findings"], metrics["corrected"]), (2, 1, 1))
+        self.assertEqual(metrics["review_cases"], [m["id"]])
+        m["journal"][3]["digest"] = m["journal"][1]["digest"]
+        m["journal"].append(m["journal"][1])
+        metrics = supervision_outcomes([m], runs)
+        self.assertEqual((metrics["reviews"], metrics["corrected"]), (2, 0))
+        self.assertEqual(supervision_outcomes([m], [])["reviews"], 0)

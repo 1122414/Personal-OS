@@ -20,7 +20,17 @@ def trial_reason(m):
             m.get("references") or m.get("attachments") or m.get("handoffs") or not m.get("checks") or not m.get("base_digest")
             or (m.get("evidence") or {}).get("verdict") != "pass" or m.get("calls", 0) <= 1):
         return ""
-    if not trial_integrity(m) or m.get("review_role"):
+    if (not trial_integrity(m) or m.get("review_role") or m.get("takeover") or m.get("bridge_id")
+            or m.get("failed_checks") or m.get("require_review") or m.get("evidence", {}).get("review")):
+        return ""
+    if m["mode"] == "supervised":
+        journal = m.get("journal", [])
+        if (m.get("authority") == "D" and not m.get("first") and m.get("team_version")
+                and m.get("calls") == 3 and [j["action"] for j in journal] == ["write", "deliver"]
+                and journal[0].get("verdict") == "pass" and journal[0].get("run_id") == m["evidence"].get("run_id")
+                and journal[0]["channel"] == m["routes"]["writer"]["runtime"]
+                and all(row.get("digest") == m["evidence"]["digest"] for row in journal)):
+            return "让唯一作者直接交付，省去两轮统筹判断"
         return ""
     if m["mode"] == "auto" and m["strategy"] == "single":
         return "省去单独的分工判断"
@@ -82,7 +92,8 @@ def review_report(missions, agents, settings, today, runs=()):
             continue
         options = [k for k in catalog["models"] if k != route["model"] and (m["id"], k) not in seen]
         if options:
-            variants.append({"id": m["id"], "models": options})
+            added = next((c["added"] for c in changes if c["runtime"] == route["runtime"]), [])
+            variants.append({"id": m["id"], "models": sorted(options, key=lambda name: name not in added)})
     metrics = outcomes(missions, runs)
     choices = [{"id": m["id"], "reason": trial_reason(m)} for m in suggestions[:5]]
     priority = choices or ([{"reason": "只替换一次主模型"}] if variants else [])
@@ -232,6 +243,8 @@ class ReviewMixin:
                 raise ValueError("试验编号已使用")
             return exists
         self._unchanged_delivery(parent)
+        if parent.get("mode") == "supervised":
+            self._check_team(parent)
         if used_trials(self.all("mission"), local_day()) >= WEEKLY_TRIAL_LIMIT:
             raise ValueError("近七天的试验已达六次上限，不再派发")
         if self._active_jobs or any(r["status"] == "Running" for r in self.all("agent_run")):
@@ -257,6 +270,8 @@ class ReviewMixin:
         parent = self._existing("mission", {"id": trial["parent"]})
         project = self._existing("project", {"id": parent["project_id"]})
         old = project.get("dispatch_profile")
+        if parent.get("mode") == "supervised":
+            self._check_team(parent)
         if (old or {}).get("selection", {}).get("mode") in ("review", "team"):
             raise ValueError("独立复核分工不能在精简试验中替换")
         eligible = model_candidate(parent) if trial.get("kind") == "model" else trial_reason(parent)

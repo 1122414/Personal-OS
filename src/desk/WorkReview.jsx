@@ -12,6 +12,7 @@ export function WorkReview() {
   if (!report) return <p>当前本机服务尚未支持工作方式回顾。</p>
   const metrics = report.metrics
   const paired = metrics?.trials
+  const supervised = metrics?.supervision
   const change = (m, alternative = '') => { setModel(alternative); setChoice(m) }
   const trials = report.trials.map(id => index.missions.get(id)).filter(Boolean)
   const ack = () => run('acknowledge_work_review', { signature: report.signature })
@@ -42,6 +43,16 @@ export function WorkReview() {
         <span>{choiceLabel(c, '默认模型')}<small>启动 {c.started} 次 · 已回复 {c.replied} · 失败 {c.failed} · 未确定 {c.unknown}</small></span>
         <small>{c.median_seconds == null ? '耗时未知' : '中位 ' + c.median_seconds.toFixed(1) + ' 秒'}</small></div>)}
       <small>从进程启动到收到回复。补充次数包含你主动改变方向，费用与节省时间未知。</small>
+    </details>}
+    {!!supervised?.goals && <details className="s-audit">
+      <summary>持续统筹 · {supervised.goals} 项任务，{supervised.completed_steps} 份执行回执</summary>
+      <p>独立复核 {supervised.reviews} 次，提出反例 {supervised.findings} 次，证据不足 {supervised.unknown} 次。
+        其中 {supervised.corrected} 次在文件发生变化后，由原复核者确认通过。</p>
+      {supervised.review_cases.map(id => {
+        const mission = index.missions.get(id)
+        return mission && <button key={id} className="s-line" onClick={() => openMission(mission, true)}>
+          <span>{short(mission.goal, 52)}</span><small>查看复核与返修</small><I name="right" size={14}/></button>
+      })}
     </details>}
     <h3 className="s-chapter">哪些步骤值得省掉</h3>
     <p className="s-muted">每次试验需你确认。近七天还可试 {report.trial_remaining} 次，每次最多一次调用。</p>
@@ -121,7 +132,7 @@ export function TrialNote({ mission }) {
       {applied && <button className="s-link" onClick={() => run('undo_trial', { id: project.id, version: profile.version })}>恢复上次分工</button>}
     </div>
     {confirm && <Sheet title="更新常用分工" close={() => setConfirm(false)}>
-      <p>下次在「{project.name}」直接派发时使用 {mission.routes.writer.runtime} 的单会话模式。不会改变正在进行的工作。你可以在此恢复。</p>
+      <p>在「{project.name}」使用常用分工时采用 {mission.routes.writer.runtime} 的单会话模式。不会改变已授权的持续统筹或正在进行的工作。你可以在此恢复。</p>
       <label className="s-line"><input type="checkbox" checked={recover} onChange={e => setRecover(e.target.checked)}/>
         后续使用本分工时，指定检查失败就恢复上次分工</label>
       <div className="s-end"><button className="s-btn" onClick={() => setConfirm(false)}>取消</button>

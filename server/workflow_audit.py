@@ -41,10 +41,61 @@ def trial_integrity(m):
 
 def model_candidate(m):
     return (m.get("status") == "Accepted" and not m.get("trial") and m.get("revision") == 1
+            and not m.get("takeover") and not m.get("bridge_id")
             and m.get("mode") == "single" and m.get("calls") == 1 and not m.get("repairs")
             and not m.get("attachments") and not m.get("references") and not m.get("handoffs")
             and m.get("base_digest") and m.get("routes", {}).get("writer", {}).get("model")
             and trial_integrity(m))
+
+
+def same_experiment(parent, item):
+    trial = item["trial"]
+    if (not parent or parent["status"] != "Accepted" or not trial_integrity(parent) or not trial_integrity(item)
+            or item.get("calls") != 1 or parent["evidence"]["digest"] != trial.get("parent_digest")
+            or any(parent.get(k) != item.get(k) for k in (
+                "project_id", "base_sha", "base_digest", "checks", "goal", "constraints", "decisions"))):
+        return False
+    original = parent.get("routes", {}).get("writer")
+    chosen = item.get("routes", {}).get("writer")
+    if not original or not chosen:
+        return False
+    expected = {**original, "model": chosen.get("model")} if trial.get("kind") == "model" else original
+    return (chosen == expected and trial.get("original", fingerprint(original)) == fingerprint(original)
+            and trial.get("candidate", fingerprint(chosen)) == fingerprint(chosen))
+
+
+def supervision_outcomes(work, runs):
+    """Count only bound, completed receipts. A return marked pass is not a verified saving."""
+    by_id = {run.get("id"): run for run in runs if run.get("id") and run.get("status") == "Finished"
+             and run.get("process_started_at") and run.get("result")}
+    stats = dict(goals=0, completed_steps=0, reviews=0, findings=0, corrected=0, unknown=0, review_cases=[])
+    for mission in work:
+        if mission.get("mode") != "supervised" or mission.get("bridge_intent") == "consult":
+            continue
+        stats["goals"] += 1
+        seen, pending = set(), {}
+        for row in mission.get("journal", []):
+            run = by_id.get(row.get("run_id"))
+            if (not run or run["id"] in seen or run.get("mission_id") != mission["id"]
+                    or run.get("revision") != row.get("revision") or run.get("runtime") != row.get("channel")):
+                continue
+            seen.add(run["id"])
+            stats["completed_steps"] += 1
+            if row.get("action") != "review" or not row.get("digest"):
+                continue
+            stats["reviews"] += 1
+            rid = row["channel"]
+            if row.get("verdict") == "fail":
+                stats["findings"] += 1
+                pending[rid] = row["digest"]
+            elif row.get("verdict") == "pass":
+                if rid in pending and pending.pop(rid) != row["digest"]:
+                    stats["corrected"] += 1
+                    if mission["id"] not in stats["review_cases"] and len(stats["review_cases"]) < 3:
+                        stats["review_cases"].append(mission["id"])
+            else:
+                stats["unknown"] += 1
+    return stats
 
 
 def compare_trials(missions):
@@ -63,9 +114,7 @@ def compare_trials(missions):
             report["rejected"] += 1
         elif item["status"] != "Accepted":
             report["unknown"] += 1
-        elif (not parent or parent["status"] != "Accepted" or not trial_integrity(parent) or not trial_integrity(item)
-              or parent["evidence"]["digest"] != trial.get("parent_digest") or item.get("calls") != 1
-              or any(parent.get(k) != item.get(k) for k in ("project_id", "base_sha", "base_digest", "checks", "goal", "constraints", "decisions"))):
+        elif not same_experiment(parent, item):
             report["mismatch"] += 1
         else:
             report["accepted"] += 1
@@ -110,6 +159,7 @@ def outcomes(missions, runs):
             "login_failures": sum(r.get("mission_id") in owners and r.get("failure_reason") == "login" for r in runs),
             "repairs": sum(len(m.get("failed_checks", [])) for m in work),
             "manual_only": sum(not m.get("checks") for m in accepted),
+            "supervision": supervision_outcomes(work, runs),
             "trials": compare_trials(missions)}
 
 
@@ -122,6 +172,9 @@ def recommendation(metrics, suggestions, changes):
         return "精简试验尚无已接受的结果。保留原分工，先检查失败或中止原因。"
     if suggestions:
         return "可以尝试" + suggestions[0]["reason"] + "。只变动一项，比较同一基线上的交付与检查。"
+    checked = metrics.get("supervision", {})
+    if checked.get("corrected"):
+        return f"有 {checked['corrected']} 次复核先发现问题，修改文件后由原复核者确认通过。保留这些任务的复核。"
     if metrics["manual_only"]:
         return f"有 {metrics['manual_only']} 项已验收任务没有独立检查。下次可指定文件与预期文字，给后续对照留下依据。"
     if metrics["repairs"]:
