@@ -87,11 +87,13 @@ function Run({ run, task, latest }) {
     {task.mission && run.message && run.message !== assignment && !latest &&
       <details className="s-tools"><summary>查看分工原文</summary><p className="s-text">{run.message}</p></details>}
     <div className="s-speaker"><b>{run.agent_id}</b><small>{[choiceLabel(run),
-      waiting && !run.process_started_at ? '等待进程回执' : labels[run.status]].filter(Boolean).join(' · ')}</small>
+      waiting && !run.process_started_at ? (run.transport === 'mcp' ? '等待原生会话领取' : '等待进程回执') : labels[run.status]].filter(Boolean).join(' · ')}</small>
       <time>{time(run.finished_at)}</time></div>
     {tools.length > 0 && <details className="s-tools"><summary>{tools.length} 项操作 · {short(tools.at(-1).text, 40)}</summary>
       {tools.map((item, i) => <p key={i}>{item.text}</p>)}</details>}
-    {run.result || texts ? <Markdown text={run.result || texts} /> : waiting && <p className="s-muted">{run.process_started_at ? '进程已启动，等待回复…' : '正在连接执行通道…'}</p>}
+    {run.result || texts ? <Markdown text={run.result || texts} /> : waiting && <p className="s-muted">{run.transport === 'mcp' ?
+      (run.process_started_at ? '原生会话已接手，等待交回…' : '请在对应客户端让 Personal OS 领取本次分工。') :
+      run.process_started_at ? '进程已启动，等待回复…' : '正在连接执行通道…'}</p>}
     {run.error && <p className="s-error">{run.error}</p>}
     {latest && task.mission && run.role === 'writer' && <Proof mission={task.mission} compact/>}
   </article>
@@ -369,6 +371,7 @@ export function Overview() {
           {m.failed_checks?.map((e, i) => <p key={i}>第 {e.revision} 版返修 · {e.checks.filter(c => !c.passed).map(c => c.path + ' ' + c.reason).join('、') || e.review?.reason}</p>)}
           <p className="s-muted s-source">{m.project_name} · {m.source ? m.source + ' · ' + (m.base_sha?.slice(0, 12) || '未建立基线') : '空白任务'}</p>
           {m.todo_id && <button className="s-link" onClick={() => go('todos')}>查看原待办</button>}
+          {m.bridge_id && <p className="s-muted s-source">本机 MCP · 由 {({desk:'工作台', cursor:'Cursor', codex:'Codex', antigravity:'Antigravity'})[m.bridge_origin]} 发起</p>}
           {m.takeover && <p className="s-muted s-source">已选工作区快照 · 另含 {m.untracked.length} 个新文件{m.base_digest && ' · ' + m.base_digest.slice(0, 12)} · 原项目未写回</p>}
           {m.project_id && !m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
         </details>

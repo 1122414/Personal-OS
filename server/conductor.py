@@ -76,6 +76,9 @@ def capability(store, requested=()):
     """No executable probes or credential export. A prior receipt is not a live login check."""
     settings = store._settings()
     runs = store.all("agent_run")
+    bridge = getattr(store, "partner_bridge", None)
+    native = {rid for rid, row in bridge.routes.items() if row.get("transport") == "mcp"} if (
+        bridge and bridge.view()["enabled"]) else set()
     channels = []
     for key in requested or ALIASES:
         agent = RUNTIMES.get(key)
@@ -90,7 +93,7 @@ def capability(store, requested=()):
                        run.get("channel_stamp") == signature and run.get("status") in ("Finished", "Failed")), None)
         catalog = discover_models(agent, "") if path and agent.local_catalog else {}
         default = settings.get("model_defaults", {}).get(key, {})
-        channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote,
+        channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote, "native": key in native,
                          "remote": agent.remote, "login_needed": bool(latest and latest.get("failure_reason") == "login"),
                          "models": len(catalog.get("models", [])),
                          "model": default.get("model") or catalog.get("default") or "",
@@ -103,6 +106,8 @@ def describe(channels):
     for r in channels:
         if r["remote"]:
             what = "外部服务，当前对话不能直接派发"
+        elif r.get("native"):
+            what = "已获临时授权，可由原生会话通过 MCP 领取工作。尚未确认客户端在线"
         elif not r["found"]:
             what = "未找到本机命令，请在执行通道中检查"
         elif r["login_needed"]:
@@ -112,7 +117,7 @@ def describe(channels):
             if r["models"]:
                 what += f"，本地清单有 {r['models']} 个模型"
         lines.append(f"**{r['label']}** · {what}")
-    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r["found"] and not r["login_needed"] for r in channels)
+    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r.get("native") or r["found"] and not r["login_needed"] for r in channels)
              else "我查了这台 Mac，当前还不能通过这个入口派发。")
     return intro + "\n\n" + "\n\n".join(lines) + "\n\n登录、剩余额度和本次执行结果以客户端回执为准。这次仅查询，没有派发。"
 
@@ -448,11 +453,21 @@ def work_order(store, p, question, key, files):
         if not project or not project.get("workspace_path") or project.get("empty_start"):
             raise ValueError("请先选择要接管的项目。本次只会复制已跟踪的工作区文件。")
         base["takeover"] = True
+    bridge = getattr(store, "partner_bridge", None)
+    grant = bridge.view() if bridge else {}
+    use_native = "原生会话" in question or (grant.get("enabled") and any(
+        bridge.routes.get(rid, {}).get("transport") == "mcp" for rid in names))
+    if use_native:
+        if (not grant.get("enabled") or grant.get("mission_id") or grant["project_id"] != (project or {}).get("id")
+                or (base.get("takeover") and not grant.get("takeover"))):
+            raise ValueError("请先在本机指令中确认同一项目和接管范围。此次未派发。")
+        if files:
+            raise ValueError("原生会话暂不转发私聊附件，请另选通道。")
     checks = written_checks(question)
     if checks:
         base["checks"] = checks
     team = store._settings().get("partner_teams", {}).get(project["id"] if project else "standalone")
-    if not base.get("takeover") and not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
+    if not use_native and not base.get("takeover") and not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
         return {**base, "project_id": project["id"], "profile_version": project["dispatch_profile"]["version"]}
     if project:
         base.update(project_id=project["id"], expected_workspace=project.get("workspace_path"))
@@ -465,14 +480,31 @@ def work_order(store, p, question, key, files):
     if "claude" in names:
         raise ValueError("当前未启用独立 Claude Code。请使用 Cursor 并选择对应模型。")
     if (specific := explicit_models(question, names)) is not None:
+        if use_native:
+            raise ValueError("原生会话由客户端选择模型，不能通过本机指令更换。")
         return {**base, **specific}
-    if "cursor" in names and re.search(r"\b(claude|opus)\b", question, re.I):
+    if "cursor" in names and re.search(r"(?<![a-z])(claude|opus)(?![a-z])", question, re.I):
+        if use_native and bridge.routes.get("cursor", {}).get("transport") == "mcp":
+            raise ValueError("无法确认原生 Cursor 的实际模型。请用自动启动的 Cursor 通道指定 Claude。")
         model = store._settings().get("model_defaults", {}).get("cursor", {}).get("model", "")
         version = re.search(r"opus\s*(\d+)\.(\d+)", question, re.I)
         if (not re.search("claude|opus|sonnet|haiku", model, re.I)
                 or ("opus" in question.lower() and "opus" not in model.lower())
                 or (version and not re.search(r"(?<!\d)" + r"[.-]".join(version.groups()) + r"(?!\d)", model))):
             raise ValueError("请先在「执行通道 → Cursor」选定相符的 Claude 模型，未调用默认模型或独立 Claude Code。")
+    if use_native:
+        from . import partner_models
+        if partner_models.resolve(store._settings(), p["partner"], p) != bridge.verify_routes(p["partner"]):
+            raise ValueError("本次原生协作已绑定伙伴模型。请恢复默认选择，或重新确认授权。")
+        if not set(names) <= set(grant["members"]):
+            raise ValueError("点名的执行者不在原生协作授权范围内")
+        order = supervision_order(question, names, {"version": grant["id"], "adaptive": True,
+                                                    "members": grant["members"]}, {}) or {
+            "mode": "supervised", "authority": "A", "first": names[0]}
+        order.pop("team_version", None)
+        if grant.get("takeover"):
+            base.update(takeover=True, untracked=grant["untracked"])
+        return {**base, **order, "bridge_id": grant["id"]}
     if supervision := supervision_order(question, names, team, p):
         return {**base, **supervision}
     if not names and team:

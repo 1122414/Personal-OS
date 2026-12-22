@@ -119,6 +119,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         self._card_jobs: set[str] = set()
         self._stopping = False
         self.command_bridge = None
+        self.partner_bridge = None
         self._active_jobs = 0
         self._sync_lock = threading.Lock()
         self._trace_lock = threading.Lock()
@@ -137,6 +138,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             self._stopping = True
             if self.command_bridge:
                 self.command_bridge.close()
+            if self.partner_bridge:
+                self.partner_bridge.close()
             for timer in self._flush_timers.values():
                 timer.cancel()
             self._flush_timers.clear()
@@ -270,6 +273,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             result["runtime"] = self.runtime_status(result["settings"])
             if self.command_bridge:
                 result["command_bridge"] = self.command_bridge.view()
+            if self.partner_bridge:
+                result["partner_bridge"] = self.partner_bridge.view()
             for agent in result["runtime"]["agents"]:
                 recent = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"]
                                and agent["stamp"] and r.get("channel_stamp") == agent["stamp"]
@@ -399,6 +404,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 "save_settings": self.save_settings,
                 "save_desk_view": self.save_desk_view,
                 "configure_commands": self.configure_commands,
+                "configure_native": self.configure_native,
                 "propose_knowledge": self.propose_knowledge,
                 "approve_knowledge": self.approve_knowledge,
                 "start_agent": self.start_agent,
@@ -618,6 +624,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 previous = self.create_backup({})
                 if self.command_bridge:
                     self.command_bridge.close()
+                if self.partner_bridge:
+                    self.partner_bridge.close()
                 original.backup(self.db)
         except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
             raise ValueError("备份格式不可读取，未恢复") from exc
@@ -866,6 +874,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         self.delete("personal_rule", item["id"])
         self.event("PersonalRuleDeleted", "personal_rule", item["id"])
         return {"deleted": item["id"]}
+
+    def configure_native(self, p):
+        if not self.partner_bridge or self._stopping:
+            raise ValueError("请在 Mac 工作台设置原生协作")
+        return self.partner_bridge.configure(p)
 
     def configure_commands(self, p: dict[str, Any]) -> dict[str, Any]:
         if not self.command_bridge or self._stopping:

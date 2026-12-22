@@ -353,6 +353,11 @@
 .s-review .s-title,.s-review .s-muted{margin-bottom:16px}
 .s-trial .s-row{flex-wrap:wrap}
 .s-trial>p{margin:8px 0}
+.s-native h3{margin:1.4em 0 .7em}
+.s-native p{margin:12px 0;line-height:1.75}
+.s-native .s-line{gap:12px;flex-wrap:wrap}
+.s-native .s-line select{max-width:100%;text-overflow:ellipsis}
+.s-native .s-line span{min-width:0;overflow-wrap:anywhere}
 .s-local>p{margin-bottom:18px}
 .s-local>.s-line+p{margin-top:14px}
 .s-local code{overflow-wrap:anywhere}

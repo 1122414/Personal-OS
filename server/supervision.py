@@ -16,9 +16,11 @@ LIMIT = 8
 MAX_REPAIRS = 2
 
 
-def selection(project, settings, payload):
+def selection(project, settings, payload, native_pool=None):
     version = payload.get("team_version")
-    if version:
+    if native_pool:
+        pool = native_pool
+    elif version:
         pool = teams.authorized_pool(project, settings, version)
         if not settings["partner_teams"][teams.scope(project)].get("adaptive"):
             raise ValueError("请先确认允许伙伴根据结果重新分工")
@@ -163,6 +165,26 @@ class SupervisionMixin:
         step = decide(item, client, cancel, inputs, allowed, files)
         return step, (item["lead"], len(item["handoffs"]))
 
+    def _consult(self, item, cancel, current, candidate, baseline):
+        key = item["id"]
+        route = item["planner_choice"]
+        client = partner_models.command(self, route)
+        self._step(key, cancel, lambda m: self._mission_change(current(m), "正在阅读原生客户端提供的问题",
+                                                            status="Planning", calls=1))
+        rules = PERSONAS[item["lead"]] + "只基于来信给出判断，不读取项目、私聊或历史记录，不执行或委派工作。"
+        result = partner_models.collect(ask_codex, route, client, cancel, rules, item["goal"])
+        if not item["standalone"] or baseline:
+            raise ValueError("文字咨询不可关联项目")
+        measured = inspect_candidate(candidate, baseline, [])
+        evidence = {**measured, "at": stamp(), "revision": item["revision"], "base_sha": item["base_sha"],
+                    "criteria_digest": fingerprint([]), "result_digest": fingerprint(result)}
+        def finish(m):
+            if m["lead"] != item["lead"] or m["handoffs"] != item["handoffs"]:
+                raise ValueError("负责人已变化，未采用此前的答复")
+            self._mission_change(current(m), "伙伴已回复，请亲自判断", status="NeedsReview",
+                result=result, evidence=evidence, journal=record(m, decision("deliver", "", "", "仅基于本次来信提供判断")))
+        self._step(key, cancel, finish)
+
     def _supervise(self, key, cancel, candidate, baseline, instruction):
         from .missions import Steered
         from .conductor import steer_authority
@@ -174,6 +196,8 @@ class SupervisionMixin:
             return m
 
         item = self._step(key, cancel, current)
+        if item.get("bridge_intent") == "consult":
+            return self._consult(item, cancel, current, candidate, baseline)
         change = steer_authority(item, instruction)
         if change:
             item = self._step(key, cancel, lambda m: self._mission_change(current(m), "已更新本轮执行限制", **change))
@@ -185,6 +209,9 @@ class SupervisionMixin:
                 queued.append(decision("write", item["then_write"], "根据第一步排查结论处理原目标。", "按指定次序接手。"))
         inputs = {"event": "start", "supplement": instruction, "candidate": fingerprint(inventory(candidate))}
         contributors = {j["channel"] for j in item["journal"] if j["action"] == "write"}
+        if item.get("bridge_intent") == "review":
+            from .partner_bridge import RID
+            contributors.add(RID[item["bridge_origin"]])
         required = item.get("require_review", "")
         last_vote = next((j for j in reversed(item["journal"]) if j["action"] == "review" and "verdict" in j), None)
         if last_vote and last_vote["verdict"] == "fail":

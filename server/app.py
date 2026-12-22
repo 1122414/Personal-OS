@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import attachments, mcp
 from .assistant import TOOLS
 from .command_bridge import CommandBridge
+from .partner_bridge import PartnerBridge
 from .common import isolated_workspace
 from .partners import PARTNER_ACTIONS
 from .missions import MISSION_ACTIONS
@@ -318,7 +319,7 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 self._json(404, {"error": "未找到接口"})
                 return
             action = route.removeprefix("/api/action/")
-            if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "send_agent_message") and not self._owner_request():
+            if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "configure_native", "send_agent_message") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:
@@ -465,6 +466,7 @@ def serve(args, database: Path, session: str) -> None:
     store = Store(database)
     if session:
         store.command_bridge = CommandBridge(store)
+        store.partner_bridge = PartnerBridge(store)
     reports_root = "" if isolated else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
     if reports_root and not store.get("settings", "settings").get("reports_root"):
         store.action("save_settings", {"reports_root": reports_root})

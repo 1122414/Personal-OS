@@ -822,6 +822,7 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             if scratch:
                 options["env"] = {**os.environ, "TMPDIR": str(scratch) + "/"}
             command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or [], scratch), *command]
+        options.setdefault("env", os.environ.copy())["PERSONAL_OS_CHILD"] = "1"
         if runtime.id == "kimi" and effort:
             options.setdefault("env", os.environ.copy())["KIMI_MODEL_THINKING_EFFORT"] = effort
         try:

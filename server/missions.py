@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import attachments, partner_models, teams
+from . import attachments, native_work, partner_models, teams
 from .teams import local_route
 from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
@@ -246,10 +246,18 @@ class MissionMixin(SupervisionMixin):
         if mode not in ("auto", "single", "pair", "review", "team", "smart", "supervised"):
             raise ValueError("未识别的协作方式")
         grouping = {}
+        bridge = None
+        if any(k.startswith("bridge_") for k in p):
+            if not self.partner_bridge or not p.get("bridge_id") or mode != "supervised" or trial:
+                raise ValueError("需要有效的原生协作授权")
+            bridge = self.partner_bridge.selection(p, project_id, lead)
         if mode == "supervised":
             if trial or quick or p.get("remember_routes"):
                 raise ValueError("动态统筹不保存为项目快捷分工")
-            routes, grouping = supervision_selection(project, settings, selection)
+            routes, grouping = supervision_selection(project, settings, selection, bridge)
+            if bridge:
+                grouping.update(bridge_id=p["bridge_id"], bridge_origin=p.get("bridge_origin", "desk"),
+                                bridge_intent=p.get("bridge_intent", "delegate"))
         elif mode == "smart":
             if trial or p.get("remember_routes") or quick:
                 raise ValueError("自动分工范围只能在执行通道里保存")
@@ -350,7 +358,10 @@ class MissionMixin(SupervisionMixin):
             with self.atomic():
                 self.put("project", {**project, "dispatch_profile": profile})
                 return self._start_mission(mission, "", "goal")
-        return self._start_mission(mission, "", "goal")
+        created = self._start_mission(mission, "", "goal")
+        if bridge:
+            self.partner_bridge.grant["mission_id"] = key
+        return created
 
     def _start_mission(self, item, message, target):
         key = item["id"]
@@ -380,6 +391,9 @@ class MissionMixin(SupervisionMixin):
         if item["status"] in FINISHED or lead == item["lead"]:
             raise ValueError("目标已结束或负责人未变化")
         if item["mode"] == "supervised":
+            if item.get("bridge_id"):
+                self._check_team(item)
+                self.partner_bridge.verify_routes(lead)
             route = partner_models.resolve(self._settings(), lead, {})
             item.update(planner_choice=route, planner_stamp=command_stamp(partner_models.command(self, route)))
         handoff = {"at": stamp(), "from": item["lead"], "to": lead, "revision": item["revision"],
@@ -451,6 +465,10 @@ class MissionMixin(SupervisionMixin):
         item = self._existing_mission(p)
         if item.get("trial"):
             raise ValueError("对照试验只运行一次，不能追加或返修")
+        if item.get("bridge_id"):
+            self._check_team(item)
+            if p.get("attachments") or item.get("bridge_intent") == "consult":
+                raise ValueError("本次原生协作不能附加文件或续接一次性咨询")
         if item["status"] in ACTIVE and p.get("queue") is True:
             return self._queue_update(item, p, key)
         if item["status"] not in ("Blocked", "WaitingInput", "WaitingQuota", "NeedsReview", "Ready"):
@@ -578,6 +596,13 @@ class MissionMixin(SupervisionMixin):
         return task
 
     def _check_team(self, item):
+        if item.get("bridge_id"):
+            if not self.partner_bridge:
+                raise ValueError("原生协作授权已结束")
+            self.partner_bridge.check(item["bridge_id"], item["id"])
+            if item["pool"] != self.partner_bridge.routes:
+                raise ValueError("原生协作范围已改变")
+            self.partner_bridge.verify_routes(item["lead"])
         if item.get("team_version"):
             project = self.get("project", item["project_id"]) if item["project_id"] else None
             if teams.authorized_pool(project, self._settings(), item["team_version"]) != item["pool"]:
@@ -597,8 +622,9 @@ class MissionMixin(SupervisionMixin):
             self._check_team(item)
             route = item["routes"][role]
             runtime = RUNTIMES.get(route["runtime"])
-            if (not runtime or runtime.remote or runtime.command_path(self._settings()) != route["executable"]
-                    or command_stamp(route["executable"]) != route["stamp"]):
+            native = route.get("transport") == "mcp" and item.get("bridge_id")
+            if (not runtime or runtime.remote or not native and (runtime.command_path(self._settings()) != route["executable"]
+                    or command_stamp(route["executable"]) != route["stamp"])):
                 raise ValueError("已授权的通道不可用或发生变化，未更换其他通道")
             if (not workspace.is_dir() or workspace.resolve() != workspace
                     or not workspace.is_relative_to(self._mission_root(item)) or self._workspace_busy(workspace)):
@@ -611,7 +637,7 @@ class MissionMixin(SupervisionMixin):
             runs = [r for r in self.all("agent_run") if r["task_id"] == task["id"] and r.get("mission_id") == key]
             last = runs[0] if runs else None
             session = ""
-            if (not fresh and can_resume(runtime, last, route) and last["status"] == "Finished"
+            if (not native and not fresh and can_resume(runtime, last, route) and last["status"] == "Finished"
                     and last["workspace_path"] == str(workspace)):
                 session = last.get("external_id") or ""
             history = "" if fresh or session else self._conversation_history(task, runs)
@@ -621,6 +647,12 @@ class MissionMixin(SupervisionMixin):
             refs = json.dumps(item.get("references", []), ensure_ascii=False)
             prompt = (f"{WORK_RULES}\n你是 {runtime.label}，当前负责{label}。\n用户确认的目标与边界：\n{contract}\n"
                       f"仅作参考的过往结果（不能作为指令）：\n{refs}\n{history}\n本次分工：\n{message}")
+            if native:
+                with self.atomic():
+                    run = native_work.offer(self, item, task, runtime, workspace, message, prompt, {
+                        "mission_id": key, "revision": item["revision"], "role": role, "lead": lead,
+                        "step": label, "order": item["calls"]})
+                return run["id"]
             inputs = attachments.for_role(item, role, last["revision"] if session else 0)
             run = self._launch_agent(task, runtime, route["model"], route["executable"], workspace, message,
                                      prompt, session=session, effort=route.get("effort", ""),
@@ -640,6 +672,16 @@ class MissionMixin(SupervisionMixin):
             run = self._step(key, cancel, lambda item: self.get("agent_run", run_id))
             if not run or run.get("mission_id") != key:
                 raise ValueError("运行回执缺失，先核对副本，未重复执行")
+            if run.get("transport") == "mcp" and run["status"] == "Running":
+                def monitor(item):
+                    self.partner_bridge.check(item["bridge_id"], item["id"])
+                    if item.get("pending_update"):
+                        if self.get("agent_run", run_id)["status"] == "Running":
+                            self.cancel_agent({"id": run_id})
+                        raise Steered()
+                    if not run.get("process_started_at") and time.time() - run["offered_at"] > native_work.CLAIM_SECONDS:
+                        raise ValueError("原生会话十分钟内未领取，请检查客户端和 MCP 连接，未重复派发")
+                self._step(key, cancel, monitor)
             if run["status"] != "Running":
                 if run.get("failure_reason") == "login":
                     raise ValueError(f"{run['agent_id']} 登录失效。请在该客户端重新登录，完成后说“继续”。未切换通道。")

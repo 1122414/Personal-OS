@@ -128,6 +128,7 @@ class CodexLearningSession:
         deadline = time.monotonic() + self.timeout
         self.process = subprocess.Popen(learning_command(self.executable), cwd=self.cwd, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        env={**os.environ, "PERSONAL_OS_CHILD": "1"},
                                         text=True, encoding="utf-8", bufsize=1, start_new_session=True)
         reader = threading.Thread(target=self._read, daemon=True)
         reader.start()

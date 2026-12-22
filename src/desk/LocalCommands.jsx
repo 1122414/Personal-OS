@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { I, useDesk } from './parts'
+import NativeAccess from './NativeAccess'
 import { people } from './layout'
 import ModelField from '../ModelField'
 import { choiceLabel, modelDefault, routeChoices } from '../modelChoice'
@@ -26,7 +27,9 @@ export default function LocalCommands() {
   }
   return <div className="s-local">
     <div className="s-heading"><h1>本机指令</h1></div>
-    <p className="s-muted">这里只连接这台 Mac 上的程序。手机和 dot 尚未连接。</p>
+    <NativeAccess/>
+    <details className="s-team-settings" open={!!bridge?.enabled}><summary>命令行 · 单次委派</summary>
+    <p className="s-muted">只连接这台 Mac 上的程序。手机和 dot 尚未连接。</p>
     {!bridge ? <p className="s-tip">需要在 Mac 桌面应用中启用。</p> : bridge.enabled ? <>
       <div className="s-line"><I name="folder"/><b>{bridge.project_name}</b><span>{people[bridge.lead].name}接收</span></div>
       <div className="s-line"><I name="split"/><b>{[bridge.runtime, choiceLabel(bridge), bridge.peer_runtime,
@@ -56,5 +59,6 @@ export default function LocalCommands() {
       <p className="s-muted">仅供可信的本机程序使用。新目标由{people[lead].name}接收，最终验收留在工作台。</p>
       <button disabled={pending || !current || !main} className="s-btn primary" onClick={() => configure(true)}>仅允许本次接收</button>
     </>}
+    </details>
   </div>
 }

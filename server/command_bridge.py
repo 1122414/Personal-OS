@@ -94,8 +94,15 @@ class CommandBridge:
                 selection.update(route_fields(routes[key], prefix))
         if "runtime" not in routes:
             raise ValueError("请选择本机通道")
+        self.routes, self.source = routes, root.resolve()
+        grant = {"project_id": project["id"], "project_name": project["name"],
+                 "peer_runtime": "", **selection,
+                 "mission_id": None, "lead": settings["partner_lead"], "steers_left": 2}
+        return self.listen(SOCKET_NAME, grant)
+
+    def listen(self, name, grant):
         try:
-            path = private_folder(self.store.path.parent, create=True) / SOCKET_NAME
+            path = private_folder(self.store.path.parent, create=True) / name
             if len(os.fsencode(path)) > 102:
                 raise ValueError("工作区路径过长，无法建立本机指令通道")
             if os.path.lexists(path):
@@ -106,10 +113,7 @@ class CommandBridge:
             try:
                 path.chmod(0o600)
                 self.inode = owned_socket(path)
-                self.routes, self.source = routes, root.resolve()
-                self.grant = {"project_id": project["id"], "project_name": project["name"],
-                              "peer_runtime": "", **selection,
-                              "mission_id": None, "lead": settings["partner_lead"], "steers_left": 2}
+                self.grant = grant
                 self.server = listener
                 listener.bridge = self
                 threading.Thread(target=listener.serve_forever, args=(0.1,), daemon=True).start()
