@@ -237,7 +237,11 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                     self._json(404, {"error": str(exc)})
                 return
             if route == "/api/agent_runs/running":
-                self._json(200, {"agent_runs": store.running_agent_runs()})
+                with store.lock:
+                    result = {"agent_runs": store.running_agent_runs()}
+                    if store.partner_bridge:
+                        result["partner_activity"] = store.partner_bridge.view().get("activity")
+                self._json(200, result)
                 return
             if route == "/api/health":
                 self._json(200, {"status": "ok"})

@@ -9,7 +9,7 @@ export async function loadState() {
 export async function loadRunningRuns() {
   const response = await fetch('/api/agent_runs/running')
   if (!response.ok) throw new Error('无法读取运行中的 Agent')
-  return (await response.json()).agent_runs
+  return response.json()
 }
 
 export async function action(name, payload = {}) {

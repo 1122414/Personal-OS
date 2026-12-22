@@ -15,6 +15,7 @@ export default function useWorkspaceData(onError) {
     onPending: setPending,
   }))
   const hasRunningAgent = !!data?.agent_runs?.some(item => item.status === 'Running')
+  const watching = hasRunningAgent || !!data?.partner_bridge?.enabled
   const activeMission = data?.missions?.some(m => ['Preparing', 'Planning', 'Running', 'Verifying', 'Paused'].includes(m.status))
   const latest = useRef(data)
   latest.current = data
@@ -51,14 +52,15 @@ export default function useWorkspaceData(onError) {
   useEffect(() => {
     if (activeMission) return
     const timer = setInterval(async () => {
-      const runs = await requests.live().catch(() => null)
-      if (!runs) return
-      const merged = mergeRunningRuns(latest.current, runs)
+      const snapshot = await requests.live().catch(() => null)
+      if (!snapshot) return
+      const runs = snapshot.agent_runs
+      const merged = mergeRunningRuns(latest.current, runs, snapshot.partner_activity)
       if (merged.stale) requests.refresh().catch(() => {})
       else if (runs.length) setData(merged.data)
-    }, hasRunningAgent ? 1500 : 5000)
+    }, watching ? 1500 : 5000)
     return () => clearInterval(timer)
-  }, [requests, hasRunningAgent, activeMission])
+  }, [requests, watching, activeMission])
 
   return { data, pending, loading, refresh: requests.refresh, mutate: requests.mutate }
 }

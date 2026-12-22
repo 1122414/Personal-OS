@@ -54,3 +54,17 @@ test('ended turns become notices; canceled and already finished turns do not', (
   ])
   assert.deepEqual(agentNotices(null, next), [])
 })
+
+test('a fast native handoff triggers a refresh and one notice even without a visible running step', () => {
+  const before = { missions: [], agent_runs: [], partner_bridge: { enabled: true, id: 'b', activity: 'start' } }
+  assert.equal(mergeRunningRuns(before, [], 'start').stale, false)
+  assert.equal(mergeRunningRuns(before, [], 'connected').stale, true)
+  assert.equal(mergeRunningRuns(before, [], null).stale, true)
+  const mission = { id: 'm', bridge_id: 'b', revision: 1, status: 'NeedsReview', goal: '收取交付', note: '请核对' }
+  const next = { ...before, missions: [mission], partner_bridge: { ...before.partner_bridge, mission_id: 'm' } }
+  assert.equal(agentNotices(before, next).length, 1)
+  assert.deepEqual(agentNotices(next, next), [])
+  assert.deepEqual(agentNotices(null, next), [])
+  assert.deepEqual(agentNotices({ ...before, partner_bridge: { enabled: false } }, next), [])
+  assert.equal(agentNotices(next, { ...next, missions: [{ ...mission, revision: 2 }] }).length, 1)
+})

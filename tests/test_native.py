@@ -293,3 +293,19 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(self.wait(key)["status"], "NeedsReview")
         self.assertFalse(self.events)
         self.assertTrue(all(run["lead"] == "yan" for run in self.store.all("agent_run")))
+
+    def test_activity_changes_only_on_new_client_or_work_and_expires(self):
+        grant = self.enable()
+        initial = self.bridge.view()["activity"]
+        self.send("partner_status")
+        connected = self.bridge.view()["activity"]
+        self.assertNotEqual(connected, initial)
+        self.send("partner_status")
+        self.assertEqual(connected, self.bridge.view()["activity"])
+        self.send("ask_qing", self.request)
+        active = self.bridge.view()["activity"]
+        self.assertNotEqual(active, connected)
+        self.send("ask_qing", self.request)
+        self.assertEqual(active, self.bridge.view()["activity"])
+        self.assertNotIn(grant["id"], active)
+        self.assertNotIn("activity", self.bridge.configure({"enabled": False}))

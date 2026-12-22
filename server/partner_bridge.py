@@ -60,7 +60,12 @@ class PartnerBridge(CommandBridge):
     def view(self):
         if self.server and time.time() >= self.grant["expires"]:
             self.close()
-        return {**super().view(), "connected": sorted(self.connected)} if self.server else super().view()
+        view = super().view()
+        if self.server:
+            view["connected"] = sorted(self.connected)
+            # A native request can complete without a running worker in either polling snapshot.
+            view["activity"] = fingerprint([view[k] for k in ("id", "mission_id", "remaining", "connected")])
+        return view
 
     def configure(self, data):
         if data.get("enabled") is False:
