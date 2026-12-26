@@ -41,7 +41,8 @@
 在任务里补充「接下来只让 Codex 处理」「先由 Cursor 做」「恢复全权」可以调整下一轮。无法撤销指定的终审或扩大原授权。每轮最多 8 次调用（含负责人）、2 次返修和 45 分钟主动工作时间。每次改动都要重新核对版本，只有主人可以验收。写入会话满足客户端、工作目录、模型和续接条件时复用原生会话 ID，否则在新上下文里交接任务记录。独立复核读取另一份副本，无法证明的项目保留人工判断。
 
 - **接管未提交修改**。选好 Git 项目，在「分派新任务」勾选「接管当前修改」，或明确说「接管当前项目，请先让 Codex 排查」。读取磁盘上的已跟踪文件，保留暂存区，忽略编辑器未保存的内容。新文件须在表单逐项提供相对路径，已忽略文件、凭据路径、链接和未合并冲突会被拒绝。原目录不会自动合并、清理或发布。
-- **通过 Cursor 用 Claude**。在「执行通道 → Cursor」里读取模型，选择当前账户返回的匹配 Opus 版本，再确认分工。只使用 Cursor 的模型 ID。仅凭“登录成功”不能确认某个模型可用。如读取清单时出现认证错误，请在原客户端刷新登录后重试。仅有 Cursor 订阅时无需配置独立 Claude Code。原生会话主动领取时模型由编辑器决定。
+- **通过 Cursor 用 Claude**。在「设置 → 执行通道 → Cursor」里读取模型，选择当前账户返回的匹配 Opus 版本，再确认分工。命令行的 `status` 可以显示已登录，同时 `models` 仍被拒绝。标准用户安装可在 Mac 版点「重新登录 Cursor 并读取模型」，在浏览器确认。按钮只启动登录和清单复查，不发送任务。未出现按钮或浏览器未打开时，在终端运行 `cursor-agent login`，回到工作台刷新清单。点名具体版本需要命令行确认模型 ID，桌面接单由编辑器决定模型。无需独立 Claude Code。
+- **核对 Kimi 的服务来源**。默认模型可能指向自定义服务。模型列表中「Kimi Code 登录配置」只说明本地配置指向 Kimi Code 登录通道，账号状态与计费仍需在客户端确认。若报告 `workspaces.json` 访问受限，先核对 [Kimi 数据目录](https://moonshotai.github.io/kimi-code/en/configuration/data-locations.html) 和临时目录。工作台只允许在已授权范围内写入。设置 `KIMI_CODE_HOME` 不会自动增加写入权限。
 - **订阅范围**。使用已有客户端的登录方式和配置。模型清单、通道已找到、登录状态、真实回执是不同证据。工作台无法确认每家厂商的余量或额外计费，请在对应客户端核对计费和默认服务。不要把私密项目授权给不信任的通道。
 
 ## 回顾和精简工作方式
@@ -88,8 +89,8 @@ args = ["-I", "-B", "/absolute/path/to/server/partner_mcp.py", "--client", "code
 
 ### 一次双向协作
 
-1. 在 Mac 版「设置 → 本机指令 → 原生会话」设定项目范围。让 Codex 可以「发起委托」，Antigravity 可以「发起与领取分工」，选 Cursor 为可以自动启动的本机通道。确认本次授权。若只想讨论，保留“不关联项目”。
-2. 在 Antigravity 的一个会话里说「通过 Personal OS 的 claim_work 持续领取工作，用 read_work 核对副本，再用 return_work 回交结果。未领到时继续等。」没有 `agy` 时需保持这条会话主动等待。MCP 本身无法唤醒闲置的编辑器。若有可用的官方命令行通道，也可在执行通道里采用自动启动。
+1. 在 Mac 工作台输入框旁点团队按钮，选「桌面接单」。也可从「设置 → 本机指令 → 原生会话」进入。让 Codex 可以「发起委托」，Antigravity 可以「发起与领取分工」。若 Cursor 命令行尚未登录，也给 Cursor 选「发起与领取分工」。核对项目范围后，点「授权本次协作」。只做文字工作可保持不关联项目。
+2. 点「复制接单指令」，粘贴到每个需要接单的编辑器会话，让它主动调用 `claim_work`。Antigravity 桌面接单无需 `agy`。只打开应用或列出 MCP 工具无法唤醒会话。看到「待领取」时请让对应会话再次领取，看到「已接手」后再等待回交。若需要全自动启动，须使用已验证可用的命令行通道。
 3. 在 Codex 会话说「用 Personal OS 请晴统筹，先请 Antigravity 审核当前修改，有问题交给 Cursor 修改，交回原审核方复核，跟进到取得结果」。工具可用 `ask_qing` 或 `ask_yan`，指定 `intent=review`、`first=gemini`、`fix_by=cursor`、`reviewer=gemini`。先给项目选择允许接管当前修改，未勾选时只接受干净的仓库或空目录。仅咨询用 `intent=consult`，只把本次文字交给该伙伴。ID `gemini` 对应 Antigravity。
 4. 原客户端用 `mission_status` 跟进。执行方需要你决定时，在结果末行单独写 `【需要你回复】`，不同时回交文件。原客户端可用 `follow_up` 补充和 `read_delivery` 核对文本。也可以从工作台的「分派新任务 → 原生会话协作」发起。原生工具不接收任意命令或外部路径，回交只写到独立副本，每次请求上限 64 KiB，最多 8 个 UTF-8 文本文件。原生通道暂不转发附件。
 5. 一次授权限定一个新目标、两次补充和一小时。原生分工十分钟未领取，或领取后十五分钟未汇报进度或结果，会撤回本轮回交权限。详情见[进度与改派](docs/mission/runbook.md#进度与改派)。更换负责人或通道需保持在原授权内。授权仅适用于可信的本机账户，同一系统账户下有读取权限的程序可能代表客户端调用工具。关闭授权或退出工作台后不能继续领取，已启动进程可在任务中叫停。MCP 不能代替主人验收。
@@ -152,9 +153,9 @@ Personal OS 不再连接 Obsidian：笔记在 Obsidian 里看和改，Personal O
 
 | 通道 | 命令行 | 写入范围 | 状态 |
 |---|---|---|---|
-| Kimi | `kimi -p --output-format stream-json`，接着说时加 `-S <会话编号>`（已验证 2.1.1） | macOS `sandbox-exec` 只允许写工作目录、`~/.kimi-code/`、`/tmp` 和系统临时目录 | 本机真实派单与多轮续接已验证 |
+| Kimi | `kimi -p --output-format stream-json`，接着说时加 `-S <会话编号>`（曾验证 2.1.1） | macOS `sandbox-exec` 限制写入工作目录、`~/.kimi-code/` 和临时目录，统筹任务有独立临时目录 | 早期版本曾验证派单与续接。当前账号须另行验证 |
 | Claude Code | `claude -p --output-format stream-json`，自动接受编辑并允许 Bash，接着说时加 `-r <会话编号>`（2.1.199） | 同上，状态目录为 `~/.claude*` | 本机模型服务余额不足，待实测 |
-| Cursor | `cursor-agent -p --output-format stream-json --force --trust --sandbox disabled`，接着说时加 `--resume <会话编号>`（2026.09.28，需先 `cursor-agent login`） | 同上，状态目录为 `~/.cursor/`（Cursor 自带沙箱关闭，避免与外层 `sandbox-exec` 嵌套） | 本机真实派单、多轮续接、越界写入被拦截已验证 |
+| Cursor | 手动任务曾使用 `cursor-agent -p --output-format stream-json --force --trust --sandbox disabled`，接着说时加 `--resume <会话编号>` | 状态目录为 `~/.cursor/`。统筹任务使用 `--sandbox enabled` 和外层写入限制 | 早期曾验证派单与续接。当前命令行需复查模型清单与任务回执 |
 | WorkBuddy | 自带的 CodeBuddy CLI（`/Applications/WorkBuddy.app/.../cli/bin/codebuddy`，2.156.0），参数同 Claude Code；它是 node 脚本，客户端用 WorkBuddy 自带的 Electron 运行（`ELECTRON_RUN_AS_NODE=1`），不依赖本机装 node | 同上，状态目录为 `~/.codebuddy` | 暂不可用：WorkBuddy 只带了无界面版命令行，没有 `/login`，也读不到 WorkBuddy 桌面版的登录，派单会显示「Authentication required」并标为失败。该命令行支持 `CODEBUDDY_API_KEY` 环境变量，客户端尚未接入 |
 | Codex | `codex exec -s workspace-write` | Codex 自带的工作区写入沙箱 | 客户端使用 Codex 桌面版（ChatGPT.app）自带的 codex-cli，本机真实派单已验证；终端 PATH 中没有 |
 | Multica | 见下文 | 由 Multica 执行环境决定 | 未在真实服务端验证 |

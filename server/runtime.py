@@ -252,6 +252,7 @@ def _tool_line(name: str, arguments: dict[str, Any], state: dict[str, Any]) -> s
 
 
 _LOGIN_FAILURE = re.compile(
+    r"stored authentication is invalid|authentication failed\b|\bunauthenticated\b|\b401 unauthorized\b|"
     r"authorization grant is invalid|invalid[_ ]grant|please (?:sign|log) in|not (?:logged|signed) in|"
     r"refresh token (?:is )?(?:invalid|expired)|session has expired|authentication required|"
     r"authentication token|(?:token|authentication).{0,100}?(?:agent |cursor-agent )?login|"
@@ -260,6 +261,23 @@ _LOGIN_FAILURE = re.compile(
 
 def login_failure(error):
     return bool(error and _LOGIN_FAILURE.search(error))
+
+
+_KIMI_REGISTRY = "Kimi 无法访问工作区登记文件 workspaces.json。请检查 KIMI_CODE_HOME 和 ~/.kimi-code 的读写权限。"
+_KIMI_FILES = "Kimi 本机文件访问受限，请检查数据目录和临时目录权限。尚未确认登录状态。"
+
+
+def kimi_storage_error(error):
+    """Identify local I/O denials without exposing a path or misclassifying a provider's 403."""
+    if error in (_KIMI_REGISTRY, _KIMI_FILES):
+        return error
+    if not error or not re.search(r"permission denied|operation not permitted|read-only file system|\b(?:EPERM|EACCES|EROFS)\b|(?:os error|errno) (?:1|13|30)\b", error, re.I):
+        return ""
+    if "workspaces.json" in error:
+        return _KIMI_REGISTRY
+    if re.search(r"\.kimi-code/|(?:os error|errno) (?:1|13|30)\b|\b(?:open|read|write|mkdir|file)\b.{0,80}/", error, re.I):
+        return _KIMI_FILES
+    return ""
 
 
 class Runtime:
@@ -467,6 +485,9 @@ class KimiRuntime(StructuredRuntime):
             is_kimi = isinstance(provider, dict) and provider.get("type") == "kimi"
             levels = effort_options(row.get("support_efforts")) if is_kimi else []
             entry = {"id": name, "label": name, "efforts": levels}
+            if (is_kimi and row.get("provider") == "managed:kimi-code" and provider.get("oauth")
+                    and not provider.get("api_key") and str(provider.get("base_url", "")).rstrip("/") == "https://api.kimi.com/coding/v1"):
+                entry["label"] = f"Kimi Code 登录配置 · {name}"
             if isinstance(row.get("capabilities"), list):
                 entry["image_input"] = "image_in" in row["capabilities"]
             models.append(entry)
@@ -978,7 +999,8 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
                 errors.append(line)
                 del errors[:-200]
                 if line.strip() and not files:
-                    on_log(line.strip())
+                    hint = kimi_storage_error(line) if runtime.id == "kimi" else ""
+                    on_log(hint or line.strip())
 
         timer = threading.Timer(RUN_TIMEOUT, expire)
         timer.daemon = True
@@ -992,6 +1014,9 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
                 on_transcript(state["transcript"])
                 return Outcome(True, result=result, external_id=key, transcript=state["transcript"])
             except (ValueError, KeyError, AttributeError, TypeError, OSError, RuntimeError):
+                reader.join(1)
+                if not timed_out.is_set() and (hint := kimi_storage_error("".join(errors))):
+                    return Outcome(False, error=hint)
                 error = "Kimi 处理附件超时" if timed_out.is_set() else "Kimi 未能处理附件，请检查模型能力和 ACP 客户端"
                 return Outcome(False, error=error, incomplete=True)
             finally:
@@ -1007,6 +1032,9 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             except OSError:
                 pass
             for line in process.stdout:
+                if runtime.id == "kimi" and not line.lstrip().startswith("{") and (hint := kimi_storage_error(line)):
+                    errors.append(hint)
+                    continue
                 if size < STDOUT_LIMIT:
                     lines.append(line)
                     size += len(line)
@@ -1030,6 +1058,9 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
         if timed_out.is_set():
             return Outcome(False, error=f"{runtime.label} 执行超时", **extra)
         result = runtime.result(state, "".join(lines), output)
+        if runtime.id == "kimi" and (process.returncode or not result):
+            if hint := kimi_storage_error("".join(errors)):
+                return Outcome(False, error=hint, **extra)
         if process.returncode == 0 and not state.get("error"):
             if isinstance(runtime, StructuredRuntime) and (not isinstance(result, str) or not result.strip()):
                 return Outcome(False, error=f"{runtime.label} 结束但未收到有效回复，请核对执行记录", incomplete=True, **extra)

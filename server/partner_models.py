@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 from .codex_learning import LearningCancelled
-from .runtime import RUNTIMES, login_failure, model_choice, stop_process
+from .runtime import RUNTIMES, kimi_storage_error, login_failure, model_choice, stop_process
 
 
 class PartnerError(ValueError):
@@ -126,6 +126,8 @@ def turn(codex, route, executable, cancel, rules, prompt, receive, schema=None, 
         if cancel.is_set():
             raise LearningCancelled()
         if not answer.succeeded:
+            if rid == "kimi" and (hint := kimi_storage_error(answer.error)):
+                raise PartnerError(hint, reason="storage")
             if login_failure(answer.error):
                 raise PartnerError(login_message(rid, client.label), reason="login")
             raise PartnerError(f"{client.label} 未能完成回复，请检查本机登录、额度和连接后重试", reason="failed")

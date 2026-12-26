@@ -244,7 +244,7 @@ export function Library() {
   </Page>
 }
 function ChannelDefault({ agent }) {
-  const { data, run } = useDesk()
+  const { data, run, refresh } = useDesk()
   const [choice, setChoice] = useState(() => modelDefault(data.settings, agent.id))
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -256,7 +256,8 @@ function ChannelDefault({ agent }) {
     } finally { setSaving(false) }
   }
   return <div className="s-channel-default">
-    <ModelField autoLoad agent={agent} label={agent.label + '默认'} runtime={agent.id} value={choice} disabled={saving}
+    <ModelField autoLoad agent={agent} label={agent.label + '默认'} runtime={agent.id} value={choice} disabled={saving} onCatalog={refresh}
+      onLogin={agent.id === 'cursor' && agent.can_login ? () => run('login_cursor', { stamp: agent.stamp, confirmed: true }) : undefined}
       onChange={next => { setChoice(next); setSaved(false) }}/>
     <div className="s-row">
       <small role="status">{saved ? '已保存 · ' + choiceLabel(choice, '沿用客户端配置') : '用于新分工，不改已有会话和项目分工。'}</small>
@@ -277,7 +278,7 @@ function CheckLogin({ agent }) {
   }
   return <div className="s-row">
     <button className="s-btn" disabled={busy} onClick={checkNow}>{busy ? '检查中…' : '检查登录'}</button>
-    <span role="status">{check ? receiptTime(check.at) + ' · ' + ({
+    <span role="status">{agent.catalog_denied ? '模型服务拒绝认证。请重新登录并读取模型。' : check ? receiptTime(check.at) + ' · ' + ({
       reported: '客户端报告已登录', required: '需要登录', unknown: '未能确认登录',
     })[check.state] : '只检查客户端状态，不发送任务。'}</span>
   </div>
@@ -316,7 +317,7 @@ export function Settings({ panel, setPanel }) {
       {agents.map(agent => <div key={agent.id} className="s-channel-item">
         <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
           <Status value={agent.login_needed || agent.last_failure ? 'Blocked' : agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
-          <span>{channelLabel(agent)}{agent.native_status?.can_claim && ' · 原生' + nativeLabel(agent.native_status.state)}</span><I name="down"/>
+          <span>{channelLabel(agent, !!data.partner_bridge)}</span><I name="down"/>
         </button>
         {info === agent.id && <div className="s-tip">
           <CheckLogin agent={agent}/>
@@ -327,7 +328,8 @@ export function Settings({ panel, setPanel }) {
           <p>{agent.id === 'glm' ? '只接受独立的 GLM Coding Plan 启动器，需兼容 Claude Code 的输出格式。不要填写密钥或默认 Claude 路径。' :
             agent.id === 'gemini' ? <>有 agy 时可以自动派发。仅有桌面应用时，到
               <button className="s-link" onClick={() => setPanel('local')}>本机指令</button>授权在线的 Antigravity 会话主动领取。</> :
-            agent.id === 'cursor' ? '使用 Cursor 订阅。要让晴或砚点名 Claude，请读取模型并选定实际提供的 Opus 版本。无法读取清单时请在原客户端核对登录。' :
+            agent.id === 'cursor' ? 'Cursor 命令行和编辑器的登录状态可能不同。自动派发前请读取模型并选定实际提供的 Opus 版本。也可在团队中授权桌面接单。' :
+            agent.id === 'kimi' ? '若要用现有订阅，请在 Kimi 客户端核对账号和计费，再选择标有「Kimi Code 登录配置」的模型。默认模型可能来自其他服务。' :
             agent.resumable ? '支持按执行回执续接。请填写本机命令名或绝对路径。' : '请填写本机命令名或绝对路径。'}</p>
           <div className="s-row"><input value={values[agent.setting] ?? data.settings[agent.setting] ?? ''} placeholder={agent.binary} aria-label={agent.label + '命令路径'}
             onChange={e => setValues(prev => ({ ...prev, [agent.setting]: e.target.value }))}/>

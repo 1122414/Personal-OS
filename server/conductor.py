@@ -101,6 +101,7 @@ def capability(store, requested=(), *, team=None):
         channels.append({"runtime": key, "label": _channel_label(key, team), "found": bool(path) and not agent.remote,
                          "native": bool(native and native["can_claim"]), "native_state": native["state"] if native else "",
                          "remote": agent.remote, "login_needed": health["login_needed"], "chat": health["last_chat_at"],
+                         "catalog_denied": health["catalog_denied"],
                          "last_failure": health["last_failure"], "login_check": health["login_check"],
                          "models": len(catalog.get("models", [])),
                          "model": default.get("model") or catalog.get("default") or "",
@@ -121,8 +122,14 @@ def describe(channels):
                 "stale": "最近 30 秒未联系", "polling": "最近 30 秒内主动等待过分工",
                 "offered": "有分工待领取", "claimed": "已接手，尚未回交", "reminded": "已留进度提醒",
             }[r["native_state"]]
+        elif not r["found"] and r["runtime"] == "gemini":
+            what = "未找到 agy 自动启动命令。可在 Mac 的团队中授权 Antigravity 桌面接单，由编辑器会话主动领取"
         elif not r["found"]:
             what = "未找到本机命令，请在执行通道中检查"
+        elif r.get("catalog_denied"):
+            what = "命令行读取模型清单认证失败。请运行 cursor-agent login 后重读清单，或在本机指令中授权 Cursor 桌面会话领取"
+        elif r.get("last_failure") == "storage":
+            what = "本机文件访问受限，请检查 Kimi 数据目录和临时目录。尚未确认登录状态"
         elif r["login_needed"]:
             what = "最近一次登录失效，请先在该客户端重新登录"
         else:

@@ -16,6 +16,17 @@ test('command, authentication, chat and actual delivery remain distinct', () => 
   assert.match(nativeLabel('stale'), /无联系/)
 })
 
+test('a reported login cannot hide rejected Cursor model access or an active native route', () => {
+  const refused = { id:'cursor', available:true, login_needed:true, catalog_denied:true, login_check:{ state:'reported' } }
+  assert.match(channelLabel(refused), /模型清单认证失败/)
+  assert.match(channelLabel({ id:'gemini', available:false, native_status:{ can_claim:true, state:'polling' } }), /等待分工/)
+  assert.match(channelLabel({ ...refused, native_status:{ can_claim:true, state:'claimed' } }), /已接手/)
+  assert.match(channelLabel({ id:'gemini', available:false }), /命令/)
+  assert.match(channelLabel({ id:'gemini', available:false }, true), /桌面接单/)
+  assert.match(channelLabel({ available:true, catalog_check:{count:1}, login_check:{state:'reported'} }), /已读取模型/)
+  assert.match(channelLabel({ id:'kimi', available:true, last_failure:'storage' }), /文件访问受限/)
+})
+
 test('team status is scoped and stale confirmations cannot look enabled', () => {
   const data = {
     settings: { partner_teams: { standalone: { members: ['kimi'], adaptive: true } } },

@@ -24,3 +24,7 @@ For a sandbox test, place the disposable HOME outside both the system temporary 
 ### Release verification (2026-12-22)
 
 Repeated the two isolated launches and post-exit signature check on 0.5.0 (8). Compared the packaged Python sources and built assets with the merged tree. Old readiness files can outlive a launcher. Count the active application, its child, the open database handle and the listener before diagnosing duplicate services. One application and one loopback-only database owner were observed despite multiple readiness files. See [W07](../../mission/verification.md#晴砚持续统筹与原生交接).
+
+### Fresh public builds (2026-12-26)
+
+A clean worktree reported three skips before the PDFKit and WebKit helpers existed. Build the app with [the macOS script](../../../scripts/build-macos-app.sh) and run the full suite again. Both 0.6.0 build 12 trees passed 373 Python tests and 56 frontend tests with no skips. Both signed packages passed two isolated WebView launches and strict signature checks after exit. The local app then served the expected asset from the regular data directory. Compare each bundle with its own dist folder since optional themes change the JavaScript filename.

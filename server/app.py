@@ -325,6 +325,9 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 self._json(404, {"error": "未找到接口"})
                 return
             action = route.removeprefix("/api/action/")
+            if action == "login_cursor" and (not desktop_session or not self._owner_request()):
+                self._json(403, {"error": "仅限本机桌面端发起登录"})
+                return
             if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "configure_native", "check_agent_login", "send_agent_message") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return

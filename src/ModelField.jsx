@@ -21,14 +21,28 @@ export default function ModelField({ runtime, ...props }) {
   return <Picker key={runtime + (props.agent?.stamp || '')} runtime={runtime} {...props}/>
 }
 
-function Picker({ runtime, agent, value = emptyChoice, onChange, label = '', name, disabled, compact = false, autoLoad = false }) {
+function Picker({ runtime, agent, value = emptyChoice, onChange, onLogin, onCatalog, label = '', name, disabled, compact = false, autoLoad = false }) {
   const cacheKey = runtime + ':' + (agent?.stamp || '')
   const [catalog, setCatalog] = useState(() => catalogCache.get(cacheKey) || null)
   const [manual, setManual] = useState(false)
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
   const remote = onDemand.has(runtime)
   const canList = runtime !== 'glm' && agent?.available !== false
+  function showCatalog(next, force) {
+    if (next.models?.length) catalogCache.set(cacheKey, next)
+    else if (force || next.issue === 'login') catalogCache.delete(cacheKey)
+    setCatalog(next)
+  }
+  async function signIn() {
+    if (loading || signingIn) return
+    setSigningIn(true)
+    try {
+      const result = await onLogin()
+      if (result) { showCatalog(result, true); setManual(false) }
+    } finally { setSigningIn(false) }
+  }
   useEffect(() => {
     const cached = catalogCache.get(cacheKey)
     if (!canList) return
@@ -41,15 +55,13 @@ function Picker({ runtime, agent, value = emptyChoice, onChange, label = '', nam
       .then(response => response.ok ? response.json() : null)
       .then(result => {
         if (controller.signal.aborted) return
-        const next = result || {}
-        if (next.models?.length) catalogCache.set(cacheKey, next)
-        else if (force) catalogCache.delete(cacheKey)
-        setCatalog(next)
+        showCatalog(result || {}, force)
+        if (remote && result) onCatalog?.().catch(() => {})
       })
       .catch(() => { if (!controller.signal.aborted) setCatalog({}) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [runtime, cacheKey, remote, canList, autoLoad, revision])
+  }, [runtime, cacheKey, remote, canList, autoLoad, revision, onCatalog])
 
   const { model = '', effort = '' } = value
   const { current, models, efforts } = choicesFor(runtime, value, catalog, agent)
@@ -75,11 +87,11 @@ function Picker({ runtime, agent, value = emptyChoice, onChange, label = '', nam
             <option value="">{loading && !models.length ? '正在读取模型…' : modelDefault ? '默认 · ' + modelDefault : '默认模型'}</option>
             {model && !current && <option value={model}>{model}</option>}
             {models.map(m => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}
-            {remote && canList && <option disabled={loading} value={LOAD}>{loading ? '正在读取…' : '从客户端读取模型…'}</option>}
+            {remote && canList && <option disabled={loading || signingIn} value={LOAD}>{loading ? '正在读取…' : '从客户端读取模型…'}</option>}
             <option value={CUSTOM}>输入模型 ID…</option>
           </select>}
         {manual ? <button className="model-read" type="button" onClick={() => setManual(false)} aria-label={label + '返回模型列表'}>列表</button> :
-          canList && (remote || !compact || !models.length) && <button className="model-read" type="button" disabled={disabled || loading}
+          canList && (remote || !compact || !models.length) && <button className="model-read" type="button" disabled={disabled || loading || signingIn}
             aria-label={label + (shouldRead ? '读取模型' : '刷新模型')}
             title={remote ? '向客户端重新读取可选模型（强制刷新）' : '重新读取本机模型配置'} onClick={refresh}>
             {loading ? '…' : shouldRead || !models.length ? '读取模型' : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -97,8 +109,13 @@ function Picker({ runtime, agent, value = emptyChoice, onChange, label = '', nam
       </select>
     </span>
     {name && <><input type="hidden" name={name} value={model}/><input type="hidden" name="effort" value={effort}/></>}
-    {catalog && !loading && !models.length && <small role="status">{catalog.issue === 'login'
-      ? loginHint(runtime) : '未读到模型，可输入模型 ID 或使用默认。'}</small>}
+    {onLogin && <small>
+      <button className="s-btn" type="button" disabled={disabled || loading || signingIn} onClick={signIn}>
+        {signingIn ? '等待浏览器确认…' : '重新登录 Cursor 并读取模型'}
+      </button>{' '}仅登录命令行并复查清单，不派发任务。
+    </small>}
+    {catalog && !loading && !signingIn && !models.length && <small role="status">{catalog.issue === 'login'
+      ? loginHint(runtime) : runtime === 'cursor' ? '未读到模型，暂时无法确认命令行认证。请重试或使用桌面接单。' : '未读到模型，可输入模型 ID 或使用默认。'}</small>}
     {unknown && !loading && <small role="status">此档位需要重新确认，请刷新模型或选择默认强度。</small>}
   </span>
 }
