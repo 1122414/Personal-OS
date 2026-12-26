@@ -57,3 +57,9 @@ A bare recipient such as “派 Kimi 干活” gives no deliverable. Clearing th
 A client submitted and finished a short task while both running-job samples were empty. The UI waited for the next full snapshot, making a valid submission look lost. Include a small activity marker in the authenticated lightweight poll and refresh the full snapshot on change. Preserve request ordering, avoid using a heartbeat as a change signal and deduplicate the notification by goal.
 
 The [poller](../../../src/useWorkspaceData.js) and [activity transition test](../../../tests/test_native.py) cover the signal. Verified once in an isolated browser connected to the installed stdio adapter. A short request and its result appeared after the next activity poll without a manual refresh. The adapter client and worker replies were scripted.
+
+## Dispatch scope and delayed navigation (2026-12-26)
+
+The prototype checks above do not cover the packaged [dispatch form](../../../src/desk/Dispatch.jsx). In 0.6.0 build 12, leaving for Todos and reopening New Task discarded the goal, project, mode and check. Switching projects within the form did the opposite. Set up a pair in A with an attachment, assignment and path check. Select B, change the goal and reselect pair. Intercepting the outgoing request before transport showed B's project ID with all three A fields. No task was sent. Keep drafts in memory by scope, recheck authority on restore and verify the serialized request.
+
+Hold a successful welcome send until the user starts typing to the other partner. The [chat callback](../../../src/desk/Companion.jsx) reopened the first partner. The second draft survived. A late create response also reopened a task after leaving for Todos. Check current navigation intent before redirecting as well as input ownership before clearing. Both paths reproduced once in isolated Chromium. These findings remain open.
