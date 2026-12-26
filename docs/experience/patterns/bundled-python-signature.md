@@ -28,3 +28,9 @@ Repeated the two isolated launches and post-exit signature check on 0.5.0 (8). C
 ### Fresh public builds (2026-12-26)
 
 A clean worktree reported three skips before the PDFKit and WebKit helpers existed. Build the app with [the macOS script](../../../scripts/build-macos-app.sh) and run the full suite again. Both 0.6.0 build 12 trees passed 373 Python tests and 56 frontend tests with no skips. Both signed packages passed two isolated WebView launches and strict signature checks after exit. The local app then served the expected asset from the regular data directory. Compare each bundle with its own dist folder since optional themes change the JavaScript filename.
+
+## Distinguish the desktop isolation flag from test isolation (2026-12-27)
+
+Exporting PERSONAL_OS_ISOLATED=1 to the entire test suite blocked the simulated assistant and MCP loopback route. Twelve cases in [test_assistant.py](../../../tests/test_assistant.py) failed before reaching their intended assertions. Use a temporary HOME and a minimal environment for the suite, let individual tests enable their own modes, and keep the desktop smoke test on its own data directory. A separate launch harness once read an existing but empty ready file. Poll for a valid port as [the native client](../../../desktop/PersonalOSApp.swift) does.
+
+Both builds of 0.7.0 passed all 69 frontend and 380 Python tests with the helpers in place. Strict signature verification and packaged resource comparisons succeeded on both versions. Test the actual UI using a disposable service and a WKWebView. After opening a lazily loaded form wait for the target field, then check that the real submit button is enabled and receives the hit while the notification is visible. A disabled button could pass a hit-only assertion.
