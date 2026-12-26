@@ -1,10 +1,14 @@
 import json
+import os
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from agent_fakes import FakeAgentProcess
+from server import channel_health, teams
 from server.runtime import RUNTIMES, command_stamp, execute
 from server.store import Store
 
@@ -77,6 +81,92 @@ class ChannelTests(unittest.TestCase):
                                   "question": "帮我完成这项工作，你来统筹"})
             self.assertTrue(store.get("partner_turn", result["id"])["rejected"])
             self.assertFalse(store.all("mission"))
+
+    def test_scoped_chatgpt_route_rejects_keys_and_never_exposes_status_text(self):
+        client = RUNTIMES["codex"].for_mission()
+        client.chatgpt = True
+        exe = self.root / "local-test-client"
+        for answer in ("Logged in using an API key", "account unknown", "Not logged in using ChatGPT",
+                       "Logged in using ChatGPT with API_KEY"):
+            exe.write_text(f'#!/bin/sh\ntest "$4" = status || touch sent\necho "{answer} private@example.invalid"\n')
+            exe.chmod(0o700)
+            result = execute(client, str(exe), "must stay local", self.root, self.fail, self.fail)
+            self.assertFalse(result.succeeded)
+            self.assertIn("ChatGPT", result.error)
+            self.assertNotIn("private", result.error)
+            self.assertFalse((self.root / "sent").exists())
+        cmd = client.turn_command(str(exe), self.root, exe, "retry", session="one")
+        self.assertIn("--ignore-user-config", cmd)
+        self.assertNotIn("--ignore-user-config", RUNTIMES["codex"].turn_command(str(exe), self.root, exe, "normal"))
+
+    def test_standalone_chatgpt_pins_both_leads_and_workers_without_changing_other_routes(self):
+        exe = self.root / "fixture"
+        exe.write_text(f"#!{sys.executable} -I\n" + r'''
+import json, os, sys
+assert not any(k in os.environ for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"))
+args = sys.argv[1:]
+if args[-2:] == ["login", "status"]:
+    assert args == ["-c", 'model_provider="openai"', "login", "status"]
+    print("Logged in using ChatGPT", file=sys.stderr)
+    sys.exit(0)
+assert args[0] == "exec" and "--ignore-user-config" in args
+prompt = sys.stdin.read()
+if "--ephemeral" in args:
+    assert args[args.index("-s")+1] == "read-only"
+    decision = ("write", "codex") if '"event": "start"' in prompt else ("deliver", "")
+    text = json.dumps(dict(action=decision[0], channel=decision[1], reason="测试", job="写标题"))
+else:
+    assert args[args.index("-s")+1] == "workspace-write"
+    text = "海风"
+print(json.dumps({"type":"thread.started","thread_id":"session-standalone"}))
+print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":text}}))
+print(json.dumps({"type":"turn.completed"}))
+''')
+        exe.chmod(0o700)
+        store = Store(self.root / "scoped.db")
+        self.addCleanup(store.close)
+        store.action("save_settings", {"codex_command": str(exe)})
+        params = dict(members=["codex"], confirmed=True, adaptive=True, codex_chatgpt=True)
+        project = store.action("create_project", {"name": "separate"})
+        with self.assertRaises(ValueError):
+            store.action("set_partner_team", {**params, "project_id": project["id"], "project_version": project["updated_at"]})
+        team = store.action("set_partner_team", params)["team"]
+        pool = teams.authorized_pool(None, store._settings(), team["version"])
+        self.assertTrue(pool["codex"]["chatgpt"])
+        with self.assertRaises(ValueError):
+            teams.planner_route({"runtime": "kimi"}, pool)
+        self.assertNotIn("chatgpt", teams.local_route("codex", "", store._settings()))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture", "OPENAI_BASE_URL": "fixture", "CODEX_API_KEY": "fixture"}):
+            for lead, question in (("qing", "帮我写标题，你来统筹"), ("yan", "只让 Codex 写标题")):
+                receipt = store.action("chat_partner", dict(request_id="team-verify-" + lead, partner=lead, question=question))
+                key = receipt["work_id"]
+                for _ in range(500):
+                    if key not in store._workers:
+                        break
+                    time.sleep(.02)
+                item = store.get("mission", key)
+                self.assertEqual(item["status"], "NeedsReview", item["note"])
+                self.assertEqual(item["result"], "海风")
+                self.assertTrue(item["planner_choice"]["chatgpt"])
+                self.assertEqual(item["authority"], "D" if lead == "qing" else "A")
+        runs = store.all("agent_run")
+        self.assertEqual(len(runs), 2)
+        self.assertTrue(all(r["chatgpt"] for r in runs))
+        args = ("codex", command_stamp(str(exe)), runs, [], {}, {})
+        self.assertIsNone(channel_health.snapshot(*args)["last_response_at"])
+        self.assertTrue(channel_health.snapshot(*args, chatgpt=True)["last_response_at"])
+        store.channel_checks["codex", command_stamp(str(exe)), "login"] = {"at": "9999", "state": "required"}
+        query = {"partner": "yan", "request_id": "scoped-health", "question": "你能派 Codex 干活吗？"}
+        turn = store.get("partner_turn", store.action("chat_partner", query)["id"])
+        self.assertIn("持续统筹 D · Codex (ChatGPT)", turn["answer"])
+        self.assertTrue(turn["channels"][0]["last"])
+        self.assertFalse(turn["channels"][0]["login_needed"])
+        ordinary = store.action("chat_partner", {**query, "project_id": project["id"],
+                                "project_version": project["updated_at"], "request_id": "ordinary-health"})
+        ordinary = store.get("partner_turn", ordinary["id"])
+        self.assertTrue(ordinary["channels"][0]["login_needed"])
+        self.assertFalse(ordinary["channels"][0]["last"])
+        self.assertEqual(len(store.all("agent_run")), 2)
 
     def test_gemini_uses_print_protocol_specific_conversation_and_strict_terminal_receipt(self):
         runtime = RUNTIMES["gemini"]

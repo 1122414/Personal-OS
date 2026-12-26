@@ -1284,6 +1284,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         runtime = RUNTIMES[run.get("runtime") or "codex"]
         if run.get("mission_id"):
             runtime = runtime.for_mission()
+            if run.get("chatgpt") and runtime.id == "codex":
+                runtime.chatgpt = True
 
         def started(process: Any) -> None:
             with self.lock:

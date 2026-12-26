@@ -351,14 +351,36 @@ class CodexRuntime(StructuredRuntime):
     model_flag, model_position = "-m", 2
     local_catalog = True
     resumable = True
+    chatgpt = False
+    read_only = False
+
+    @staticmethod
+    def chatgpt_environment(executable, directory):
+        """Check the CLI's own login. Never read credentials or retain its account details."""
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("OPENAI_", "AZURE_OPENAI_", "CODEX_")) or k == "CODEX_HOME"}
+        env.update(PERSONAL_OS_CHILD="1", NO_COLOR="1")
+        try:
+            result = subprocess.run([executable, "-c", 'model_provider="openai"', "login", "status"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    timeout=12, env=env, cwd=directory)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        text = _strip_ansi(result.stdout.decode("utf-8", errors="replace"))
+        if (result.returncode or login_failure(text) or re.search(r"api[ _-]?key", text, re.I)
+                or not re.search(r"\blogged in (?:using|with) chatgpt\b", text, re.I)):
+            return None
+        return env
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
-        return [executable, "exec", "--ephemeral", "--skip-git-repo-check", "-s", "workspace-write",
+        return [executable, "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only" if self.read_only else "workspace-write",
                 "-C", str(workspace), "--json", "-o", str(output), "-"]
 
     def turn_command(self, executable: str, workspace: Path, output: Path, prompt: str,
                      session: str = "", model: str = "", keep_session: bool = False, effort: str = "") -> list[str]:
         models = ["-m", model] if model else []
+        if self.chatgpt:
+            models.insert(0, "--ignore-user-config")
         if effort:
             models += ["-c", f'model_reasoning_effort="{effort}"']
         if session:
@@ -921,12 +943,17 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
         elif files and runtime.id not in attachments.IMAGE_ROUTES:
             return Outcome(False, error="当前通道暂不支持附件")
         options = {}
+        if runtime.id == "codex" and getattr(runtime, "chatgpt", False):
+            env = runtime.chatgpt_environment(executable, temp)
+            if env is None:
+                return Outcome(False, error="Codex 未确认 ChatGPT 登录，请重新登录。未发送目标，未使用其他服务。")
+            options["env"] = env
         if runtime.sandboxed:
             if not Path(SANDBOX_EXEC).is_file():
                 return Outcome(False, error=f"本机缺少 sandbox-exec，无法把 {runtime.label} 限制在工作目录内，已拒绝执行")
             scratch = Path(temp) if runtime.managed else None
             if scratch:
-                options["env"] = {**os.environ, "TMPDIR": str(scratch) + "/"}
+                options.setdefault("env", os.environ.copy())["TMPDIR"] = str(scratch) + "/"
             command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or [], scratch), *command]
         options.setdefault("env", os.environ.copy())["PERSONAL_OS_CHILD"] = "1"
         if runtime.id == "kimi" and effort:

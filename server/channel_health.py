@@ -33,9 +33,10 @@ def _time(row):
     return row.get("finished_at") or row.get("updated_at") or ""
 
 
-def snapshot(rid, signature, runs, turns, checks, grant):
+def snapshot(rid, signature, runs, turns, checks, grant, *, chatgpt=False):
     def matches(row):
         return (signature and row.get("channel_stamp") == signature and row.get("runtime") == rid
+                and bool(row.get("chatgpt")) == chatgpt
                 and row.get("status") in ("Finished", "Failed") and row.get("transport") != "mcp")
 
     jobs = [r for r in runs if matches(r)]
@@ -44,8 +45,8 @@ def snapshot(rid, signature, runs, turns, checks, grant):
     job = max((r for r in jobs if r["status"] == "Finished" and r.get("process_started_at")
                and not r.get("outside_writes")), key=_time, default={})
     chat = max((r for r in chats if r["status"] == "Finished" and r.get("answer")), key=_time, default={})
-    catalog = checks.get((rid, signature, "catalog"), {})
-    auth = checks.get((rid, signature, "login"), {})
+    catalog = {} if chatgpt else checks.get((rid, signature, "catalog"), {})
+    auth = {} if chatgpt else checks.get((rid, signature, "login"), {})
     login = latest.get("failure_reason") == "login"
     if auth.get("at", "") > _time(latest) and auth.get("state") != "unknown":
         login = auth["state"] == "required"
@@ -74,7 +75,7 @@ def availability(store, item, allowed):
         if route.get("transport") == "mcp":
             states[rid] = "native_" + grant["presence"][route["client"]]["state"]
         else:
-            info = snapshot(rid, route["stamp"], runs, turns, store.channel_checks, {})
+            info = snapshot(rid, route["stamp"], runs, turns, store.channel_checks, {}, chatgpt=route.get("chatgpt", False))
             states[rid] = ("login_required" if info["login_needed"] else "recent_failure" if info["last_failure"]
                            else "previous_delivery" if info["last_response_at"] else "unverified")
     return states

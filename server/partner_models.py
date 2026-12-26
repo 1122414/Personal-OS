@@ -97,9 +97,13 @@ def turn(codex, route, executable, cancel, rules, prompt, receive, schema=None, 
     kwargs = {k: route[k] for k in ("model", "effort") if route.get(k)}
     if files:
         kwargs["files"] = files
-    if rid == "codex":
+    if rid == "codex" and not route.get("chatgpt"):
         return codex(executable, cancel, rules, prompt, receive, *([schema] if schema else []), **kwargs)
     client = RUNTIMES[rid].for_mission()
+    if rid == "codex":
+        # exec can ignore a custom provider for this turn without changing normal app-server chats.
+        client.chatgpt = True
+        client.read_only = True
     finished = threading.Event()
 
     def watch(proc):

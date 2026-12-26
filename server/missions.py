@@ -270,21 +270,27 @@ class MissionMixin(SupervisionMixin):
                 grouping = teams.team_routes(writer, selection.get("members"), settings)
                 routes = grouping.pop("routes")
             else:
-                if "members" in selection or "team_version" in selection:
+                if "members" in selection:
                     raise ValueError("指定分工方式后再添加协作者")
                 routes = {"writer": writer}
                 if mode != "single":
                     routes["peer"] = local_route(selection.get("peer_runtime"), selection.get("peer_model"), settings,
                                                  selection.get("peer_effort"))
+            if "team_version" in selection:
+                if mode not in ("single", "team") or quick or trial or p.get("remember_routes"):
+                    raise ValueError("当前分工方式不能绑定团队")
+                pool = teams.bind_explicit(project, settings, selection["team_version"], routes)
+                grouping.update(pool=pool, team_version=selection["team_version"])
         files = p.get("attachments", ())
-        attachments.check_routes(files, grouping.get("pool", routes).values())
+        attachments.check_routes(files, (grouping["pool"] if mode in ("supervised", "smart") else routes).values())
         planning = {}
         planner = None
         if mode in ("auto", "smart", "supervised"):
             choice = partner_models.resolve(settings, lead, selection, "planner_")
+            choice = teams.planner_route(choice, grouping.get("pool", {}))
             planner = partner_models.command(self, choice)
             attachments.check_routes(files, [choice])
-            if mode == "supervised" or choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
+            if mode == "supervised" or choice.get("chatgpt") or choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
                 planning["planner_choice"] = choice
         planner_stamp = command_stamp(planner)
         route_signature = fingerprint({"routes": routes, "planner": planner_stamp, **planning,
@@ -395,6 +401,7 @@ class MissionMixin(SupervisionMixin):
                 self._check_team(item)
                 self.partner_bridge.verify_routes(lead)
             route = partner_models.resolve(self._settings(), lead, {})
+            route = teams.planner_route(route, item["pool"])
             item.update(planner_choice=route, planner_stamp=command_stamp(partner_models.command(self, route)))
         handoff = {"at": stamp(), "from": item["lead"], "to": lead, "revision": item["revision"],
                    "note": item["note"], "sessions": item["sessions"], "status": item["status"]}
@@ -442,7 +449,8 @@ class MissionMixin(SupervisionMixin):
         updates = {"text": text, "at": stamp()}
         entries = pending.get("attachments", [])
         if files := p.get("attachments"):
-            attachments.check_routes(files, item.get("pool", item["routes"]).values())
+            recipients = item["pool"] if item["mode"] in ("smart", "supervised") else item["routes"]
+            attachments.check_routes(files, recipients.values())
             entries = [*entries, *attachments.save_files(self, item["id"], files)]
         if entries:
             if len(entries) > attachments.MAX_FILES or sum(f["size"] for f in entries) > attachments.MAX_BYTES:
@@ -670,6 +678,7 @@ class MissionMixin(SupervisionMixin):
             run = self._launch_agent(task, runtime, route["model"], route["executable"], workspace, message,
                                      prompt, session=session, effort=route.get("effort", ""),
                                      extra={"mission_id": key, "revision": item["revision"],
+                                     **({"chatgpt": True} if route.get("chatgpt") else {}),
                                      **({"attachments": inputs} if inputs else {}),
                                      "role": role, "lead": lead, "step": label, "order": item["calls"]})
             return run["id"]
