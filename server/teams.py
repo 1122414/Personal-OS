@@ -31,27 +31,54 @@ def team_stamp(project, routes):
     return fingerprint({"project": scope(project), "path": (project or {}).get("workspace_path"), "routes": routes})
 
 
-def pool_for(project, settings, members, *, adaptive=False):
+def pool_for(project, settings, members, *, adaptive=False, codex_chatgpt=False):
     minimum = 1 if adaptive else 2
     if (not isinstance(members, list) or not minimum <= len(members) <= MAX_MEMBERS
             or not all(isinstance(x, str) for x in members) or len(set(members)) != len(members)):
         raise ValueError("请选择一到六条不同的本机通道" if adaptive else "请选择两到六条不同的本机通道")
     if "claude" in members:
         raise ValueError("独立 Claude Code 不参与自动分工。请使用 Cursor 并选择对应模型。")
+    if type(codex_chatgpt) is not bool or codex_chatgpt and (project or not adaptive or "codex" not in members):
+        raise ValueError("ChatGPT 登录选项只适用于不关联项目且含 Codex 的持续统筹团队")
     routes = {}
     for rid in members:
         choice = settings.get("model_defaults", {}).get(rid, {})
         routes[rid] = local_route(rid, choice.get("model"), settings, choice.get("effort"))
+    if codex_chatgpt:
+        routes["codex"]["chatgpt"] = True
     return routes
+
+
+def planner_route(choice, pool):
+    if not pool.get("codex", {}).get("chatgpt"):
+        return choice
+    if choice["runtime"] not in pool:
+        raise ValueError("当前负责人使用的通道不在已确认的独立团队内，请重新选择统筹通道")
+    return {**choice, "chatgpt": True} if choice["runtime"] == "codex" else choice
 
 
 def authorized_pool(project, settings, version):
     entry = settings.get("partner_teams", {}).get(scope(project))
     if not entry or entry["version"] != version:
         raise ValueError("自动分工范围已变更，请核对后重新派发")
-    pool = pool_for(project, settings, entry["members"], adaptive=entry.get("adaptive") is True)
+    pool = pool_for(project, settings, entry["members"], adaptive=entry.get("adaptive") is True,
+                    codex_chatgpt=entry.get("codex_chatgpt", False))
     if team_stamp(project, pool) != entry["signature"]:
         raise ValueError("通道、默认模型或项目目录有变化，请在执行通道里重新确认自动分工范围")
+    return pool
+
+
+def bind_explicit(project, settings, version, routes):
+    """A named model fixes the role, but still uses the confirmed team's provider."""
+    pool = authorized_pool(project, settings, version)
+    if not settings["partner_teams"][scope(project)].get("adaptive"):
+        raise ValueError("请先确认允许持续统筹")
+    for route in routes.values():
+        allowed = pool.get(route["runtime"])
+        if not allowed or any(allowed[k] != route[k] for k in ("executable", "stamp")):
+            raise ValueError("指定的模型通道不在已确认的团队内")
+        if allowed.get("chatgpt"):
+            route["chatgpt"] = True
     return pool
 
 
@@ -82,8 +109,10 @@ def set_team(store, p):
     if members == []:
         teams.pop(key, None)
     else:
-        routes = pool_for(project, store._settings(), members, adaptive=p.get("adaptive") is True)
+        routes = pool_for(project, store._settings(), members, adaptive=p.get("adaptive") is True,
+                          codex_chatgpt=p.get("codex_chatgpt", False))
         teams[key] = {"version": identifier(), "members": members, "signature": team_stamp(project, routes),
+                      **({"codex_chatgpt": True} if p.get("codex_chatgpt") else {}),
                       "adaptive": p.get("adaptive") is True, "at": stamp()}
     store.put("settings", {**settings, "partner_teams": teams})
     return {"project_id": p.get("project_id"), "team": teams.get(key)}

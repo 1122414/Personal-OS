@@ -74,9 +74,14 @@ def assignees(text):
     return names
 
 
-def capability(store, requested=()):
+def _channel_label(key, team):
+    return "Codex (ChatGPT)" if key == "codex" and team.get("codex_chatgpt") else RUNTIMES[key].label
+
+
+def capability(store, requested=(), *, team=None):
     """No executable probes or credential export. A prior receipt is not a live login check."""
     settings = store._settings()
+    team = team or {}
     runs = store.all("agent_run")
     turns = [t for t in store.all("partner_turn") if not t.get("action")]
     bridge = getattr(store, "partner_bridge", None)
@@ -88,11 +93,12 @@ def capability(store, requested=()):
             continue
         path = agent.command_path(settings)
         signature = command_stamp(path)
-        health = channel_health.snapshot(key, signature, runs, turns, store.channel_checks, grant)
+        scoped = key == "codex" and team.get("codex_chatgpt") is True
+        health = channel_health.snapshot(key, signature, runs, turns, store.channel_checks, grant, chatgpt=scoped)
         native = health["native_status"]
-        catalog = discover_models(agent, "") if path and agent.local_catalog else {}
+        catalog = discover_models(agent, "") if path and agent.local_catalog and not scoped else {}
         default = settings.get("model_defaults", {}).get(key, {})
-        channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote,
+        channels.append({"runtime": key, "label": _channel_label(key, team), "found": bool(path) and not agent.remote,
                          "native": bool(native and native["can_claim"]), "native_state": native["state"] if native else "",
                          "remote": agent.remote, "login_needed": health["login_needed"], "chat": health["last_chat_at"],
                          "last_failure": health["last_failure"], "login_check": health["login_check"],
@@ -179,6 +185,7 @@ def classify(question):
     actors = assignees(text)
     wants = bool((order and (actors or re.match(r"\s*(?:伙伴|团队|智能体|agent)", text[order.end():], re.I)))
                  or _GOAL.match(text) or _WAKE.match(text)
+                 or re.fullmatch(r"(?:请)?(?:帮我|替我|给我)(?:写|做|算|计算|分析).+[,。;]\s*(?:你来|由你|你负责)统筹", clean)
                  or (_MODE.match(_owner_line(question)) and re.match(r"^(?:请|帮我|替我|现在)*把.{1,60}(?:改成|改为|修好|整理成|做成)", text))
                  or actors and (re.match(r"^(?:delegate to |ask |assign to |have |let |use )", text, re.I)
                                  or TOOL.match(text) and _ROLE.match(text[TOOL.match(text).end():])))
@@ -437,7 +444,7 @@ def supervision_order(question, names, team, p):
     if only:
         if len(names) != 1:
             raise ValueError("只允许一个执行者时不能同时指定其他人")
-        if initial == "write" and not forced:
+        if initial == "write" and not forced and not adaptive:
             return None
     if not (adaptive or condition or sequence or delegated or main or only or forced):
         return None
@@ -567,6 +574,10 @@ def work_order(store, p, question, key, files):
     if (specific := explicit_models(question, names)) is not None:
         if use_native:
             raise ValueError("原生会话由客户端选择模型，不能通过本机指令更换。")
+        if team and team.get("adaptive"):
+            if specific["runtime"] not in team["members"]:
+                raise ValueError("点名的执行者不在当前统筹范围。请先核对执行通道。")
+            specific["team_version"] = team["version"]
         return {**base, **specific}
     cursor = bridge.routes.get("cursor", {}) if use_native else store._settings().get("model_defaults", {}).get("cursor", {})
     check_cursor_request(question, names, cursor)
@@ -638,16 +649,16 @@ def execute(store, p, question, key, files, subject, action):
                            f"已核对的对照试验有 {t['accepted']} 项，未通过或停止的有 {t['rejected']} 项。\n\n"
                            + report["recommendation"]), "audit": True}
     if action == "capabilities":
-        channels = capability(store, names)
         from . import teams
         settings = store._settings()
         project = _selected_project(store, p)
         scope = teams.scope(project)
         team = settings.get("partner_teams", {}).get(scope)
+        channels = capability(store, names, team=team)
         summary = "当前范围未开启自动分工。可直接点名，或在「执行通道」保存团队。"
         if team:
             status = teams.scope_status(settings, [project] if project else [])[scope]
-            labels = "、".join(RUNTIMES[rid].label for rid in team["members"] if rid in RUNTIMES)
+            labels = "、".join(_channel_label(rid, team) for rid in team["members"] if rid in RUNTIMES)
             summary = (("持续统筹 D" if team.get("adaptive") else "一次分工") + " · " + labels
                        if status["valid"] else "分工待确认 · " + status["reason"])
         return {"answer": summary + "\n\n" + describe(channels), "channels": channels}

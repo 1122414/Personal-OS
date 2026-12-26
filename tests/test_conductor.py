@@ -60,6 +60,9 @@ class Intents(unittest.TestCase):
                     self.assertEqual(classify(text), action)
 
     def test_private_discussion_is_not_a_command(self):
+        self.assertEqual(classify("帮我写标题，你来统筹"), "dispatch")
+        for query in ("帮我写标题，你来统筹吗？", "如果帮我写标题，你来统筹", "帮我写标题，先别执行，你来统筹"):
+            self.assertNotEqual(classify(query), "dispatch")
         for text in ["如果让 Kimi 来做，效果怎样", "请问 Kimi 怎么用", "能不能派 Kimi 研究最近的独立游戏",
                      "先别派 Kimi", "只是讨论，叫停 Kimi", "我没让你叫停", "帮我做一份方案，先不要执行",
                      "“让 Kimi 写个程序”这句话怎么翻译", "帮我研究 ‘让 kimi 修 bug’", "比如让 Kimi 做",
@@ -203,6 +206,13 @@ class ConductorTests(unittest.TestCase):
         self.assertIn("未开启自动分工", reply["answer"])
         self.assertFalse(self.store.all("mission"))
         self.assertFalse(self.chat_prompts)
+
+    def test_only_cannot_skip_the_active_team(self):
+        self.store.action("set_partner_team", {"confirmed": True, "members": ["codex"], "adaptive": True})
+        rejected = self.send("只让 Kimi 写一封信")
+        self.assertTrue(rejected.get("rejected"), rejected["answer"])
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.clients["kimi"].invocations)
 
     def test_chat_memory_and_files_never_trigger_or_leak_into_delegation(self):
         self.send("让 Kimi 研究一份私人材料", dialog_mode="talk")
@@ -412,6 +422,28 @@ class ConductorTests(unittest.TestCase):
         self.assertIn("登录失效", self.send("你能派 Kimi 干活吗？")["answer"])
         self.assertNotIn(message, self.store.all("agent_run")[0]["error"])
         self.assertTrue(next(a for a in self.store.state()["runtime"]["agents"] if a["id"] == "kimi")["login_needed"])
+
+    def test_model_names_keep_the_team_scope_for_writing_and_review(self):
+        self.clients["codex"].model_flag = self.clients["cursor"].model_flag = "-m"
+        login = self.enterContext(patch.object(self.clients["codex"], "chatgpt_environment", create=True, return_value={}))
+        team = self.store.action("set_partner_team", {"confirmed": True, "members": ["codex"],
+                                                      "adaptive": True, "codex_chatgpt": True})["team"]
+        rejected = self.send("让 Cursor(writer-1) 写一段介绍")
+        self.assertTrue(rejected.get("rejected"), rejected["answer"])
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.clients["cursor"].invocations)
+        for text, count in [("只让 Codex(writer-1) 写一段介绍", 1),
+                            ("请 Codex（writer-1）写三行内容，由 Codex（review-2）独立复核。", 2)]:
+            item = self.wait(self.send(text)["work_id"])
+            self.assertEqual(item["status"], "NeedsReview", item["note"])
+            self.assertEqual(item["team_version"], team["version"])
+            self.assertEqual(len(item["routes"]), count)
+            self.assertTrue(all(r.get("chatgpt") for r in item["routes"].values()))
+        self.assertEqual(self.clients["codex"].choices, [("writer-1", ""), ("writer-1", ""), ("review-2", "")])
+        self.assertEqual(login.call_count, 3)
+        self.store.action("set_partner_team", {"confirmed": True, "members": [], "version": team["version"]})
+        with self.assertRaisesRegex(ValueError, "范围已变更"):
+            self.store._check_team(item)
 
     def test_two_explicit_models_one_channel(self):
         agent = self.clients["codex"]

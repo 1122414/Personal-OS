@@ -8,6 +8,8 @@ function TeamScope({ agents, project, saved, done }) {
   const summary = teamSummary(data, project?.id)
   const [members, setMembers] = useState(saved?.members || [])
   const [adaptive, setAdaptive] = useState(saved?.adaptive ?? true)
+  const [chatgpt, setChatgpt] = useState(saved?.codex_chatgpt ?? false)
+  const canUseChatGPT = !project && adaptive && members.includes('codex')
   const [busy, setBusy] = useState(false)
   const available = members.length >= (adaptive ? 1 : 2) && members.every(id => agents.some(a => a.id === id && a.available))
   async function apply(next) {
@@ -15,6 +17,7 @@ function TeamScope({ agents, project, saved, done }) {
     setBusy(true)
     try {
       const result = await run('set_partner_team', { members: next, adaptive, version: saved?.version, confirmed: true,
+        codex_chatgpt: canUseChatGPT && chatgpt && next.length > 0,
         project_id: project?.id, project_version: project?.updated_at })
       if (result) done?.()
     } finally { setBusy(false) }
@@ -30,11 +33,14 @@ function TeamScope({ agents, project, saved, done }) {
         <input type="checkbox" checked={members.includes(a.id)} disabled={busy ||
           (!members.includes(a.id) && (!a.available || members.length >= 6))}
           onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
-        <span><b>{a.label}</b><small>{channelLabel(a)}</small></span>
+        <span><b>{a.label}</b><small>{a.id === 'codex' && canUseChatGPT && chatgpt ? '执行前核对 ChatGPT 登录' : channelLabel(a)}</small></span>
         <small className="s-team-model">{choiceLabel(data.settings.model_defaults?.[a.id], '通道默认')}</small></label>)}
     </div>
+    {canUseChatGPT && <label className="s-remember"><input type="checkbox" checked={chatgpt} disabled={busy}
+      onChange={e => setChatgpt(e.target.checked)}/><span>Codex 仅使用 ChatGPT 登录
+      <small>独立团队的统筹和执行会跳过 Codex 用户配置。无法确认登录时停止。普通私聊和项目设置不受影响。</small></span></label>}
     {members.length < 2 && <p className="s-muted">{adaptive ? '只选一个通道时，无法换人或跨通道复核。' : '一次分工至少需要两个通道。'}</p>}
-    <div className="s-row">
+    <div className="s-row s-team-actions">
       <button className="s-btn primary" disabled={!available || busy} onClick={() => apply(members)}>{saved ? '重新确认范围' : '启用自动分工'}</button>
       {saved ? <button className="s-link" disabled={busy} onClick={() => apply([])}>关闭自动分工</button> :
         <small>当前未启用</small>}

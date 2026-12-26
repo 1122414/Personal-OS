@@ -30,6 +30,15 @@ test('team status is scoped and stale confirmations cannot look enabled', () => 
   assert.equal(teamSummary(data).reason, 'changed')
 })
 
+test('standalone ChatGPT selection is visible and separate from normal channel login', () => {
+  const data = {
+    settings: { partner_teams: { standalone: { members: ['codex'], adaptive: true, codex_chatgpt: true } } },
+    runtime: { agents: [{ id: 'codex', label: 'Codex', login_needed: true }], teams: { standalone: { valid: true } } },
+  }
+  assert.equal(teamSummary(data).label, '统筹 D · Codex (ChatGPT)')
+  assert.equal(teamSummary(data, 'separate').ready, false)
+})
+
 test('a reminder is never displayed as a completed delivery or an extra launch', () => {
   const run = { status: 'Running', reminder_at: 'now' }
   assert.match(watchLabel(run), /未重复派发/)

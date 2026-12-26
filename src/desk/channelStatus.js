@@ -21,9 +21,10 @@ export function teamSummary(data, projectId) {
   const team = data.settings.partner_teams?.[key]
   if (!team) return { label: '设置团队', ready: false }
   const status = data.runtime.teams?.[key]
-  const names = team.members.map(id => data.runtime.agents.find(a => a.id === id)?.label || id).join('、')
+  const names = team.members.map(id => id === 'codex' && team.codex_chatgpt ? 'Codex (ChatGPT)' :
+    data.runtime.agents.find(a => a.id === id)?.label || id).join('、')
   if (!status?.valid) return { label: '团队待确认', reason: status?.reason, names, ready: false }
-  const blocked = data.runtime.agents.some(a => team.members.includes(a.id) && a.login_needed)
+  const blocked = data.runtime.agents.some(a => team.members.includes(a.id) && a.login_needed && !(a.id === 'codex' && team.codex_chatgpt))
   return { label: (team.adaptive ? '统筹 D' : '一次分工') + ' · ' + (blocked ? '检查登录' : names),
     names, ready: true, blocked }
 }
