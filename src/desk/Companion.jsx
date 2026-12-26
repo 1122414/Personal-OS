@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { TeamSheet } from './Team'
+import { WorkflowPicker } from './Workflows'
 import { desktopSummary, teamSummary } from './channelStatus'
 import ConversationWork from './ConversationWork'
 import Markdown from '../Markdown'
@@ -7,7 +8,7 @@ import { PartnerModel, partnerDefault } from './PartnerModel'
 import { choiceLabel } from '../modelChoice'
 import { FileList, useFileInput } from './Attachments'
 import { fileFields, fileMessage } from './fileInputs'
-import { labels, people, routeLabel, short, time } from './layout'
+import { goalTitle, labels, people, routeLabel, short, time } from './layout'
 import { Editor, I, Portrait, ProjectPicker, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
 
 function useConversation(who) {
@@ -145,7 +146,10 @@ export default function Companion() {
     observer.observe(node.querySelector('.s-talk'))
     return () => observer.disconnect()
   }, [who, discussion, thread])
-  const prepare = () => start({ lead: who, chatKey: draft.request || who, project: draft.mode === 'talk' || council ? '' : draft.projectId, goal: draft.text.trim(), files: draft.files,
+  const canDispatch = !council && !discussion && !draft.target && draft.mode !== 'talk'
+  const selectedFlow = canDispatch ? draft.workflow : undefined
+  const prepare = () => start({ lead: who, chatKey: draft.request || who, project: canDispatch ? draft.projectId : '',
+    goal: draft.text.slice(selectedFlow?.prefix.length || 0).trim(), files: draft.files, workflowId: selectedFlow?.id,
     planner: choice, onDispatched: draft.sent })
   const picker = <div className="s-chat-picker">
     <select className="s-chat-mode" aria-label="对话方式" value={draft.mode} disabled={sending || !!draft.target}
@@ -157,16 +161,25 @@ export default function Companion() {
     <PartnerModel compact label="私聊" value={choice} change={draft.choose} disabled={sending}/>
     {hasOverride && <button className="s-link" onClick={() => draft.choose(null)}>恢复默认</button>}
   </div>
-  const projectPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
+  const projectPicker = canDispatch &&
     <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
-  const teamPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
+  const flowPicker = canDispatch && <WorkflowPicker projectId={draft.projectId} who={who} current={selectedFlow?.id}
+    disabled={sending} select={flow => {
+      draft.applyWorkflow(flow)
+      requestAnimationFrame(() => {
+        const area = document.querySelector('.s-chat-foot textarea, .s-welcome textarea')
+        area?.focus()
+        area?.setSelectionRange(area.value.length, area.value.length)
+      })
+    }}/>
+  const teamPicker = canDispatch &&
     <button type="button" className={'s-link s-team-trigger' + (team.reason || team.blocked ? ' danger' : '')}
       onClick={() => setEditingTeam(true)} title={[desktop?.title, team.reason || team.label].filter(Boolean).join(' ')}
       aria-label={'选择团队 · ' + (desktop?.label || team.label)}>{desktop?.label || team.label}</button>
   const hint = council ? '两人独立回答后汇总 · 3 次调用 · 只共享本条与附件 · 另一通道 ' + (routes.find(a => a.id === colleague.runtime)?.label || colleague.runtime) : draft.mode === 'talk' ? '只与' + person.name + '对话，不派发任务' : draft.mode === 'delegate' ?
     '将本条消息和附件交给执行者' : '明确委派时共享本条消息和附件，私聊记录不会转发'
   function bind(item) {
-    draft.bind({ id: item.id, version: item.version, title: short(item.goal, 30) })
+    draft.bind({ id: item.id, version: item.version, title: goalTitle(item.goal, 30) })
     requestAnimationFrame(() => document.querySelector('.s-chat-foot textarea')?.focus())
   }
   async function send(text, request) {
@@ -175,7 +188,8 @@ export default function Companion() {
     const stillHere = navigation.capture()
     try {
       const result = await run('chat_partner', { partner: who, question: text, request_id: request, partner_runtime: choice.runtime, model: choice.model, effort: choice.effort, ...fileFields(draft.files),
-        dialog_mode: draft.mode, ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } :
+        dialog_mode: draft.mode, workflow_id: selectedFlow?.id,
+        ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } :
           target ? { work_id: target.id, work_version: draft.target.version } :
             draft.projectId && !council && draft.mode !== 'talk' ? { project_id: draft.projectId, project_version: project?.updated_at } : {}) })
       if (!result) return false
@@ -198,6 +212,7 @@ export default function Companion() {
         })
         return false
       }
+      if (result.keep_draft) draft.retry()
       return !result.keep_draft
     } finally { sendingRef.current = false; setSending(false) }
   }
@@ -278,7 +293,7 @@ export default function Companion() {
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : message && !draft.target ?
             <button className="s-link" onClick={prepare}>自己指定分工</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
-        <div className="s-chat-scope">{projectPicker}{teamPicker}<small>{hint}</small></div>
+        <div className="s-chat-scope">{projectPicker}{teamPicker}{flowPicker}<small>{hint}</small></div>
         <Editor draft={draft} maxLength={draft.target || discussion ? 4000 : 6000}
           placeholder={draft.mode === 'talk' ? '只发给' + person.name : draft.target ? '写下要补充的要求…' :
             draft.mode === 'delegate' ? '告诉' + person.name + '要做什么…' : '直接说目标，或问' + person.name + '进展如何…'}
@@ -301,7 +316,7 @@ export default function Companion() {
         {picker}
         <div className="s-row">{offer}
           {upload.picker}
-          {projectPicker}{teamPicker}
+          {projectPicker}{teamPicker}{flowPicker}
           <span className="s-spacer"/>
           <button className="s-btn primary" disabled={upload.blocked || sending || (busy && !turns.length)} onClick={async () => {
             if (!message || busy) return go('dialog', { who })

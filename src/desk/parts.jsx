@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { people, requestId } from './layout'
-import { chatScope, selectChatProject } from './dispatchDraft'
+import { bindChatTarget, chatScope, selectChatProject } from './dispatchDraft'
+import { workflowPrefix } from './workflowRoutes'
 import { useFileInput } from './Attachments'
 import { fileMessage } from './fileInputs'
 
@@ -106,17 +107,35 @@ export function useDraft(owner) {
     const key = requestId()
     setDrafts(items => {
       const starter = items[id]?.starter
-      return { ...items, [id]: { ...items[id], text, id: key, starter: starter && text.startsWith(starter) ? starter : undefined } }
+      const flow = items[id]?.workflow
+      return { ...items, [id]: { ...items[id], text, id: key, starter: starter && text.startsWith(starter) ? starter : undefined,
+        workflow: flow && text.startsWith(flow.prefix) ? flow : undefined } }
+    })
+  }
+  function applyWorkflow(row) {
+    const key = requestId()
+    setDrafts(items => {
+      const old = items[id] || {}
+      const prefix = row ? workflowPrefix(row) : ''
+      const text = (old.text || '').slice(old.workflow?.prefix.length || 0)
+      return { ...items, [id]: { ...old, text: prefix + text, id: key, starter: undefined,
+        workflow: row ? { id: row.id, prefix } : undefined } }
     })
   }
   function suggest(starter) {
     const key = requestId()
     setDrafts(items => items[id] !== item ? items :
-      { ...items, [id]: { ...item, id: key, text: starter, starter } })
+      { ...items, [id]: { ...item, id: key, text: starter, starter, workflow: undefined } })
+  }
+  // A rejected turn is recorded. Retrying it after a new authorization needs a fresh key.
+  // Transport failures keep their key so that an uncertain reply cannot duplicate real work.
+  function retry() {
+    const key = requestId()
+    setDrafts(items => items[id] === item ? { ...items, [id]: { ...item, id: key } } : items)
   }
   function bind(target) {
     const key = requestId()
-    setDrafts(items => ({ ...items, [id]: { ...items[id], target, id: key, mode: target ? 'delegate' : 'auto', projectId: '' } }))
+    setDrafts(items => bindChatTarget(items, owner, target, key))
   }
   function setMode(mode) {
     const key = requestId()
@@ -138,14 +157,17 @@ export function useDraft(owner) {
     setDrafts(items => {
       if (items[id] !== item) return items
       const next = { ...items }
-      if (id !== owner && chatScope(items, owner) === id) next['selection:' + owner] = ''
+      if (id !== owner && chatScope(items, owner) === id) {
+        if (item?.target) delete next['target:' + owner]
+        else next['selection:' + owner] = ''
+      }
       if (item?.mode === 'talk') next[id] = { mode: 'talk', projectId: item.projectId }
       else delete next[id]
       return next
     })
   }
   return { text: item?.text || '', starter: item?.starter, suggest, request: item?.id, mode: item?.mode || 'auto', setMode, target: item?.target, bind, choice: item?.choice, choose, edit, sent,
-    projectId: item?.projectId || '', assignProject, files: item?.files || [], attach }
+    projectId: item?.projectId || '', assignProject, workflow: item?.workflow, applyWorkflow, retry, files: item?.files || [], attach }
 }
 
 export function Editor({ draft, placeholder, onSend, disabled, stop, extra, supportsFiles = true, maxLength = 4000 }) {

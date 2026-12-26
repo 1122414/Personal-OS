@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from . import channel_health
+from . import channel_health, workflows
 from .runtime import RUNTIMES, command_stamp, discover_models, model_choice
 
 ALIASES = {
@@ -176,6 +176,12 @@ def classify(question):
     guarded = text[:conditional.start()] + text[conditional.end():] if conditional and _ORDER.match(text) else text
     denied = bool(_NEGATIVE.search(guarded))
     asking = bool(_QUESTION.search(text))
+    flow = workflows.command(_owner_line(question))
+    if flow:
+        goal = flow[1]
+        if not goal or denied or asking or _QUESTION.search(goal) or _SENSITIVE.search(goal) or _QUOTE.search(goal):
+            return "propose"
+        return "dispatch"
     if _TODO_LIST.fullmatch(clean):
         return "list_todos"
     todo = _TODO.fullmatch(clean)
@@ -545,6 +551,23 @@ def work_order(store, p, question, key, files):
     names = assignees(question)
     project = _selected_project(store, p)
     base = {"goal": question, "lead": p["partner"], "request_id": "chat-" + key[-64:]}
+    flow = workflows.command(_LEAD.sub("", question.strip()).strip())
+    if flow or p.get("workflow_id"):
+        if not flow or classify(question) != "dispatch":
+            raise ValueError("请核对流程名和本次具体目标，没有派发。")
+        name, goal = flow
+        entry = workflows.resolve(store._settings(), (project or {}).get("id"), p["partner"],
+                                  name=name, key=p.get("workflow_id"))
+        if assignees(goal) or _MODE.match(_owner_line(goal)) or re.match(r"^(?:请|帮我|现在|你来)*接管", goal):
+            raise ValueError("流程已有固定分工。若要改派或接管，请另行指定新任务。")
+        base.update(goal=goal, workflow_id=entry["id"], checks=written_checks(goal))
+        if project:
+            base.update(project_id=project["id"], expected_workspace=project.get("workspace_path"))
+        else:
+            base["standalone"] = True
+        if files:
+            base["attachments"] = files
+        return base
     if re.match(r"^(?:请|帮我|现在|你来)*接管", _owner_text(question)):
         if not project or not project.get("workspace_path") or project.get("empty_start"):
             raise ValueError("请先选择要接管的项目。本次只会复制已跟踪的工作区文件。")
@@ -682,6 +705,8 @@ def execute(store, p, question, key, files, subject, action):
             raise ValueError("这段对话已关联一个任务。请直接说“补充：…”继续，或回到首页发起新任务。")
         payload = work_order(store, p, question, key, files)
         mission = store.create_mission(payload)
+        if mission.get("workflow_name"):
+            return {"work_id": mission["id"], "answer": f"已按「{mission['workflow_name']}」流程接收。结果和需要你决定的事会回到这里。"}
         label = "、".join(dict.fromkeys(RUNTIMES[r["runtime"]].label for r in mission["routes"].values()))
         if mission["mode"] == "supervised":
             return {"work_id": mission["id"], "answer": "已接收。每次收到结果后，我会根据证据决定下一步。"}

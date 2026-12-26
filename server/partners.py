@@ -170,7 +170,10 @@ class PartnerMixin:
         mode = p.get("dialog_mode", "auto")
         if mode not in ("auto", "talk", "delegate", "council"):
             raise ValueError("未知对话方式")
-        scope = {k: p.get(k) for k in ("project_id", "project_version", "work_id", "work_version") if p.get(k) is not None}
+        scope = {k: p.get(k) for k in ("project_id", "project_version", "work_id", "work_version", "workflow_id") if p.get(k) is not None}
+        if "workflow_id" in scope and (not isinstance(scope["workflow_id"], str) or not scope["workflow_id"]
+                                       or mode not in ("auto", "delegate") or subject_id or scope.get("work_id")):
+            raise ValueError("请在独立对话中选择有效的协作流程")
         if any(not isinstance(k, str) or not k or len(k) > 150
                for k in [subject_id, scope.get("project_id"), scope.get("work_id")] if k is not None):
             raise ValueError("无效的关联记录")
@@ -226,6 +229,8 @@ class PartnerMixin:
                       "clarify" if conductor.classify(effective) == "clarify" else "dispatch")
         if action == "dispatch" and scope.get("work_id"):
             raise ValueError("这条消息已绑定现有任务，请选择追加要求或取消关联")
+        if "workflow_id" in scope and action not in ("dispatch", "propose"):
+            raise ValueError("流程指令已变化，请重新选择流程后再发送")
         if action != "chat":
             try:
                 with self.atomic():

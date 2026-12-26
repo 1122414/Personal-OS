@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import attachments, channel_health, native_work, partner_models, teams
+from . import attachments, channel_health, native_work, partner_models, teams, workflows
 from .teams import local_route
 from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
@@ -23,7 +23,7 @@ from .runtime import RUNTIMES, can_resume, command_stamp
 
 MISSION_KINDS = ("mission", "mission_base", "mission_receipt")
 MISSION_ACTIONS = ("create_mission", "handoff_mission", "control_mission", "continue_mission", "accept_mission",
-                   "clear_dispatch_profile", "set_partner_team")
+                   "clear_dispatch_profile", "set_partner_team", "save_workflow", "remove_workflow")
 ACTIVE = {"Preparing", "Planning", "Running", "Verifying", "Paused"}
 FINISHED = {"Canceled", "Accepted"}
 MAX_ATTEMPTS = 2
@@ -161,6 +161,12 @@ class MissionMixin(SupervisionMixin):
     def set_partner_team(self, p):
         return teams.set_team(self, p)
 
+    def save_workflow(self, p):
+        return workflows.save(self, p)
+
+    def remove_workflow(self, p):
+        return workflows.remove(self, p)
+
     def clear_dispatch_profile(self, p):
         project = self._existing("project", p)
         profile = project.get("dispatch_profile")
@@ -195,6 +201,9 @@ class MissionMixin(SupervisionMixin):
             raise ValueError("项目路径或状态已改变，请核对目标归属")
 
     def create_mission(self, p, *, trial=None):
+        if "workflow_id" in p and (trial or not isinstance(p["workflow_id"], str) or not p["workflow_id"]
+                                   or set(p) - workflows.REQUEST_FIELDS):
+            raise ValueError("流程不接收旧授权、额外会话或分工覆盖，请另行指定任务")
         key = request_key("mission", p.get("request_id"))
         existing = self.get("mission", key)
         if existing:
@@ -226,6 +235,11 @@ class MissionMixin(SupervisionMixin):
         lead = partner_id(p.get("lead", settings["partner_lead"]))
         project_id = project["id"] if project else None
         source = self._project_source(project) if project else None
+        workflow = None
+        request_digest = self._request_digest(p)
+        if "workflow_id" in p:
+            workflow = workflows.resolve(settings, project_id, lead, key=p["workflow_id"])
+            p = {**p, **workflows.expand(self, workflow, settings)}
         if "expected_workspace" in p and project.get("workspace_path") != p["expected_workspace"]:
             raise ValueError("项目工作目录已变化，请核对后再派发")
         scope = takeover_files(p)
@@ -343,7 +357,7 @@ class MissionMixin(SupervisionMixin):
             if links or trial or todo_id:
                 raise ValueError("目标只能关联一个来源")
             links[field] = self._existing(kind, {"id": p[field]})["id"]
-        mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project_id, **links,
+        mission = {"id": key, "request_digest": request_digest, "project_id": project_id, **links,
                    "project_name": project["name"] if project else "不关联项目", "standalone": project is None,
                    "source": source, **scope, "goal": goal, "constraints": constraints,
                    "decisions": decisions, "references": references, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,
@@ -352,6 +366,8 @@ class MissionMixin(SupervisionMixin):
                    "paused": False, "calls": 0, "repairs": 0, "evidence": None, "result": "", "base_sha": None,
                    "planner_stamp": planner_stamp, **planning, **grouping, "profile_version": quick,
                    "policy": "local-v1", "work_path": str(self._candidate({"id": key}))}
+        if workflow:
+            workflows.verify(workflow, mission)
         if trial:
             parent, comparison = trial
             baseline_writer = parent["routes"]["writer"]

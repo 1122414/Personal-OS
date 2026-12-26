@@ -51,9 +51,9 @@ function TeamScope({ agents, project, saved, done }) {
   </>
 }
 
-export function TeamSheet({ projectId, close }) {
+export function TeamSheet({ projectId, initialDesktop = false, close }) {
   const { data } = useDesk()
-  const [desktop, setDesktop] = useState(() => !!desktopSummary(data.partner_bridge, projectId))
+  const [desktop, setDesktop] = useState(() => initialDesktop && !!data.partner_bridge || !!desktopSummary(data.partner_bridge, projectId))
   const project = data.projects.find(p => p.id === projectId && p.status === 'Active')
   const saved = data.settings.partner_teams?.[projectId || 'standalone']
   const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')

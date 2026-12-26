@@ -1,6 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chatScope, closeDispatch, dispatchSource, navigationIntent, scopeKey, selectChatProject, updateDispatch } from '../../src/desk/dispatchDraft.js'
+import { bindChatTarget, chatScope, closeDispatch, dispatchSource, navigationIntent, scopeKey, selectChatProject, updateDispatch } from '../../src/desk/dispatchDraft.js'
+
+test('changing project or replying to a task cannot forward a different scope’s flow and files', () => {
+  const owner = 'private:yan'
+  const seed = { text: '按「展览」流程，', files: ['plan'], workflow: { id: 'old' } }
+  let items = selectChatProject({ [owner]: seed }, owner, 'A', 'req')
+  const a = chatScope(items, owner)
+  assert.equal(items[a].files, undefined)
+  items[a] = { ...items[a], files: ['a.jpg'], text: 'draft A' }
+  items = bindChatTarget(items, owner, { id: 'first', version:1 }, 'm1')
+  const target = chatScope(items, owner)
+  assert.deepEqual(items[target], { target: { id:'first', version:1 }, id:'m1', mode:'delegate' })
+  items[target].text = 'only for first'
+  items = bindChatTarget(items, owner, { id:'second' }, 'm2')
+  assert.equal(items[chatScope(items, owner)].text, undefined)
+  items = bindChatTarget(items, owner, null, 'back')
+  assert.equal(items[chatScope(items, owner)].text, 'draft A')
+  items = selectChatProject(items, owner, '', 'req2')
+  assert.equal(items[chatScope(items, owner)], seed)
+})
 
 const blank = { files: [], checks: [], pending: null, mode: 'single' }
 const a = { files: [{ name: 'a.txt' }], checks: [{ path: 'a.md' }], mode: 'pair',

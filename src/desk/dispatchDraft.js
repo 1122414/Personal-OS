@@ -12,8 +12,18 @@ export function scopeKey(project) {
 }
 
 export function chatScope(items, owner) {
+  if (items['target:' + owner]) return owner + ':mission:' + items['target:' + owner]
   const project = items['selection:' + owner]
   return project ? owner + ':project:' + project : owner
+}
+
+export function bindChatTarget(items, owner, target, request) {
+  const next = { ...items, ['target:' + owner]: target?.id }
+  if (target) {
+    const key = chatScope(next, owner)
+    next[key] = { ...next[key], target, mode: 'delegate', id: request }
+  }
+  return next
 }
 
 export function selectChatProject(items, owner, projectId, request) {
@@ -23,7 +33,7 @@ export function selectChatProject(items, owner, projectId, request) {
   const key = chatScope(next, owner)
   if (!next[key]) {
     // The first project selection assigns a fresh, unscoped message. Subsequent switches restore only that project's draft.
-    const first = !Object.hasOwn(items, selection)
+    const first = !Object.hasOwn(items, selection) && !items[owner]?.workflow
     next[key] = { ...(first ? items[owner] : {}), projectId, id: request }
     if (first) delete next[owner]
   }

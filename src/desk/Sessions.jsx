@@ -1,5 +1,6 @@
 import { currentProgress, watchLabel } from './channelStatus'
 import Journal from './Journal'
+import { SaveWorkflow } from './Workflows'
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
 import ModelField from '../ModelField'
@@ -407,7 +408,9 @@ export function Overview() {
     <div className="s-overview s-mission-main s-scroll">
       <div className="s-page">
         <div className="s-row s-crumb-bar">
-          <p className="s-muted" role="status"><Status value={m.status}/>{labels[m.status]} · 第 {m.revision} 版 · {m.project_name}</p>
+          <p className="s-muted" role="status"><Status value={m.status}/>{labels[m.status]} · 第 {m.revision} 版 · {m.project_name}
+            {m.workflow_name && ' · ' + m.workflow_name}</p>
+          <SaveWorkflow mission={m}/>
           {sideFold && <button className="s-side-reopen" onClick={() => setSideFold(false)}>
             <Portrait who={m.lead} small/><span>展开验收栏</span><I name="panel" size={14}/>
           </button>}
