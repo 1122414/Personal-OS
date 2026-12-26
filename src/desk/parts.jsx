@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { people, requestId } from './layout'
 import { bindChatTarget, chatScope, selectChatProject } from './dispatchDraft'
 import { workflowPrefix } from './workflowRoutes'
+import { resolveTheme } from '../theme'
 import { useFileInput } from './Attachments'
 import { fileMessage } from './fileInputs'
 
@@ -70,10 +71,16 @@ export function Portrait({ who, small = false }) {
   return <span className={'s-face ' + who + (small ? ' small' : '')} style={url ? { backgroundImage: 'url(' + url + ')' } : {}} aria-hidden="true">{!url && people[who].name}</span>
 }
 
-export function StudioArt({ who, className = '', house = false }) {
-  const { themed } = useDesk()
-  const url = house ? images.House : images[who === 'yan' ? 'Studio-Evening' : 'Studio-Day']
-  return themed && url ? <img className={'s-scene ' + className} src={url} alt={house ? '晴砚居' : '晴和砚在海边的工作室'} /> : null
+export function StudioArt({ room, className = '', house = false }) {
+  const { data, themed } = useDesk()
+  if (!themed) return null
+  const theme = resolveTheme(data.settings)
+  const scene = room ? (room === 'yan' ? 'Yan-Room' : 'Qing-Room') :
+    house ? (theme === 'lantern' ? 'House-Night' : 'House') :
+      ({ cove: 'Studio-Day', amber: 'Lounge', lantern: 'Studio-Evening' })[theme]
+  const url = images[scene]
+  const alt = room ? people[room].name + '的房间' : house ? '晴砚居' : '晴和砚在海边的家'
+  return url ? <img className={'s-scene ' + className} src={url} alt={alt} /> : null
 }
 
 export function Status({ value }) {

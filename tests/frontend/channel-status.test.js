@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { channelLabel, cliLabel, currentProgress, desktopSummary, nativeLabel, requiredChannels, teamSummary, watchLabel } from '../../src/desk/channelStatus.js'
+import { channelFacts, channelLabel, cliLabel, currentProgress, desktopSummary, nativeLabel, requiredChannels, teamSummary, watchLabel } from '../../src/desk/channelStatus.js'
+
+test('channel details separate current activity, historical CLI receipts and scoped pickup status', () => {
+  const agent = { id: 'cursor', available: true, running_count: 2, last_response_at: '2026-11-01T07:30',
+    last_model: 'sample', catalog_check: { count: 3 } }
+  const grant = { enabled: true, project_id: 'a', native: ['cursor'], presence: { cursor: { state: 'offered' } } }
+  assert.deepEqual(channelFacts(agent, grant, 'b').facts, ['2 个任务正在执行', '已读取 3 个模型', '上次返回 · sample'])
+  assert.equal(channelFacts(agent, grant, 'b').native, '')
+  const denied = channelFacts({ ...agent, login_needed: true, catalog_denied: true }, grant, 'a')
+  assert.match(denied.primary, /认证失败/)
+  assert.doesNotMatch(denied.facts.join(''), /已读取/)
+  assert.match(denied.native, /桌面已授权 · 待领取/)
+})
 
 test('desktop grants show actual pickup status only in their own scope; CLI errors stay visible', () => {
   const access = { enabled: true, project_id: 'one', native: ['cursor', 'antigravity'], leads: ['yan'],

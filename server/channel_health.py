@@ -52,11 +52,13 @@ def _time(row):
 def snapshot(rid, signature, runs, turns, checks, grant, *, chatgpt=False):
     def matches(row):
         return (signature and row.get("channel_stamp") == signature and row.get("runtime") == rid
-                and bool(row.get("chatgpt")) == chatgpt
-                and row.get("status") in ("Finished", "Failed") and row.get("transport") != "mcp")
+                and bool(row.get("chatgpt")) == chatgpt and row.get("transport") != "mcp")
 
-    jobs = [r for r in runs if matches(r)]
-    chats = [r for r in turns if matches(r) and not r.get("action")]
+    terminal = ("Finished", "Failed")
+    current = [r for r in runs if matches(r)]
+    running = sum(1 for r in current if r.get("status") == "Running" and r.get("process_started_at"))
+    jobs = [r for r in current if r.get("status") in terminal]
+    chats = [r for r in turns if matches(r) and r.get("status") in terminal and not r.get("action")]
     latest = max([*jobs, *chats], key=_time, default={})
     job = max((r for r in jobs if r["status"] == "Finished" and r.get("process_started_at")
                and not r.get("outside_writes")), key=_time, default={})
@@ -87,7 +89,7 @@ def snapshot(rid, signature, runs, turns, checks, grant, *, chatgpt=False):
     if rid == "cursor" and last_failure == "login" and not login:
         last_failure = None
     return {
-        "login_needed": login, "last_response_at": _time(job) or None,
+        "running_count": running, "login_needed": login, "last_response_at": _time(job) or None,
         "last_model": job.get("model"), "last_effort": job.get("effort"), "last_chat_at": _time(chat) or None,
         "last_failure": last_failure,
         "can_check_login": rid in STATUS_ARGS and bool(signature), "login_check": auth or None,

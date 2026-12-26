@@ -10,7 +10,7 @@ import { modelDefault, routeChoices } from '../modelChoice'
 import { people, requestId } from './layout'
 import { useFileInput } from './Attachments'
 import { canAttach, fileFields, fileMessage } from './fileInputs'
-import { I, ProjectPicker, StudioArt, Tool, useDesk } from './parts'
+import { I, Portrait, ProjectPicker, Tool, useDesk } from './parts'
 
 const options = [
   ['supervised', '持续统筹', '每次收到回执后重新判断。允许更换作者、独立审核、派回原会话，最多 8 次调用。'],
@@ -190,7 +190,7 @@ export default function Dispatch() {
   return <><form className="s-dispatch s-scroll" onSubmit={submit}>
     <div className="s-page" inert={busy} aria-busy={busy}>
       <div className="s-row s-title"><div><h1>分派新任务</h1><p>{people[who].name}跟进这件事，你只需要看结果和必要的决定。</p></div>
-        <StudioArt who={who}/></div>
+        <Portrait who={who}/></div>
       <div className="s-start" {...upload.events}>
         {upload.tray}
         <textarea aria-label="任务目标" value={goal} placeholder={files.length ? '想怎样处理这些附件？留空将简要概括内容。' : '这次想达成什么？'} onChange={e => edit({ goal: e.target.value })} autoFocus rows={3} maxLength={6000} required={!files.length}/>

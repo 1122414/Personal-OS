@@ -90,7 +90,7 @@ export function Todos({ focus }) {
       <div className="s-line">
         {!restore && <button className={'s-ring' + (t.done_at ? ' done' : '')} aria-label={(t.done_at ? '取消完成 ' : '完成 ') + t.title} onClick={() => run('toggle_todo', { id: t.id })}>{t.done_at && <I name="check" size={15}/>}</button>}
         <button onClick={() => setSelected(selected === t.id ? null : t.id)} className={'s-todo-title' + (t.done_at ? ' done' : '')}>
-          <b>{t.title}</b>{t.project_id && <small>{index.projects.get(t.project_id)?.name}</small>}
+          <b>{t.title}</b>{t.project_id && filter !== t.project_id && <small>{index.projects.get(t.project_id)?.name}</small>}
           {!!carried && <small>{carried === 1 ? '昨天未完成' : carried + ' 天前'}</small>}
           {t.note && <p>{t.note}</p>}
         </button>
@@ -118,14 +118,26 @@ export function Todos({ focus }) {
       </div>}
     </div>
   }
-  return <Page title="待办" icon="todo" crumbs={current}
-    right={isList && filter !== 'archived' && <button className="s-link" aria-pressed={arrange} onClick={() => setArrange(!arrange)}>{arrange ? '完成整理' : '排序与归档'}<I name="gear"/></button>}
-    add={<Tool label="新增待办" name="plus" onClick={() => { setFilter('today'); requestAnimationFrame(() => document.getElementById('s-new-todo')?.focus()) }}/>}
-    index={<>{['today','later','done','archived'].map((id, i) => <Row key={id} label={names[id]} icon={['sun','folder','todo','library'][i]} count={groups[id].length} active={id === filter} onClick={() => setFilter(id)}/>)}
-      {['longer','state'].map(id => <Row key={id} label={names[id]} icon={id === 'longer' ? 'clock' : 'home'} active={id === filter} onClick={() => setFilter(id)}/>)}
-      <div className="s-subtitle">按项目</div>
-      {[...data.projects, { id: 'none', name: '未归类' }].map(p => <Row key={p.id} label={p.name} icon="folder" count={todos.filter(t => !t.done_at && (t.project_id || 'none') === p.id).length} active={p.id === filter} onClick={() => setFilter(p.id)}/>)}</>}>
+  return <Page title="待办" icon="todo"
+    right={<>{isList && filter !== 'archived' && <button className="s-link" aria-pressed={arrange} onClick={() => setArrange(!arrange)}>{arrange ? '完成整理' : '排序与归档'}<I name="gear"/></button>}
+      <Tool label="新增待办" name="plus" onClick={() => {
+        if (!isList || ['done', 'archived'].includes(filter)) setFilter('today')
+        requestAnimationFrame(() => document.getElementById('s-new-todo')?.focus())
+      }}/></>}>
     <div className="s-heading"><h1>{current}</h1><span>{new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</span></div>
+    <nav className="s-switches s-todo-filters" aria-label="待办视图">
+      {[Object.keys(groups), ['longer','state']].map(ids => <div key={ids[0]}>
+        {ids.map(id => <button key={id} aria-pressed={filter === id}
+          onClick={() => setFilter(id)}>{names[id]}{groups[id]?.length > 0 && <small>{groups[id].length}</small>}</button>)}
+      </div>)}
+      <select aria-label="按项目筛选待办" value={names[filter] ? '' : filter}
+        onChange={e => setFilter(e.target.value || 'today')}>
+        <option value="">按项目筛选</option>
+        {[...data.projects, { id: 'none', name: '未归类' }].map(p => <option key={p.id} value={p.id}>
+          {p.name} · {todos.filter(t => !t.done_at && (t.project_id || 'none') === p.id).length}
+        </option>)}
+      </select>
+    </nav>
     {filter === 'longer' && <div className="s-tools"><HomeItems data={data} run={run} navigate={navigate}/></div>}
     {filter === 'state' && <div className="s-tools"><PersonalState data={data} run={run}/></div>}
     {filter === 'today' && <div className="s-row s-planning">

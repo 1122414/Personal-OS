@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { attentionGroups, attentionNote, decisions, goalTitle, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
-import { DeskContext, I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
+import { DeskContext, I, Portrait, Sheet, Status, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
-import Dispatch from './Dispatch'
 import { closeDispatch, dispatchSource, navigationIntent, scopeKey } from './dispatchDraft'
 import { Handoff, Overview, Sessions } from './Sessions'
 import { Library, Projects, Settings, Todos } from './Sections'
@@ -13,6 +12,7 @@ import { THEMES, migrateTheme, resolveTheme, themeByHour } from '../theme'
 const sections = { work: '工作台', todos: '待办', projects: '项目', library: '资料库', settings: '设置' }
 const primary = [['work', 'desk'], ['todos', 'todo'], ['projects', 'folder'], ['library', 'library']]
 const storageKey = 'personal-os.layout.v1'
+const Dispatch = React.lazy(() => import('./Dispatch'))
 
 function storedLayout() {
   try { return JSON.parse(localStorage.getItem(storageKey)) }
@@ -131,7 +131,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
         {!items.length && <div className="s-quiet">{search ? '未找到匹配项' : tasks ? '还没有目标' : '还没有会话'}</div>}
       </div>
       <button className="s-index-end" onClick={() => go('queue', { tool: 'tasks' })}>任务与审核<I name="right" size={13}/></button>
-    </div> : <div className="s-index">
+    </div> : section !== 'todos' && <div className="s-index">
       <div className="s-scroll"><div className="s-row s-subtitle">常用项目<Tool name="plus" label="新建项目" onClick={() => open('project')}/></div>
         {data.projects.filter(p => p.status === 'Active').slice(0, 5).map(p => <button className="s-pin" key={p.id} onClick={() => go('projects', { project: p.id })}><I name="folder" size={15}/><span>{p.name}</span></button>)}
         <div className="s-row s-subtitle">今天要做<Tool name="plus" label="打开待办" onClick={() => go('todos')}/></div>
@@ -214,7 +214,7 @@ function Attention() {
     <div className="s-row s-title">
       <div><h1>{waiting ? '有 ' + waiting + ' 件事等你看看。' : '暂时没有需要你处理的事。'}</h1>
         <p>{data.today} · {people[lead].name}在这里{active > 0 ? ' · 另有 ' + active + ' 项正在推进' : ''}</p></div>
-      <StudioArt who={lead}/>
+      <Portrait who={lead}/>
     </div>
     {groups.map(group => <section key={group.title}>
       <h3>{group.title}<small>{group.items.length}</small></h3>
@@ -394,7 +394,9 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
         {section === 'work' && <><Toolbar key={view} />
           {['welcome','dialog'].includes(view) && <Companion key={view === 'welcome' ? lead : who} />}
           {view === 'attention' && <Attention/>}
-          {view === 'dispatch' && <Dispatch key={assignment.scope} />}
+          {view === 'dispatch' && <React.Suspense fallback={<p className="s-page" role="status">正在打开任务草稿…</p>}>
+            <Dispatch key={assignment.scope}/>
+          </React.Suspense>}
           {view === 'queue' && <Queue/>}
           {view === 'sessions' && <Sessions />}
           {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}

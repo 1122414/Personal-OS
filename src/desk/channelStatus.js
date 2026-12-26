@@ -28,6 +28,21 @@ export function cliLabel(agent, desktop = false) {
 export const clientNames = { antigravity: 'Antigravity', cursor: 'Cursor', codex: 'Codex' }
 export const clientRuntime = id => id === 'antigravity' ? 'gemini' : id
 
+export function channelFacts(agent, access, projectId) {
+  const facts = []
+  if (agent.available) {
+    if (agent.running_count) facts.push(agent.running_count + ' 个任务正在执行')
+    if (agent.catalog_check?.count && !agent.login_needed) facts.push('已读取 ' + agent.catalog_check.count + ' 个模型')
+    if (agent.last_response_at && agent.last_model) facts.push('上次返回 · ' + agent.last_model)
+  }
+  const scoped = access?.enabled && (access.project_id || '') === (projectId || '')
+  const client = scoped && access.native?.find(c => clientRuntime(c) === agent.id)
+  const presence = client && access.presence?.[client]
+  const native = client ? ['桌面已授权', nativeLabel(presence?.state || 'unseen'),
+    presence?.last_return_at && '上次交回 ' + receiptTime(presence.last_return_at)].filter(Boolean).join(' · ') : ''
+  return { primary: client && agent.id === 'gemini' && !agent.available ? '未找到 agy 命令' : cliLabel(agent, !!access), facts, native }
+}
+
 export function desktopSummary(access, projectId, lead) {
   if (!access?.enabled || !access.native?.length || (access.project_id || '') !== (projectId || '')) return null
   const priority = ['reminded', 'offered', 'claimed', 'polling', 'seen', 'stale', 'unseen']

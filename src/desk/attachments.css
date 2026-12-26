@@ -25,7 +25,7 @@
 .s-photo img{display:block;max-width:100%;max-height:76vh;object-fit:contain;margin:auto}
 .studio-shell .modal-actions .button.primary{background:var(--accent);color:white;border-color:var(--accent);box-shadow:none}
 @media(max-width:650px){
-  .s-clip span,.s-start .s-inline-select+.s-tool{display:none}
+  .s-clip span,.s-dispatch .s-inline-select+.s-tool{display:none}
   .s-start .s-inline-select{max-width:40%}
   .s-desk .s-editor{gap:6px;padding:10px}
 }

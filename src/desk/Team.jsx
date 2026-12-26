@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { choiceLabel } from '../modelChoice'
-import { cliLabel, desktopSummary, teamSummary } from './channelStatus'
-import { Sheet, useDesk } from './parts'
+import { channelFacts, cliLabel, desktopSummary, teamSummary } from './channelStatus'
+import { I, Sheet, Status, useDesk } from './parts'
 import NativeAccess from './NativeAccess'
 
 function TeamScope({ agents, project, saved, done }) {
@@ -51,21 +51,46 @@ function TeamScope({ agents, project, saved, done }) {
   </>
 }
 
+function ChannelList({ agents, projectId, close }) {
+  const { data, go } = useDesk()
+  const access = data.partner_bridge
+  return <div className="s-channel-list">
+    <p className="s-muted">命令行显示本机最近回执。桌面接单只显示本范围授权，需客户端主动领取。</p>
+    {agents.map(agent => {
+      const { primary, facts, native } = channelFacts(agent, access, projectId)
+      const status = agent.login_needed || agent.last_failure ? 'Blocked' :
+        agent.running_count ? 'Running' : agent.last_response_at ? 'Finished' : 'Inbox'
+      return <div key={agent.id} className="s-channel-facts">
+        <b><Status value={status}/>{agent.label}</b>
+        <div><span className={agent.login_needed ? 's-error' : ''}>{primary}</span>
+          {facts.length > 0 && <small>{facts.join(' · ')}</small>}
+          {native && <small className="s-channel-native">{native}</small>}
+        </div>
+      </div>
+    })}
+    <button type="button" className="s-link" onClick={() => { close(); go('settings', { panel: 'channels' }) }}>
+      核对登录与模型<I name="right" size={14}/></button>
+  </div>
+}
+
 export function TeamSheet({ projectId, initialDesktop = false, close }) {
   const { data } = useDesk()
-  const [desktop, setDesktop] = useState(() => initialDesktop && !!data.partner_bridge || !!desktopSummary(data.partner_bridge, projectId))
   const project = data.projects.find(p => p.id === projectId && p.status === 'Active')
   const saved = data.settings.partner_teams?.[projectId || 'standalone']
+  const [tab, setTab] = useState(() => data.partner_bridge && (initialDesktop || desktopSummary(data.partner_bridge, projectId))
+    ? 'desktop' : saved ? 'team' : 'status')
   const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')
   return <Sheet title={'团队 · ' + (projectId ? project?.name || '项目已变化' : '不关联项目')} close={close}>
-    {data.partner_bridge && <div className="s-switches">
-      <button aria-pressed={!desktop} onClick={() => setDesktop(false)}>自动启动</button>
-      <button aria-pressed={desktop} onClick={() => setDesktop(true)}>桌面接单{data.partner_bridge.enabled &&
-        ((data.partner_bridge.project_id || '') === (projectId || '') ? ' · 已授权' : ' · 其他范围')}</button>
-    </div>}
+    <div className="s-switches">
+      <button aria-pressed={tab === 'status'} onClick={() => setTab('status')}>通道状态</button>
+      <button aria-pressed={tab === 'team'} onClick={() => setTab('team')}>自动启动</button>
+      {data.partner_bridge && <button aria-pressed={tab === 'desktop'} onClick={() => setTab('desktop')}>桌面接单{data.partner_bridge.enabled &&
+        ((data.partner_bridge.project_id || '') === (projectId || '') ? ' · 已授权' : ' · 其他范围')}</button>}
+    </div>
     {projectId && !project ? <p className="s-error">请重新选择项目。</p> : <>
-      <div hidden={desktop}><TeamScope key={projectId + (saved?.version || '')} {...{ agents, project, saved }} done={close}/></div>
-      {data.partner_bridge && <div hidden={!desktop}><NativeAccess key={projectId} initialProject={projectId}/></div>}
+      {tab === 'status' && <ChannelList {...{ agents, projectId, close }}/>}
+      <div hidden={tab !== 'team'}><TeamScope key={projectId + (saved?.version || '')} {...{ agents, project, saved }} done={close}/></div>
+      {data.partner_bridge && <div hidden={tab !== 'desktop'}><NativeAccess key={projectId} initialProject={projectId}/></div>}
     </>}
   </Sheet>
 }
