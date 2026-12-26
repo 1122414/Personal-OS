@@ -86,7 +86,7 @@ function Memory({ who, state, reload, close, initial }) {
 }
 
 export default function Companion() {
-  const { data, lead, who: selected, go, view, start, run, themed, openMission, discussion, index } = useDesk()
+  const { data, lead, who: selected, go, view, start, run, themed, openMission, discussion, index, navigation } = useDesk()
   const who = view === 'welcome' ? lead : selected
   const { state, error, reload } = useConversation(who)
   const person = people[who]
@@ -144,7 +144,7 @@ export default function Companion() {
     observer.observe(node.querySelector('.s-talk'))
     return () => observer.disconnect()
   }, [who, discussion, thread])
-  const prepare = () => start({ lead: who, project: draft.projectId, goal: draft.text.trim(), files: draft.files,
+  const prepare = () => start({ lead: who, chatKey: draft.request || who, project: draft.mode === 'talk' || council ? '' : draft.projectId, goal: draft.text.trim(), files: draft.files,
     planner: choice, onDispatched: draft.sent })
   const picker = <div className="s-chat-picker">
     <select className="s-chat-mode" aria-label="对话方式" value={draft.mode} disabled={sending || !!draft.target}
@@ -170,18 +170,24 @@ export default function Companion() {
   async function send(text, request) {
     if (sendingRef.current || !text || state?.busy || invalid || stale) return false
     sendingRef.current = true; setSending(true)
+    const stillHere = navigation.capture()
     try {
       const result = await run('chat_partner', { partner: who, question: text, request_id: request, partner_runtime: choice.runtime, model: choice.model, effort: choice.effort, ...fileFields(draft.files),
         dialog_mode: draft.mode, ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } :
           target ? { work_id: target.id, work_version: draft.target.version } :
             draft.projectId && !council && draft.mode !== 'talk' ? { project_id: draft.projectId, project_version: project?.updated_at } : {}) })
       if (!result) return false
-      follow.current = true
-      if (view === 'welcome') go('dialog', { who })
-      reload()
+      const active = stillHere()
+      if (active) {
+        follow.current = true
+        if (view === 'welcome') go('dialog', { who })
+        reload()
+      }
       if (result.starter) {
         draft.suggest(result.starter)
-        requestAnimationFrame(() => {
+        const focusHere = navigation.capture()
+        if (active) requestAnimationFrame(() => {
+          if (!focusHere()) return
           const field = document.querySelector('.s-chat-foot textarea')
           if (field?.value === result.starter) {
             field.focus({ preventScroll: true })
@@ -244,7 +250,7 @@ export default function Companion() {
             {turn.status === 'Finished' && (!turn.action || turn.suggestion || turn.rejected) && <div className="s-turn-actions">
               {!turn.action && <button className="s-link s-faint" onClick={() => setRemember(turn.question.slice(0, 500))}>留作约定</button>}
               {!discussion && !turn.attachments?.length && !turn.action && turn.question.length <= 6000 && <button className="s-link s-faint"
-                onClick={() => start({ lead: who, goal: turn.question, fromChat: true })}>用我的话新建任务</button>}
+                onClick={() => start({ lead: who, chatKey: turn.id, goal: turn.question, fromChat: true })}>用我的话新建任务</button>}
               {turn.suggestion && !discussion && turn === previous && draft.text.trim() === turn.question &&
                 <button className="s-link" onClick={prepare}>核对目标与分工<I name="right"/></button>}
               {(turn.suggestion || turn.rejected) && !turn.attachments?.length && !message &&

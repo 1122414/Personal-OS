@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { attentionGroups, attentionNote, decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
-import { DeskContext, I, Portrait, Status, StudioArt, Tool, images, useDesk } from './parts'
+import { DeskContext, I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
 import Dispatch from './Dispatch'
+import { closeDispatch, dispatchSource, navigationIntent, scopeKey } from './dispatchDraft'
 import { Handoff, Overview, Sessions } from './Sessions'
 import { Library, Projects, Settings, Todos } from './Sections'
 import Queue from './Queue'
@@ -149,7 +150,9 @@ function pairedSessions(m) {
 }
 
 function Toolbar() {
-  const { view, lead, go, who, mission, project, assignment, layout, index, openMission, start, sendLayout, setDrawer, selectTask } = useDesk()
+  const { view, lead, go, who, mission, project, assignment, layout, index, openMission, start, sendLayout, setDrawer, selectTask, dispatches, setDispatches } = useDesk()
+  const draft = assignment && dispatches[assignment.source]?.forms[scopeKey(assignment.scope)]
+  const [discard, setDiscard] = useState(false)
   const [menu, setMenu] = useState(false)
   useEffect(() => {
     if (!menu) return
@@ -185,7 +188,17 @@ function Toolbar() {
           <button onClick={() => go('work')}>返回工作台</button>
         </div></>}
       </div>}
-      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work', assignment?.back)}>取消</button> :
+      {draft && !draft.pending && <button className="s-link s-faint" onClick={() => setDiscard(true)}>丢弃草稿</button>}
+      {discard && draft && <Sheet title="丢弃当前范围的草稿？" close={() => setDiscard(false)}>
+        <p>只清除本页未提交的内容，其他项目和原对话不受影响。</p>
+        <div className="s-end"><button className="s-btn" onClick={() => setDiscard(false)}>继续编辑</button>
+          <button className="s-btn danger" onClick={() => {
+            setDispatches(book => closeDispatch(book, assignment.source, assignment.scope, null, true))
+            go(assignment.origin, assignment.back)
+          }}>确认丢弃</button></div>
+      </Sheet>}
+      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work', assignment?.back)}>
+        {draft && !draft.pending ? '暂存并返回' : draft ? '返回' : '取消'}</button> :
         <button className="s-btn primary" onClick={() => start()}><I name="plus" size={16}/>新任务</button>}
     </div>
   </header>
@@ -237,6 +250,8 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   const [projectId, setProjectId] = useState('')
   const [drafts, setDrafts] = useState({})
   const [assignment, setAssignment] = useState(null)
+  const [dispatches, setDispatches] = useState({})
+  const [navigation] = useState(navigationIntent)
   const [drawer, setDrawer] = useState(false)
   const [folded, setFolded] = useState(false)
   const [tab, setTab] = useState(view === 'attention' ? 'tasks' : 'sessions')
@@ -256,6 +271,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   const project = index.projects.get(activeProjectId)
 
   function go(next, options = {}) {
+    navigation.move()
     setDrawer(false)
     if (['library', 'queue', 'todos'].includes(next)) setTool({ page: options.tool, focus: options.focus, anchor: options.anchor, session: options.session })
     if (options.who) setWho(options.who)
@@ -276,10 +292,13 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   }
 
   function start(options = {}) {
-    const back = view === 'dispatch' ? assignment?.back : {
+    if (view === 'dispatch') return
+    const source = dispatchSource(options)
+    const scope = options.todo?.project_id || (options.project ?? dispatches[source]?.project ?? '')
+    const back = {
       tool: tool?.page, focus: options.recordId || options.intelligenceId || options.todo?.id || tool?.focus, discuss: discussion,
     }
-    setAssignment({ ...options, back, origin: view === 'dispatch' ? assignment?.origin : view,
+    setAssignment({ ...options, source, scope, back, origin: view,
       lead: options.lead || (view === 'dialog' ? who : lead) })
     go('dispatch', { keep: true })
   }
@@ -363,7 +382,8 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   }, [section, layout.ids.length])
 
   const context = { data, direct, tool, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout, discussion,
-    sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing,
+    sendLayout, openMission, selectTask, start, assignment, setAssignment, dispatches, setDispatches, navigation,
+    drafts, setDrafts, setDrawer, themed, setThemed, setFollowing,
     sideWidth, setSideWidth, sideFold, setSideFold }
   return <DeskContext.Provider value={context}>
     <Sky theme={resolveTheme(data.settings)} />
@@ -374,7 +394,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
         {section === 'work' && <><Toolbar key={view} />
           {['welcome','dialog'].includes(view) && <Companion key={view === 'welcome' ? lead : who} />}
           {view === 'attention' && <Attention/>}
-          {view === 'dispatch' && <Dispatch />}
+          {view === 'dispatch' && <Dispatch key={assignment.scope} />}
           {view === 'queue' && <Queue/>}
           {view === 'sessions' && <Sessions />}
           {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}

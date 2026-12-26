@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { people, requestId } from './layout'
+import { chatScope, selectChatProject } from './dispatchDraft'
 import { useFileInput } from './Attachments'
 import { fileMessage } from './fileInputs'
 
@@ -97,8 +98,9 @@ export function Sheet({ title, close, children, wide = false }) {
 }
 
 // Each conversation owns its draft, including a stable request key for uncertain network replies.
-export function useDraft(id) {
+export function useDraft(owner) {
   const { drafts, setDrafts } = useDesk()
+  const id = chatScope(drafts, owner)
   const item = drafts[id]
   function edit(text) {
     const key = requestId()
@@ -126,7 +128,7 @@ export function useDraft(id) {
   }
   function assignProject(projectId) {
     const key = requestId()
-    setDrafts(items => ({ ...items, [id]: { ...items[id], projectId, id: key } }))
+    setDrafts(items => selectChatProject(items, owner, projectId, key))
   }
   function attach(files) {
     const key = requestId()
@@ -136,7 +138,8 @@ export function useDraft(id) {
     setDrafts(items => {
       if (items[id] !== item) return items
       const next = { ...items }
-      if (item?.mode === 'talk') next[id] = { mode: 'talk' }
+      if (id !== owner && chatScope(items, owner) === id) next['selection:' + owner] = ''
+      if (item?.mode === 'talk') next[id] = { mode: 'talk', projectId: item.projectId }
       else delete next[id]
       return next
     })
