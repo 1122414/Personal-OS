@@ -74,6 +74,32 @@ class SupervisionTests(unittest.TestCase):
                        request_id="goal-0001", standalone=True)
         return self.store.action("create_mission", {**options, **kwargs})["id"]
 
+    def test_named_review_loop_validates_team_and_keeps_fixed_repairer(self):
+        self.outputs = ['{"verdict":"fail","reason":"缺少日期"}', ("补上日期", "OK"),
+                        '{"verdict":"pass","reason":"已修复"}'] * 2
+        m = self.wait(self.create(authority="C", first="gemini", initial="review", fix_by="cursor",
+                                  checks=[{"op": "exists", "path": "page.txt"}]))
+        self.assertEqual(m["status"], "Ready", m["note"])
+        m = self.store.action("accept_mission", {"id": m["id"], "version": m["version"], "digest": m["evidence"]["digest"]})
+        flow = self.store.action("save_workflow", {"id": m["id"], "version": m["version"], "name": "开发复核"})
+        params = {"workflow_id": flow["id"], "standalone": True, "goal": "改善活动文案", "lead": "qing",
+                  "request_id": "workflow-review-chain"}
+        again = self.wait(self.store.action("create_mission", params)["id"])
+        self.assertEqual([r[0] for r in self.actions], ["gemini", "cursor", "gemini"] * 2)
+        self.assertEqual(again["pool"]["cursor"]["model"], "claude-opus-5.6")
+        self.assertEqual(again["status"], "NeedsReview", again["note"])
+        self.assertEqual(again["repairs"], 1)
+        self.assertEqual(again["checks"], [])
+        self.assertEqual(self.events, [])
+        team = self.store.action("set_partner_team", {"members": ["cursor", "gemini"], "confirmed": True,
+                                 "adaptive": True, "version": self.team["version"]})["team"]
+        with self.assertRaisesRegex(ValueError, "流程"):
+            self.store.action("create_mission", {**params, "request_id": "workflow-changed-team"})
+        self.store.action("set_partner_team", {"members": [], "confirmed": True, "version": team["version"]})
+        with self.assertRaisesRegex(ValueError, "已关闭"):
+            self.store.action("create_mission", {**params, "request_id": "workflow-missing-team"})
+        self.assertEqual(len(self.store.all("mission")), 2)
+
     def test_reactive_chain_reviews_repairs_and_resumes_actual_author(self):
         self.outputs = ["复现：窗框偏移", ("第一版", "offset"), '{"verdict":"fail","reason":"窗框仍偏移"}',
                         ("已调整", "center"), '{"verdict":"pass","reason":"与基线一致"}']

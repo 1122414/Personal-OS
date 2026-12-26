@@ -1,6 +1,42 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { channelLabel, currentProgress, nativeLabel, teamSummary, watchLabel } from '../../src/desk/channelStatus.js'
+import { channelFacts, channelLabel, cliLabel, currentProgress, desktopSummary, nativeLabel, requiredChannels, teamSummary, watchLabel } from '../../src/desk/channelStatus.js'
+
+test('channel details separate current activity, historical CLI receipts and scoped pickup status', () => {
+  const agent = { id: 'cursor', available: true, running_count: 2, last_response_at: '2026-11-01T07:30',
+    last_model: 'sample', catalog_check: { count: 3 } }
+  const grant = { enabled: true, project_id: 'a', native: ['cursor'], presence: { cursor: { state: 'offered' } } }
+  assert.deepEqual(channelFacts(agent, grant, 'b').facts, ['2 个任务正在执行', '已读取 3 个模型', '上次返回 · sample'])
+  assert.equal(channelFacts(agent, grant, 'b').native, '')
+  const denied = channelFacts({ ...agent, login_needed: true, catalog_denied: true }, grant, 'a')
+  assert.match(denied.primary, /认证失败/)
+  assert.doesNotMatch(denied.facts.join(''), /已读取/)
+  assert.match(denied.native, /桌面已授权 · 待领取/)
+})
+
+test('desktop grants show actual pickup status only in their own scope; CLI errors stay visible', () => {
+  const access = { enabled: true, project_id: 'one', native: ['cursor', 'antigravity'], leads: ['yan'],
+    presence: { cursor: { state: 'unseen' }, antigravity: { state: 'offered' } } }
+  assert.equal(desktopSummary(access, ''), null)
+  assert.equal(desktopSummary(access, 'two'), null)
+  assert.equal(desktopSummary(access, 'one', 'yan').label, 'Antigravity · 待领取')
+  assert.equal(desktopSummary(access, 'one', 'qing').usable, false)
+  access.mission_id = 'running'
+  assert.equal(desktopSummary(access, 'one', 'yan').usable, false)
+  const cursor = { available: true, catalog_denied: true, last_response_at:'2026-10-01', native_status: { can_claim:true, state:'claimed' } }
+  assert.match(channelLabel(cursor), /已接手/)
+  assert.match(cliLabel(cursor), /认证失败/)
+})
+
+test('only required CLI roles prevent submission, including a fixed repairer and excluding native routes', () => {
+  const draft = { mode:'native', authority:'C', initial:'review', first:'gemini', fixBy:'cursor', planner:{runtime:'codex'} }
+  const pool = [{id:'gemini'}, {id:'cursor'}]
+  assert.deepEqual(requiredChannels(draft, pool, { native:['antigravity'] }), ['cursor'])
+  assert.deepEqual(requiredChannels(draft, pool, { native:['antigravity','cursor'] }), [])
+  assert.deepEqual(requiredChannels({ ...draft, mode:'supervised', authority:'D' }, pool), ['codex'])
+  assert.deepEqual(requiredChannels({ ...draft, mode:'supervised', authority:'D' }, [{id:'cursor'}]), ['cursor','codex'])
+  assert.deepEqual(requiredChannels({mode:'review',runtime:'codex', peer:'cursor'}), ['codex','cursor'])
+})
 
 test('command, authentication, chat and actual delivery remain distinct', () => {
   const agent = { available: true }

@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { TeamSheet } from './Team'
-import { teamSummary } from './channelStatus'
+import { WorkflowPicker } from './Workflows'
+import { desktopSummary, teamSummary } from './channelStatus'
 import ConversationWork from './ConversationWork'
 import Markdown from '../Markdown'
 import { PartnerModel, partnerDefault } from './PartnerModel'
 import { choiceLabel } from '../modelChoice'
 import { FileList, useFileInput } from './Attachments'
 import { fileFields, fileMessage } from './fileInputs'
-import { labels, people, routeLabel, short, time } from './layout'
+import { goalTitle, labels, people, routeLabel, short, time } from './layout'
 import { Editor, I, Portrait, ProjectPicker, Sheet, StudioArt, Tool, useDesk, useDraft } from './parts'
 
 function useConversation(who) {
@@ -86,7 +87,7 @@ function Memory({ who, state, reload, close, initial }) {
 }
 
 export default function Companion() {
-  const { data, lead, who: selected, go, view, start, run, themed, openMission, discussion, index } = useDesk()
+  const { data, lead, who: selected, go, view, start, run, themed, openMission, discussion, index, navigation } = useDesk()
   const who = view === 'welcome' ? lead : selected
   const { state, error, reload } = useConversation(who)
   const person = people[who]
@@ -96,7 +97,9 @@ export default function Companion() {
   const project = index.projects.get(draft.projectId)
   const profile = !draft.files.length && project?.status === 'Active' && project.dispatch_profile
   const [editingTeam, setEditingTeam] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const team = teamSummary(data, draft.projectId)
+  const desktop = desktopSummary(data.partner_bridge, draft.projectId, who)
   const route = !team.names && routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
@@ -144,7 +147,10 @@ export default function Companion() {
     observer.observe(node.querySelector('.s-talk'))
     return () => observer.disconnect()
   }, [who, discussion, thread])
-  const prepare = () => start({ lead: who, project: draft.projectId, goal: draft.text.trim(), files: draft.files,
+  const canDispatch = !council && !discussion && !draft.target && draft.mode !== 'talk'
+  const selectedFlow = canDispatch ? draft.workflow : undefined
+  const prepare = () => start({ lead: who, chatKey: draft.request || who, project: canDispatch ? draft.projectId : '',
+    goal: draft.text.slice(selectedFlow?.prefix.length || 0).trim(), files: draft.files, workflowId: selectedFlow?.id,
     planner: choice, onDispatched: draft.sent })
   const picker = <div className="s-chat-picker">
     <select className="s-chat-mode" aria-label="对话方式" value={draft.mode} disabled={sending || !!draft.target}
@@ -156,32 +162,50 @@ export default function Companion() {
     <PartnerModel compact label="私聊" value={choice} change={draft.choose} disabled={sending}/>
     {hasOverride && <button className="s-link" onClick={() => draft.choose(null)}>恢复默认</button>}
   </div>
-  const projectPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
+  const projectPicker = canDispatch &&
     <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
-  const teamPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
-    <button type="button" className={'s-link s-team-trigger' + (team.reason || team.blocked ? ' danger' : '')}
-      onClick={() => setEditingTeam(true)} title={team.reason || team.label} aria-label={'选择团队 · ' + team.label}>{team.label}</button>
+  const flowPicker = canDispatch && <WorkflowPicker projectId={draft.projectId} who={who} current={selectedFlow?.id}
+    disabled={sending} select={flow => {
+      draft.applyWorkflow(flow)
+      requestAnimationFrame(() => {
+        const area = document.querySelector('.s-chat-foot textarea, .s-welcome textarea')
+        area?.focus()
+        area?.setSelectionRange(area.value.length, area.value.length)
+      })
+    }}/>
+  const teamLabel = desktop?.label || (team.names ? team.label : '团队与通道')
+  const teamPicker = canDispatch &&
+    <button type="button" className={'s-link s-team-trigger' + (!desktop && (team.reason || team.blocked) ? ' danger' : '')}
+      onClick={() => setEditingTeam(true)} title={[desktop?.title, team.reason || teamLabel, '查看通道状态和授权'].filter(Boolean).join(' ')}
+      aria-label={'选择团队 · ' + teamLabel}>{teamLabel}</button>
   const hint = council ? '两人独立回答后汇总 · 3 次调用 · 只共享本条与附件 · 另一通道 ' + (routes.find(a => a.id === colleague.runtime)?.label || colleague.runtime) : draft.mode === 'talk' ? '只与' + person.name + '对话，不派发任务' : draft.mode === 'delegate' ?
     '将本条消息和附件交给执行者' : '明确委派时共享本条消息和附件，私聊记录不会转发'
   function bind(item) {
-    draft.bind({ id: item.id, version: item.version, title: short(item.goal, 30) })
+    draft.bind({ id: item.id, version: item.version, title: goalTitle(item.goal, 30) })
     requestAnimationFrame(() => document.querySelector('.s-chat-foot textarea')?.focus())
   }
   async function send(text, request) {
     if (sendingRef.current || !text || state?.busy || invalid || stale) return false
     sendingRef.current = true; setSending(true)
+    const stillHere = navigation.capture()
     try {
       const result = await run('chat_partner', { partner: who, question: text, request_id: request, partner_runtime: choice.runtime, model: choice.model, effort: choice.effort, ...fileFields(draft.files),
-        dialog_mode: draft.mode, ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } :
+        dialog_mode: draft.mode, workflow_id: selectedFlow?.id,
+        ...(subject ? { mission_id: subject.id, observed_at: subject.updated_at } :
           target ? { work_id: target.id, work_version: draft.target.version } :
             draft.projectId && !council && draft.mode !== 'talk' ? { project_id: draft.projectId, project_version: project?.updated_at } : {}) })
       if (!result) return false
-      follow.current = true
-      if (view === 'welcome') go('dialog', { who })
-      reload()
+      const active = stillHere()
+      if (active) {
+        follow.current = true
+        if (view === 'welcome') go('dialog', { who })
+        reload()
+      }
       if (result.starter) {
         draft.suggest(result.starter)
-        requestAnimationFrame(() => {
+        const focusHere = navigation.capture()
+        if (active) requestAnimationFrame(() => {
+          if (!focusHere()) return
           const field = document.querySelector('.s-chat-foot textarea')
           if (field?.value === result.starter) {
             field.focus({ preventScroll: true })
@@ -190,18 +214,20 @@ export default function Companion() {
         })
         return false
       }
+      if (result.keep_draft) draft.retry()
       return !result.keep_draft
     } finally { sendingRef.current = false; setSending(false) }
   }
   const memory = <button className="s-link" onClick={() => setRemember('')}><I name="library" size={15}/>约定{state?.memories.length ? ' ' + state.memories.length : ''}</button>
   const offer = draft.starter && <button type="button" className="s-link s-faint" onClick={() => draft.edit(draft.text.slice(draft.starter.length))}>
     取消指定执行者<I name="close" size={14}/></button>
-  const art = <StudioArt who={who} className="s-dialog-art"/>
+  const modeLabel = { auto: person.name + '来判断', talk: '只聊天', council: '晴砚共议', delegate: '直接派发' }[draft.mode]
+  const modelLabel = [routes.find(a => a.id === choice.runtime)?.label || choice.runtime, choiceLabel(choice)].filter(Boolean).join(' · ')
   return <div className={'s-chat' + (thread ? ' thread' : '')}>
     {error && <button className="s-error" onClick={reload}>{error} · 重新读取</button>}
     {thread ? <>
       <div className="s-chat-scroll" ref={scroll} onScroll={e => { const node = e.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64 }}>
-        {art}
+        {!discussion && !turns.length && <StudioArt room={who} className="s-dialog-art"/>}
         <div className="s-talk">
           {state?.total > 60 && <div className="s-muted">从最近 60 轮中显示当前话题</div>}
           {state && !discussion && !turns.length && <div className="s-exchange">
@@ -244,7 +270,7 @@ export default function Companion() {
             {turn.status === 'Finished' && (!turn.action || turn.suggestion || turn.rejected) && <div className="s-turn-actions">
               {!turn.action && <button className="s-link s-faint" onClick={() => setRemember(turn.question.slice(0, 500))}>留作约定</button>}
               {!discussion && !turn.attachments?.length && !turn.action && turn.question.length <= 6000 && <button className="s-link s-faint"
-                onClick={() => start({ lead: who, goal: turn.question, fromChat: true })}>用我的话新建任务</button>}
+                onClick={() => start({ lead: who, chatKey: turn.id, goal: turn.question, fromChat: true })}>用我的话新建任务</button>}
               {turn.suggestion && !discussion && turn === previous && draft.text.trim() === turn.question &&
                 <button className="s-link" onClick={prepare}>核对目标与分工<I name="right"/></button>}
               {(turn.suggestion || turn.rejected) && !turn.attachments?.length && !message &&
@@ -270,14 +296,14 @@ export default function Companion() {
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : message && !draft.target ?
             <button className="s-link" onClick={prepare}>自己指定分工</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
-        <div className="s-chat-scope">{projectPicker}{teamPicker}<small>{hint}</small></div>
+        <div className="s-chat-scope">{projectPicker}{teamPicker}{flowPicker}<small>{hint}</small></div>
         <Editor draft={draft} maxLength={draft.target || discussion ? 4000 : 6000}
           placeholder={draft.mode === 'talk' ? '只发给' + person.name : draft.target ? '写下要补充的要求…' :
             draft.mode === 'delegate' ? '告诉' + person.name + '要做什么…' : '直接说目标，或问' + person.name + '进展如何…'}
           onSend={send} disabled={busy || invalid || stale}
           stop={answering && (answering.mission_id || null) === discussion ? async () => { await run('stop_partner', { partner: who, id: answering.id }); reload() } : null} />
       </footer></> : <div className={'s-welcome' + (!themed ? ' plain' : '')}>
-      {art}
+      <StudioArt className="s-dialog-art"/>
       <h1>{greeting}{nickname ? '，' + nickname : ''}。</h1>
       <p>{opening}</p>
       <div className="s-start" {...upload.events}>
@@ -290,10 +316,17 @@ export default function Companion() {
               if (!upload.blocked && await send(message, draft.request)) draft.sent()
             }
           }} aria-label="想聊什么，或交给伙伴的目标"/>
-        {picker}
-        <div className="s-row">{offer}
+        {expanded && picker}
+        {offer}
+        <div className="s-row s-compose-tools">
           {upload.picker}
-          {projectPicker}{teamPicker}
+          {canDispatch && <div className="s-compose-project">{projectPicker}</div>}
+          <button type="button" className="s-link s-lead-settings" aria-label="对话方式、模型与思考强度"
+            aria-expanded={expanded} title={modelLabel} onClick={() => setExpanded(value => !value)}>
+            <span>{expanded ? '收起设置' : modeLabel + (hasOverride ? ' · ' + modelLabel : '')}</span>
+            <I name={expanded ? 'up' : 'down'} size={13}/>
+          </button>
+          {teamPicker}{flowPicker}
           <span className="s-spacer"/>
           <button className="s-btn primary" disabled={upload.blocked || sending || (busy && !turns.length)} onClick={async () => {
             if (!message || busy) return go('dialog', { who })

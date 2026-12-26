@@ -118,6 +118,17 @@ class ConductorTests(unittest.TestCase):
                                     "request_id": request or "dialog-id-" + str(self.n)})
         return self.wait(result["id"], kind="partner_turn")
 
+    def test_named_workflows_only_match_deliberate_orders_in_scope(self):
+        for command in ("晴，按「视觉复核」流程，优化标题", "按上次的流程，优化标题"):
+            self.assertEqual(classify(command), "dispatch")
+        for text in ("按「视觉复核」流程，是否合适？", "按「视觉复核」流程，", "按「严审」流程，删除原项目",
+                     "按「视觉复核」流程，先别做", "比如按「复核」流程，优化标题", "请解释按「复核」流程，优化标题"):
+            self.assertNotEqual(classify(text), "dispatch", text)
+        missing = self.send("按「未知名称」流程，整理一份小结")
+        self.assertTrue(missing.get("rejected"))
+        self.assertEqual(self.store.all("mission"), [])
+        self.assertFalse(self.chat_prompts)
+
     def test_missing_goal_prefills_explicit_recipient_without_invoking_or_sharing_history(self):
         first = self.send("派 Kimi 干活")
         self.assertEqual(first["action"], "clarify")

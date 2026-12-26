@@ -186,7 +186,7 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 query = parse_qs(urlparse(self.path).query)
                 try:
                     mime, body = store.mission_preview(query.get("id", [""])[0], query.get("name", [""])[0],
-                                                       query.get("proof") == ["1"])
+                                                       query.get("proof") == ["1"], review=query.get("review", [None])[0])
                 except (ValueError, OSError, RuntimeError):
                     self._json(404, {"error": "无法预览。请核对副本、文件类型和证据版本"})
                     return

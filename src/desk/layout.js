@@ -23,6 +23,44 @@ export function attentionGroups(missions) {
   })).filter(group => group.items.length)
 }
 
+export function deliveryBrief(missions, now = new Date()) {
+  const pending = missions.filter(m => decisions.includes(m.status))
+  const since = new Date(now)
+  since.setDate(since.getDate() - 1)
+  since.setHours(20, 0, 0, 0)
+  const morning = now.getHours() >= 5 && now.getHours() < 12
+  const overnight = morning ? pending.filter(item => {
+    if (item.trial || !['Ready', 'NeedsReview'].includes(item.status)) return false
+    const at = Date.parse(item.evidence?.at)
+    return at >= since.getTime() && at <= now.getTime()
+  }).length : 0
+  const categories = [
+    [['WaitingInput'], '项待回复'], [['Ready'], '项检查通过'], [['NeedsReview'], '项需亲自核对'],
+    [['WaitingQuota', 'Blocked'], '项受阻'], [live, '项推进中'],
+  ]
+  const summary = categories.map(([states, label]) => {
+    const count = missions.filter(m => states.includes(m.status)).length
+    return count ? count + ' ' + label : ''
+  }).filter(Boolean).join(' · ')
+  return { overnight, summary }
+}
+
+// Only compare explicitly formatted relative filenames. Text is never a path to open.
+export function unlistedFiles(mission) {
+  const { result, evidence } = mission
+  if (!result || !evidence?.changes || evidence.changes.length < evidence.change_count) return []
+  const listed = new Set(evidence.changes)
+  const absent = new Set()
+  const inline = /\x60([^\x60\n]{1,256})\x60/g
+  const file = /^(?:[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.[a-z][a-z0-9]{0,11}$/iu
+  for (const [, raw] of result.replace(/\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)/g, '').matchAll(inline)) {
+    const path = raw.replace(/^\.\//, '')
+    if (file.test(path) && !listed.has(path)) absent.add(path)
+    if (absent.size === 5) break
+  }
+  return [...absent]
+}
+
 export function attentionNote(mission) {
   if (mission.status === 'WaitingInput') {
     const lines = (mission.result || '').split('\n').map(line => line.trim()).filter(Boolean)
@@ -34,7 +72,8 @@ export function attentionNote(mission) {
     return evidence?.review?.reason || (evidence?.checks?.length ? '还缺独立复核结论，请亲自核对。' : '没有指定自动检查，请亲自核对成果。')
   }
   const switched = evidence.checks.find(c => c.op === 'switch' && c.passed)
-  const parts = [switched ? '连续切换 ' + switched.count + ' 次通过' : evidence.checks.length + ' 项检查通过']
+  const parts = [switched ? '连续切换 ' + switched.count + ' 次通过' :
+    evidence.checks.length ? evidence.checks.length + ' 项检查通过' : '没有指定自动检查']
   if (evidence.review?.verdict === 'pass') parts.push('独立复核通过')
   if (mission.repairs) parts.push('返修 ' + mission.repairs + ' 次')
   if (evidence.change_count) parts.push(evidence.change_count + ' 个文件有改动')
@@ -44,6 +83,18 @@ export const styles = { supervised: '持续统筹', smart: '自动分工', team:
 export const short = (text, count = 22) => (text || '').split('\n')[0].slice(0, count)
 export const time = value => value?.slice(11, 16) || ''
 export const requestId = () => crypto.randomUUID()
+
+// The last line often distinguishes two assignments with the same introduction.
+export function goalTitle(text, limit = 44) {
+  const goal = (text || '').trim().replace(/\s+/gu, ' ')
+  const chars = Array.from(goal)
+  if (chars.length <= limit) return goal
+  const tail = Math.floor(limit / 2)
+  const first = chars.slice(0, limit - tail - 1).join('').trimEnd()
+  const last = chars.slice(-tail).join('').trimStart()
+  const clause = last.split(/[。！？]/u).at(-1).trim()
+  return first + '…' + (clause.length >= 6 ? clause : last)
+}
 
 export function indexDesk(data) {
   const projects = new Map(data.projects.map(item => [item.id, item]))
@@ -60,7 +111,7 @@ export function indexDesk(data) {
     const review = mission?.strategy === 'review' || (task.role && mission?.review_role === task.role) || task.role?.startsWith('review_')
     const peerTitle = review ? '独立复核' : task.role?.startsWith('author_') ? '前一位作者' :
       task.role?.startsWith('inspect_') ? '只读排查' : mission?.assignments?.[task.role] || mission?.peer_assignment || '独立建议'
-    const title = mission ? short(task.role === 'writer' ? mission.goal : peerTitle, 26) : task.title
+    const title = mission ? goalTitle(task.role === 'writer' ? mission.goal : peerTitle, 26) : task.title
     tasks.set(task.id, { ...task, title, mission, runs: runs.get(task.id) || [] })
   }
   return { projects, missions, tasks }

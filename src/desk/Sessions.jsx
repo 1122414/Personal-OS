@@ -1,17 +1,67 @@
 import { currentProgress, watchLabel } from './channelStatus'
 import Journal from './Journal'
+import { SaveWorkflow } from './Workflows'
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
 import ModelField from '../ModelField'
 import { choiceLabel, modelChoice } from '../modelChoice'
 import { TrialNote } from './WorkReview'
-import { assignmentText, labels, live, other, people, short, styles, time } from './layout'
+import { assignmentText, attentionNote, goalTitle, labels, live, other, people, short, styles, time, unlistedFiles } from './layout'
 import { Editor, I, Portrait, Sheet, Status, Tool, useDesk, useDraft } from './parts'
 import { FileList } from './Attachments'
 import { canAttach, fileFields } from './fileInputs'
 
 function link(mission, name, proof = false) {
   return '/api/mission_preview?' + new URLSearchParams({ id: mission.id, name, proof: proof ? '1' : '0' })
+}
+
+const changeLabel = { added: '新增', modified: '修改', removed: '删除' }
+
+export function DeliveryPreview({ mission }) {
+  const { data } = useDesk()
+  const screenshot = mission.evidence?.checks.find(c => c.screenshot && c.passed)
+  const history = mission.journal?.filter(row => row.revision === mission.revision && row.run_id && row.channel)
+  return <>
+    {screenshot && <img className="s-inbox-shot" loading="lazy" alt="交付截图"
+      src={link(mission, screenshot.screenshot, true)}/>}
+    {history?.length > 0 && <small>{history.slice(-3).map(row => {
+      const agent = data.runtime.agents.find(a => a.id === row.channel)
+      const name = row.channel === 'gemini' && mission.pool?.gemini?.transport === 'mcp' ? 'Antigravity' : agent?.label || row.channel
+      const task = ({ review: '复核', write: '执行', inspect: '排查' })[row.action] || ''
+      return name + task
+    }).join(' → ')}</small>}
+  </>
+}
+
+function FileNote({ mission }) {
+  const names = unlistedFiles(mission)
+  if (!names.length) return null
+  return <p className="s-file-note" role="note">回复提到的以下路径未出现在本轮文件改动中，请核对是否需要修改。
+    <code>{names.join('、')}</code></p>
+}
+
+function FileReview({ value, name }) {
+  const [view, setView] = useState(value.diff ? 'diff' : 'text')
+  const removed = value.kind === 'removed'
+  const markdown = !value.truncated && value.text && /\.(md|markdown)$/i.test(name)
+  return <>
+    <div className="s-switches s-file-views">
+      {value.diff && <button aria-pressed={view === 'diff'} onClick={() => setView('diff')}>逐行对照</button>}
+      <button aria-pressed={view === 'text'} onClick={() => setView('text')}>{removed ? '初始文件' : '交付文件'}</button>
+      {markdown && <button aria-pressed={view === 'read'} onClick={() => setView('read')}>阅读模式</button>}
+      <small>{[changeLabel[value.kind], value.mode].filter(Boolean).join(' · ')}</small>
+    </div>
+    {removed && <p className="s-error">交付副本中已删除这个文件。</p>}
+    {value.note && <p className="s-muted">{value.note}</p>}
+    {value.truncated && <p className="s-muted">预览仅含前 75,000 个字符，请在本地查看完整文件。</p>}
+    {view === 'diff' ? <>
+      <p className="s-muted">与派发时的文件核对过。减号表示移除，加号表示新增。</p>
+      <pre className="s-pre s-diff" tabIndex={0}>{value.diff.map((line, i) =>
+        <span key={i} data-op={line[0]}>{line}{'\n'}</span>)}</pre>
+    </> : view === 'read' ? <div className="s-reading"><Markdown text={value.text}/></div> :
+      value.text ? <pre className="s-pre" tabIndex={0}>{value.text}</pre> :
+        !value.note && <p className="s-muted">空文件</p>}
+  </>
 }
 
 function Artifact({ mission, name, close }) {
@@ -21,14 +71,16 @@ function Artifact({ mission, name, close }) {
     let url
     async function load() {
       try {
-        const response = await fetch(link(mission, name), { signal: controller.signal })
+        const response = await fetch(link(mission, name) + '&review=' + encodeURIComponent(mission.evidence.digest),
+          { signal: controller.signal })
         if (!response.ok) throw new Error()
         const blob = await response.blob()
         const picture = blob.type.startsWith('image/')
-        const text = picture ? null : await blob.text()
+        const content = picture ? null : blob.type.startsWith('application/json') ?
+          JSON.parse(await blob.text()) : { text: await blob.text() }
         if (controller.signal.aborted) return
         if (picture) url = URL.createObjectURL(blob)
-        setValue({ url, text })
+        setValue({ url, ...content })
       } catch {
         if (!controller.signal.aborted) setValue({ error: true })
       }
@@ -38,7 +90,31 @@ function Artifact({ mission, name, close }) {
   }, [mission.id, name, mission.evidence?.digest])
   return <Sheet title={name} close={close} wide>
     {!value ? '正在读取…' : value.error ? <p>文件已移除、发生变化或无法直接预览。请在副本中核对。</p> :
-      value.url ? <img className="s-preview" src={value.url} alt={name}/> : <pre className="s-pre">{value.text}</pre>}
+      value.url ? <img className="s-preview" src={value.url} alt={name}/> : <FileReview value={value} name={name}/>}
+  </Sheet>
+}
+
+function Comparison({ mission, before, after, close }) {
+  const [split, setSplit] = useState(50)
+  const [failed, setFailed] = useState(false)
+  function slide(event) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+    const { left, width } = event.currentTarget.getBoundingClientRect()
+    setSplit(Math.max(0, Math.min(100, Math.round((event.clientX - left) * 100 / width))))
+  }
+  return <Sheet wide title="对照初始页面和交付页面" close={close}>
+    <p className="s-muted">{after.path} · {after.environment} · 第 {after.sample_at} 步</p>
+    {failed ? <p className="s-error">无法读取同一轮的两张截图，请重新核验。</p> : <>
+      <div className="s-compare" style={{ '--split': split + '%' }} onPointerMove={slide}
+        onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); slide(event) }}>
+        <img alt="交付页面" src={link(mission, after.screenshot, true)} onError={() => setFailed(true)}/>
+        <img alt="初始页面" src={link(mission, before.screenshot, true)} onError={() => setFailed(true)}/>
+      </div>
+      <div className="s-row s-compare-controls">
+        <span>初始</span><input type="range" min="0" max="100" aria-label="初始页面可见比例" aria-valuetext={split + '%'}
+          value={split} onChange={e => setSplit(e.target.valueAsNumber)}/><span>交付</span>
+      </div>
+    </>}
   </Sheet>
 }
 
@@ -48,8 +124,10 @@ export function Proof({ mission, compact = false }) {
   const evidence = mission.evidence
   if (!evidence) return null
   const after = evidence.checks.find(row => row.screenshot)
-  const before = mission.before?.find(row => row.screenshot)
-  const image = evidence.changes.find(name => /\.(png|jpe?g)$/i.test(name))
+  const before = mission.before?.find(row => row.screenshot && (!after || row.path === after.path))
+  const comparable = !compact && before && after && after.environment && after.environment === before.environment &&
+    after.sample_at && after.sample_at === before.sample_at
+  const image = evidence.changes.find((name, i) => evidence.change_kinds?.[i] !== 'removed' && /\.(png|jpe?g)$/i.test(name))
   const shots = [!compact && before && ['初始页面', before], after && ['交付页面', after]].filter(Boolean)
   return <div className="s-proof">
     {shots.length ? <div className="s-shots">{shots.map(([label, sample]) =>
@@ -59,6 +137,7 @@ export function Proof({ mission, compact = false }) {
       </button>)}</div> : image && <button className="s-result-picture" onClick={() => setPreview(image)}>
         <img alt={image} src={link(mission, image)}/><small><I name="expand" size={14}/>放大预览</small>
       </button>}
+    {comparable && <button className="s-link" onClick={() => setZoom('compare')}>滑动对照同一步骤<I name="expand" size={14}/></button>}
     {!compact && <>
       {evidence.checks.map((c, n) => <div className="s-line" key={n}><Status value={c.passed ? 'Finished' : 'Failed'}/>
         <span>{c.path} · {({ changed: '文件有改动', exists: '文件存在', contains: '包含文字', absent: '不含文字', switch: '页面切换' })[c.op]} {c.value}</span>
@@ -66,12 +145,15 @@ export function Proof({ mission, compact = false }) {
       {evidence.review && <div className="s-line"><b>复核意见</b><span>{evidence.review.reason}</span>
         <small>{({ pass: '认可', fail: '发现反例', unknown: '未确定' })[evidence.review.verdict]}</small></div>}
     </>}
-    {evidence.change_count > 0 && <details className="s-artifacts"><summary>查看修改 · {evidence.change_count} 个文件</summary>
-      {evidence.changes.map(name => <button key={name} onClick={() => setPreview(name)}><I name="doc" size={14}/>{name}<I name="right" size={13}/></button>)}
+    {evidence.change_count > 0 && <details className="s-artifacts" open={!compact && evidence.change_count <= 3}><summary>查看修改 · {evidence.change_count} 个文件</summary>
+      {evidence.changes.map((name, i) => <button key={name} onClick={() => setPreview(name)} aria-label={name}>
+        <I name="doc" size={14}/>{changeLabel[evidence.change_kinds?.[i]] && <small>{changeLabel[evidence.change_kinds[i]]}</small>}
+        <span>{name}</span><I name="right" size={13}/></button>)}
       {evidence.change_count > evidence.changes.length && <p>仅列出前 200 项，其余请在副本中查看。</p>}
     </details>}
-    {preview && <Artifact mission={mission} name={preview} close={() => setPreview(null)}/>}
-    {zoom && <Sheet wide title={zoom.environment} close={() => setZoom(null)}><img alt="切换检查截图" className="s-preview" src={link(mission, zoom.screenshot, true)}/></Sheet>}
+    {preview && <Artifact key={mission.id + evidence.digest + preview} mission={mission} name={preview} close={() => setPreview(null)}/>}
+    {zoom === 'compare' && comparable && <Comparison mission={mission} before={before} after={after} close={() => setZoom(null)}/>}
+    {zoom?.screenshot && <Sheet wide title={zoom.environment} close={() => setZoom(null)}><img alt="切换检查截图" className="s-preview" src={link(mission, zoom.screenshot, true)}/></Sheet>}
   </div>
 }
 
@@ -107,7 +189,10 @@ function Run({ run, task, latest }) {
 
 export function Control({ mission, compact = false, signoff = false }) {
   const { data, run, openMission } = useDesk()
-  const [confirm, setConfirm] = useState(null)
+  const [pending, setPending] = useState(null)
+  const confirm = pending?.id === mission.id && pending.version === mission.version &&
+    pending.digest === mission.evidence?.digest && pending.action
+  const setConfirm = action => setPending(action && { action, id: mission.id, version: mission.version, digest: mission.evidence?.digest })
   const active = live.includes(mission.status)
   const fields = { id: mission.id, version: mission.version }
   const control = action => run('control_mission', { ...fields, action })
@@ -128,8 +213,16 @@ export function Control({ mission, compact = false, signoff = false }) {
     {!['Accepted', 'Canceled'].includes(mission.status) && !compact && <button className="s-link danger" onClick={() => setConfirm('cancel')}>取消任务</button>}
     {ready && <button className="s-btn primary" onClick={() => setConfirm('accept')}>{signoff ? '收下这一版' : '验收成果'}</button>}
     {confirm && <Sheet title={confirm === 'cancel' ? '停止这项目标？' : '确认接受这一版？'} close={() => setConfirm(null)}>
+      <p className="s-muted">{mission.project_name} · {people[mission.lead].name} · 第 {mission.revision} 版
+        {mission.evidence && ' · 副本 ' + mission.evidence.digest.slice(0, 12)}</p>
+      <div className="s-confirm-goal" tabIndex={0}>
+        <p className="s-text">{mission.goal}</p>
+        {mission.constraints && <p className="s-text">约定 · {mission.constraints}</p>}
+        {mission.messages?.length > 0 && <p className="s-text">最近补充 · {mission.messages.at(-1).text}</p>}
+      </div>
+      {confirm !== 'cancel' && <FileNote mission={mission}/>}
       <p>{confirm === 'cancel' ? '停止关联的运行，保留副本和已有记录。' :
-        mission.status === 'NeedsReview' ? '自动检查不足以证明目标达成。请亲自核对文件和会话后决定。' : '本次检查已通过。确认后保留独立副本，不会自动合并或发布。'}</p>
+        mission.status === 'NeedsReview' ? '自动检查不足以证明目标达成。请亲自核对文件和会话后决定。' : '确认后保留独立副本，不会自动合并或发布。'}</p>
       <div className="s-end"><button className="s-btn" onClick={() => setConfirm(null)}>返回</button>
         <button className="s-btn primary" onClick={async () => {
           const result = confirm === 'cancel' ? await control('cancel') :
@@ -147,13 +240,14 @@ function follow(run, mission, target, text, requestId, draft) {
 }
 
 function NextModel({ route, draft, label }) {
-  const { data } = useDesk()
+  const { data, refresh } = useDesk()
+  if (route?.transport === 'mcp') return null
   const agent = data.runtime.agents.find(a => a.id === route?.runtime)
   if (!agent?.model_select) return null
   const choice = draft.choice || modelChoice(route)
   const fresh = choice.model !== (route.model || '') || (route.effort && !choice.effort)
   return <div className="s-next-model">
-    <ModelField compact label={label} runtime={agent.id} agent={agent} value={choice} onChange={draft.choose}/>
+    <ModelField compact label={label} runtime={agent.id} agent={agent} value={choice} onChange={draft.choose} onCatalog={refresh}/>
     {fresh && <small>将带上最近对话，新开原生会话。</small>}
   </div>
 }
@@ -295,7 +389,7 @@ function Location({ mission }) {
     try { await navigator.clipboard.writeText(mission.work_path); setCopied('已复制') }
     catch { setCopied('请选中路径复制') }
   }
-  return <div className="s-line"><I name="folder"/><div><b>交付副本</b><p className="s-path">{mission.work_path}</p></div>
+  return <div className="s-line"><I name="folder"/><div><details open={copied === '请选中路径复制'}><summary>副本位置</summary><p className="s-path">{mission.work_path}</p></details></div>
     <button className="s-link" onClick={reveal}>{finder ? '在访达显示' : copied || '复制路径'}<I name={finder ? 'external' : 'copy'}/></button></div>
 }
 
@@ -327,7 +421,7 @@ function MissionHandle() {
 }
 
 export function Overview() {
-  const { data, mission: m, index, openMission, selectTask, run, go, navigate, sideWidth, sideFold, setSideFold } = useDesk()
+  const { data, mission: m, index, openMission, selectTask, run, go, navigate, navigation, sideWidth, sideFold, setSideFold } = useDesk()
   const draft = useDraft('mission:' + m.id)
   const note = useRef(null)
   const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
@@ -337,33 +431,69 @@ export function Overview() {
   const editable = !m.trial && (queuing || (['Blocked','WaitingInput','WaitingQuota','Ready','NeedsReview'].includes(m.status) && m.base_sha))
   const ready = ['Ready', 'NeedsReview'].includes(m.status)
   const checks = m.evidence?.checks || []
-  const reason = m.evidence?.review?.reason || (queuing && m.journal?.at(-1)?.reason) || m.note || '请核对这一版是否达到目标。'
-  const detail = m.result ? short(m.result, 180) : m.reason
+  const proof = useRef(null)
+  const title = goalTitle(m.goal, 56)
+  const delivered = ready || m.status === 'Accepted'
+  const reason = ready
+    ? (m.status === 'NeedsReview' ? '还需要你亲自核对，这一版能收下吗？' : '检查已通过，收下这一版吗？')
+    : (queuing && m.journal?.at(-1)?.reason) || attentionNote(m) || labels[m.status]
+  const passed = checks.filter(c => c.passed).length
+  const hasProof = !!(checks.length || m.evidence?.review || m.evidence?.change_count)
+  function revealEvidence() {
+    const files = proof.current?.querySelector('.s-artifacts')
+    if (files) files.open = true
+    const target = files?.querySelector('summary') || proof.current
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'start' })
+  }
+  const editor = editable && <>
+    {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，参与者都可以看到。</p>}
+    {!queuing && !m.journal && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
+    <Editor draft={draft} supportsFiles={Object.values(m.pool || m.routes).every(route => canAttach(route.runtime))}
+      placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
+        const stillHere = navigation.capture()
+        const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
+          text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
+        if (next && !queuing && stillHere()) openMission(next)
+        return !!next
+      }}/>
+  </>
   return <div className={'s-mission' + (sideFold ? ' side-fold' : '')} style={{ '--side-w': sideWidth + 'px' }}>
     <div className="s-overview s-mission-main s-scroll">
       <div className="s-page">
         <div className="s-row s-crumb-bar">
-          <p className="s-muted">{m.project_name} · {labels[m.status]}</p>
+          <p className="s-muted" role="status"><Status value={m.status}/>{labels[m.status]} · 第 {m.revision} 版 · {m.project_name}
+            {m.workflow_name && ' · ' + m.workflow_name}</p>
+          <SaveWorkflow mission={m}/>
           {sideFold && <button className="s-side-reopen" onClick={() => setSideFold(false)}>
             <Portrait who={m.lead} small/><span>展开验收栏</span><I name="panel" size={14}/>
           </button>}
         </div>
-        <div className="s-row s-title"><div><h1>{short(m.goal, 50)}</h1>
-          <p role="status"><Status value={m.status}/>{labels[m.status]} · {currentProgress(m, data.agent_runs) || m.note}</p></div></div>
+        <div className="s-title"><h1 title={m.goal}>{title}</h1>
+          {m.goal !== title && <details className="s-goal"><summary>完整目标</summary><p className="s-text">{m.goal}</p></details>}
+          {!delivered && <p role="status">{currentProgress(m, data.agent_runs) || m.note}</p>}
+        </div>
         {m.trial && <TrialNote key={m.id} mission={m}/>}
         {trial && <button className="s-link" onClick={() => openMission(trial, true)}>对照单会话试验<I name="right" size={14}/></button>}
+        {m.pending_update && <div className="s-tip"><b>待处理的补充</b><p className="s-text">{m.pending_update.text}</p>
+          <FileList files={m.pending_update.attachments}/></div>}
+        {m.result && <div className="s-outcome">{m.result.length > 600 && m.evidence?.change_count
+          ? <details><summary>展开完整回复 · {m.result.length} 字</summary><Markdown text={m.result}/></details>
+          : <Markdown text={m.result}/>}</div>}
+        {m.evidence && <section ref={proof} tabIndex={-1} aria-label="验收证据">
+          {hasProof ? <h3 className="s-chapter">验收证据</h3> :
+            <p className="s-muted">本轮没有文件改动、自动检查或复核意见，请直接核对回复。</p>}
+          <FileNote mission={m}/>
+          <Proof key={m.evidence.digest} mission={m}/>
+          <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)}</p>
+        </section>}
+        <Location mission={m}/>
         <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
           <small>{styles[m.strategy]} · 本轮 {m.calls} 次调用{m.repairs ? ' · 返修 ' + m.repairs + ' 次' : ''}</small>
           <button className="s-link" onClick={() => go('dialog', { who: m.lead, discuss: m.id })}>和{lead}讨论</button></div>
-        <Journal item={m}/>
+        <Journal item={m} compact={delivered}/>
         {m.reason && !m.journal && <p className="s-muted">{m.reason}</p>}
         {m.planner_choice && <p className="s-muted">统筹 · {m.planner_choice.runtime || 'codex'} · {choiceLabel(m.planner_choice, '默认模型')}</p>}
-        {m.pending_update && <div className="s-tip"><b>待处理的补充</b><p className="s-text">{m.pending_update.text}</p>
-          <FileList files={m.pending_update.attachments}/></div>}
-        {m.result && <div className="s-outcome"><Markdown text={m.result}/></div>}
-        {m.evidence && <><h3 className="s-chapter">验收证据</h3><Proof mission={m}/>
-          <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)} · 第 {m.revision} 版</p></>}
-        <Location mission={m}/>
         <div className="s-row s-chapter"><h3>参与会话</h3>
           {!!tasks.length && <button className="s-link" onClick={() => openMission(m)}>{tasks.length > 1 ? '回到双栏' : '查看会话'}<I name="right" size={13}/></button>}</div>
         {tasks.map(t => <button key={t.id} className="s-line" onClick={() => selectTask(t.id)}>
@@ -391,56 +521,33 @@ export function Overview() {
           {m.project_id && !m.base_sha && m.status === 'Blocked' && <button className="s-btn" onClick={() => navigate('projects', m.project_id)}>检查项目设置</button>}
         </details>
       </div>
-      {sideFold && editable && <footer className="s-fixed"><div>
-        {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
-        {!queuing && !m.journal && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
-        <Editor draft={draft} supportsFiles={Object.values(m.pool || m.routes).every(route => canAttach(route.runtime))}
-          placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
-          const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
-            text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
-          if (next && !queuing) openMission(next)
-          return !!next
-        }}/>
-      </div></footer>}
+      {sideFold && editable && <footer className="s-fixed"><div>{editor}</div></footer>}
     </div>
     {!sideFold && <MissionHandle />}
     {!sideFold && <aside className="s-mission-side">
       <div className="s-mission-side-body">
         <div className="s-side-partner">
-          <div className="s-side-partner-id"><Portrait who={m.lead} small/><div><b>{lead}</b><small>{m.journal && queuing ? '正在统筹' : '验收签核'}</small></div></div>
+          <div className="s-side-partner-id"><Portrait who={m.lead} small/><div><b>{lead}</b><small>{ready ? '等你决定' : queuing ? '正在跟进' : labels[m.status]}</small></div></div>
           <Tool name="panel" label="收起验收栏" onClick={() => setSideFold(true)} />
         </div>
-        <div className="s-side-note">
-          <p className="quote">{reason}</p>
-          {detail && detail !== reason && <p className="detail">{detail}</p>}
-        </div>
-        <div className="s-side-checks">
-          <span className="s-muted">复核清单</span>
-          {checks.length ? checks.map((c, n) => <div className="s-side-check-row" key={n}>
-            <span className="k"><Status value={c.passed ? 'Finished' : 'Failed'}/>{c.path}</span>
-            <span className="v">{c.passed ? '通过' : c.reason}</span>
-          </div>) : <p className="s-muted">{m.evidence ? '没有指定自动检查，请亲自核对。' : '交付后会出现检查项。'}</p>}
-        </div>
+        <div className="s-side-note"><p className="quote">{reason}</p></div>
+        {m.evidence && <div className="s-side-checks">
+          <div className="s-side-check-row"><span>自动检查</span><span>{checks.length ? passed + ' / ' + checks.length + ' 通过' : '未设置，需手动核对'}</span></div>
+          <div className="s-side-check-row"><span>独立复核</span><span>{({ pass: '认可', fail: '发现反例', unknown: '未确定' })[m.evidence.review?.verdict] || '未提供结论'}</span></div>
+          {hasProof && <button className="s-link" onClick={revealEvidence}>
+            {m.evidence.change_count ? '查看 ' + m.evidence.change_count + ' 个文件的改动' : '查看核验依据'}<I name="right" size={14}/>
+          </button>}
+        </div>}
         <div className="s-side-decision">
           <div className="s-side-actions-row">
-            {ready ? <Control mission={m} signoff /> : <Control mission={m} />}
-            <button className="s-btn" onClick={() => note.current?.querySelector('textarea')?.focus()}>继续调整</button>
+            <Control mission={m} signoff={ready}/>
+            {editable && <button className="s-btn" onClick={() => note.current?.querySelector('textarea')?.focus()}>{m.status === 'WaitingInput' ? '回复问题' : '继续调整'}</button>}
           </div>
           <div className="s-side-sub-act">
             {!m.trial && !['Accepted','Canceled'].includes(m.status) &&
               <button className="s-link" onClick={() => go('handoff')}>转交给{people[other(m.lead)].name}<I name="switch"/></button>}
           </div>
-          {editable && <div className="s-note-box" ref={note}>
-            {m.strategy !== 'single' && <p className="s-muted s-audience">补充给整个任务，主会话和协作会话都可以看到。</p>}
-            {!queuing && !m.journal && <div className="s-chat-picker"><span>主会话</span><NextModel label="主会话" route={m.routes.writer} draft={draft}/></div>}
-            <Editor draft={draft} supportsFiles={Object.values(m.pool || m.routes).every(route => canAttach(route.runtime))}
-              placeholder={queuing ? '补充要求，当前步骤结束后处理…' : '和' + lead + '说说这件事，继续处理'} onSend={async (text, key) => {
-              const next = queuing ? await run('continue_mission', { id: m.id, version: m.version, queue: true, target: 'goal',
-                text, request_id: key, ...fileFields(draft.files) }) : await follow(run, m, 'goal', text, key, draft)
-              if (next && !queuing) openMission(next)
-              return !!next
-            }}/>
-          </div>}
+          {editable && <div className="s-note-box" ref={note}>{editor}</div>}
         </div>
       </div>
     </aside>}
@@ -448,16 +555,17 @@ export function Overview() {
 }
 
 export function Handoff() {
-  const { mission: m, openMission, run, index } = useDesk()
+  const { mission: m, openMission, run, index, navigation } = useDesk()
   const next = other(m.lead)
   const [version] = useState(m.version)
   const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
   const [busy, setBusy] = useState(false)
   async function transfer() {
+    const stillHere = navigation.capture()
     setBusy(true)
     try {
       const result = await run('handoff_mission', { id: m.id, version, lead: next })
-      if (result) openMission(result)
+      if (result && stillHere()) openMission(result)
     } finally { setBusy(false) }
   }
   return <div className="s-overview s-scroll"><div className="s-page">

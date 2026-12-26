@@ -11,7 +11,7 @@ export function partnerDefault(settings, who) {
 }
 
 export function PartnerModel({ value, change, label, disabled, compact = false }) {
-  const { data } = useDesk()
+  const { data, refresh } = useDesk()
   const [picked, setPicked] = useState(false)
   const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')
   const agent = agents.find(a => a.id === value.runtime)
@@ -21,7 +21,7 @@ export function PartnerModel({ value, change, label, disabled, compact = false }
       {agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>
         {a.label}{a.available ? '' : ' · 未找到命令'}</option>)}
     </select>
-    <ModelField key={value.runtime} compact={compact} autoLoad={picked} agent={agent} runtime={value.runtime} value={value}
+    <ModelField key={value.runtime} compact={compact} autoLoad={picked} agent={agent} runtime={value.runtime} value={value} onCatalog={refresh}
       onChange={next => change({ ...next, runtime: value.runtime })} label={label} disabled={disabled}/>
   </>
 }

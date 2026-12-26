@@ -1,9 +1,41 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assignmentText, attentionGroups, attentionNote, grouping, indexDesk, panes, restoreLayout } from '../../src/desk/layout.js'
+import { assignmentText, attentionGroups, attentionNote, deliveryBrief, goalTitle, grouping, indexDesk, panes, restoreLayout, unlistedFiles } from '../../src/desk/layout.js'
 import { agentNotices } from '../../src/liveRuns.js'
 
+test('task labels retain distinct instructions at the end and never split a code point', () => {
+  const base = '检查展览页面在 Mac 和手机上的布局，保留原来的所有样式。\n'
+  assert.equal(goalTitle('   晴\n  看地图  '), '晴 看地图')
+  assert.match(goalTitle(base + '展示地图', 18), /….*展示地图$/)
+  assert.match(goalTitle(base + '隐藏地图', 18), /….*隐藏地图$/)
+  assert.equal(goalTitle('甲🌊🌊🌊🌊🌊🌊乙', 6), '甲🌊…🌊🌊乙')
+})
+
 const mission = { id: 'a', goal: '改进访客页', peer_assignment: '给两条文案', status: 'Running' }
+
+test('morning deliveries count only pending verified timestamps since 20:00 local time', () => {
+  const now = new Date(2026, 2, 1, 8)
+  const at = new Date(2026, 1, 28, 20).toISOString()
+  const items = ['WaitingInput','Ready','NeedsReview','Blocked','Running','Accepted','Canceled'].map(status =>
+    ({ status, evidence: { at } }))
+  const brief = deliveryBrief(items, now)
+  assert.equal(brief.overnight, 2)
+  assert.equal(brief.summary, '1 项待回复 · 1 项检查通过 · 1 项需亲自核对 · 1 项受阻 · 1 项推进中')
+  assert.equal(deliveryBrief(items, new Date(2026, 2, 1, 12)).overnight, 0)
+  const ready = items[1]
+  assert.equal(deliveryBrief([{ ...ready, trial: true }, { status: 'NeedsReview' },
+    { ...ready, evidence: { at: new Date(2026, 1, 28, 19, 59).toISOString() } },
+    { ...ready, evidence: { at: new Date(2026, 2, 1, 9).toISOString() } }], now).overnight, 0)
+})
+
+test('file hints compare explicit relative mentions only when all changed paths were listed', () => {
+  const result = '改了 `./src/main.js` 和 `资料/简介.md`，参照 `资料/简介.md`。\n' +
+    '`../outside.js` `/root/sample.txt` `https://example.org` `npm test` \n```\n`code.txt`\n```'
+  const evidence = { changes: ['src/main.js'], change_count: 1 }
+  assert.deepEqual(unlistedFiles({ result, evidence }), ['资料/简介.md'])
+  assert.deepEqual(unlistedFiles({ result, evidence: { ...evidence, change_count: 205 } }), [])
+  assert.deepEqual(unlistedFiles({ result }), [])
+})
 const data = {
   projects: [{ id: 'x', name: '三天世界' }, { id: 'y', name: '三天世界' }],
   missions: [mission],
@@ -87,6 +119,7 @@ test('a goal appears once in the decision list, without inflating automated clai
   assert.equal(attentionNote({ status: 'WaitingInput', result: '已准备两张。\n请选一张。' }), '请选一张。')
   const evidence = { checks: [{ op: 'switch', passed: true, count: 20 }], change_count: 1 }
   assert.match(attentionNote({ status: 'Ready', repairs: 1, evidence }), /切换 20 次通过 · 返修 1 次 · 1 个文件/)
+  assert.equal(attentionNote({ status: 'Ready', evidence: { checks: [] } }), '没有指定自动检查')
   assert.doesNotMatch(attentionNote({ status: 'NeedsReview', evidence }), /通过/)
   assert.equal(attentionNote({ status: 'Blocked', note: '没有收到回复', evidence }), '没有收到回复')
 })

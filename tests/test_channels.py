@@ -58,10 +58,26 @@ class ChannelTests(unittest.TestCase):
 
             store.agent_models("cursor", refresh=True)
             self.assertTrue(status()["login_needed"])
+            with self.assertRaisesRegex(ValueError, "Cursor 命令行认证失败"):
+                store.action("create_mission", {"standalone": True, "runtime": "cursor", "mode": "single",
+                             "goal": "列出两个标题", "request_id": "cursor-catalog-rejected"})
+            self.assertEqual(store.all("mission"), [])
+            self.assertEqual(store.all("agent_run"), [])
             store.agent_models("cursor", refresh=True)
             self.assertFalse(status()["login_needed"])
+            channel_health.check_catalog(store, {"runtime": "cursor", "stamp": status()["stamp"]})
             self.assertEqual(status()["catalog_check"]["count"], 1)
             self.assertIsNone(status()["last_response_at"])
+
+    def test_cli_activity_requires_a_start_receipt_and_current_channel(self):
+        run = {"runtime": "cursor", "channel_stamp": "v1", "status": "Running", "process_started_at": "05"}
+        previous = {**run, "status": "Finished", "finished_at": "04"}
+        other = [{**run, **change} for change in ({"process_started_at": None}, {"transport": "mcp"},
+                 {"channel_stamp": "v0"}, {"chatgpt": True}, {"runtime": "kimi"}, {"status": "Canceled"})]
+        state = channel_health.snapshot("cursor", "v1", [*other, run, previous], [], {}, {})
+        self.assertEqual(state["running_count"], 1)
+        self.assertEqual(state["last_response_at"], "04")
+        self.assertEqual(channel_health.snapshot("cursor", "v1", other, [], {}, {})["running_count"], 0)
 
     def test_cursor_status_cannot_overrule_a_refused_model_list(self):
         key = ("cursor", "same-client")

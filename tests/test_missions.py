@@ -44,6 +44,11 @@ elif scenario == "question" and not session:
     result = "要哪种颜色？\\n【需要你回复】"
 elif scenario not in ("never", "retry-stall") and (scenario != "repair" or "失败证据" in prompt):
     Path("page.txt").write_text("rendered")
+    if scenario == "diff":
+        Path("old").write_text("revised")
+        Path("keep").unlink()
+        Path("added").chmod(0o700)
+        Path("report.md").write_text("正文" * 40000)
     if "独立建议" in prompt or "保留窗外的海" in prompt:
         Path("combined.txt").write_text("海")
 print(json.dumps({"result":result, "session": session or "native-" + role}))
@@ -103,6 +108,85 @@ class MissionTests(unittest.TestCase):
 
     def change(self, name, m, **kw):
         return self.store.action(name + "_mission", {"id": m["id"], "version": m["version"], **kw})
+
+    def test_named_workflow_restores_roles_without_drafts_and_rechecks_scope(self):
+        for client in (self.writer, self.peer):
+            client.model_flag, client.efforts = "--model", ("low", "high")
+        m = self.wait(self.create(mode="pair", lead="yan", peer_runtime=self.peer.id, model="primary", effort="high",
+                                  peer_model="second", peer_effort="low", constraints="一次性要求",
+                                  peer_assignment="临时说明", goal="旧的任务标题")["id"])
+        save = {"id": m["id"], "version": m["version"], "name": "开发与交叉审核"}
+        with self.assertRaisesRegex(ValueError, "亲自验收"):
+            self.store.action("save_workflow", save)
+        accepted = self.change("accept", m, digest=m["evidence"]["digest"])
+        save["version"] = accepted["version"]
+        flow = self.store.action("save_workflow", save)["id"]
+        saved = self.store._settings()["workflows"][0]
+        self.assertEqual(saved["roles"]["peer"]["effort"], "low")
+        for field in ("旧的任务标题", "一次性要求", "临时说明", "page.txt", str(self.source), "executable", "digest"):
+            self.assertNotIn(field, json.dumps(saved, ensure_ascii=False))
+        with self.assertRaisesRegex(ValueError, "同名"):
+            self.store.action("save_workflow", {**save, "name": "开发和交叉审核"})
+        project = self.store.get("project", self.project["id"])
+        params = {"workflow_id": flow, "project_id": project["id"], "lead": "yan", "goal": "看新版的展览",
+                  "request_id": "test-workflow-reuse"}
+        for changed in ({"lead": "qing"}, {"project_id": None, "standalone": True}, {"runtime": "codex"},
+                        {"takeover": True}, {"reference_ids": ["other"]}, {"bridge_id": "fake"}):
+            with self.assertRaises(ValueError):
+                self.store.action("create_mission", {**params, **changed})
+        with patch("server.teams.command_stamp", return_value="version-changed"):
+            with self.assertRaisesRegex(ValueError, "通道"):
+                self.store.action("create_mission", params)
+        self.assertEqual(len(self.store.all("mission")), 1)
+        fresh = self.wait(self.store.action("create_mission", params)["id"])
+        self.assertEqual(fresh["goal"], params["goal"])
+        self.assertEqual(fresh["workflow_name"], save["name"])
+        self.assertEqual(fresh["routes"], m["routes"])
+        self.assertEqual((fresh["checks"], fresh["constraints"], fresh["peer_assignment"]), ([], "", ""))
+        self.assertNotIn("旧的任务标题", self.writer.invocations[-1][1])
+        chat = {"partner": "yan", "project_id": project["id"], "project_version": project["updated_at"],
+                "question": "砚，按照上次开发和交叉审核的方式，帮我整理新的访谈提纲。", "request_id": "workflow-in-chat"}
+        reply = self.store.action("chat_partner", chat)
+        self.assertTrue(reply.get("work_id"), self.store.get("partner_turn", reply["id"])["answer"])
+        replay = self.wait(reply["work_id"])
+        self.assertEqual(replay["goal"], "帮我整理新的访谈提纲。")
+        self.assertEqual(replay["routes"], m["routes"])
+        self.assertEqual(self.store.action("chat_partner", chat), reply)
+        with self.assertRaises(ValueError):
+            self.store.action("remove_workflow", {"id": flow})
+        self.store.action("remove_workflow", {"id": flow, "project_id": project["id"]})
+        self.assertEqual(self.store.action("create_mission", params)["id"], fresh["id"])
+        with self.assertRaisesRegex(ValueError, "没有这条流程"):
+            self.store.action("create_mission", {**params, "request_id": "run-deleted-workflow"})
+
+    def test_workflow_names_require_a_unique_match_and_survive_backup(self):
+        m = self.wait(self.create(lead="qing")["id"])
+        accepted = self.change("accept", m, digest=m["evidence"]["digest"])
+        project = self.store.get("project", self.project["id"])
+        save = {"id": m["id"], "version": accepted["version"]}
+        first, second = [self.store.action("save_workflow", {**save, "name": name})["id"]
+                         for name in ("独立完成", "简报")]
+        chat = {"partner": "qing", "project_id": project["id"], "project_version": project["updated_at"]}
+        for index, message in enumerate(({"question": "按上次的流程，整理活动安排"},
+                                         {"question": "按「独立完成」流程，整理活动安排", "workflow_id": second},
+                                         {"question": "按「简报」流程，派 Kimi 整理活动安排"})):
+            request = {**chat, **message, "request_id": "ambiguous-flow-" + str(index)}
+            reply = self.store.action("chat_partner", request)
+            self.assertTrue(reply.get("keep_draft"), reply)
+            self.assertFalse(reply.get("work_id"))
+            self.assertEqual(self.store.action("chat_partner", request), reply)
+        self.assertEqual(len(self.store.all("mission")), 1)
+        backup = self.store.action("create_backup", {})
+        self.store.action("remove_workflow", {"id": first, "project_id": project["id"]})
+        self.store.action("restore_backup", {"id": backup["id"]})
+        entries = self.store._settings()["workflows"]
+        self.assertEqual([r["id"] for r in entries], [second, first])
+        restored = self.wait(self.store.action("create_mission", {
+            "workflow_id": first, "lead": "qing", "project_id": project["id"], "goal": "制作简报",
+            "request_id": "restore-saved-flow"})["id"])
+        # The old check on page.txt must not be silently applied to this new task.
+        self.assertEqual((restored["status"], restored["checks"]), ("NeedsReview", []))
+        self.assertEqual(restored["routes"], m["routes"])
 
     def test_lie_fails_check_and_repairs_in_same_conversation_accept_once(self):
         self.writer.scenario = "repair"
@@ -476,6 +560,54 @@ class MissionTests(unittest.TestCase):
         for name in ("extra", "unrelated", "ignored", ".env.test"):
             (self.source / name).write_text("fixture")
         return git
+
+    def test_review_diff_checks_frozen_bytes_and_preserves_private_source(self):
+        git = self._edited_repo()
+        before = git("status", "--porcelain=v1")
+        self.writer.scenario = "diff"
+        m = self.wait(self.create(takeover=True)["id"])
+        self.assertEqual(m["status"], "Ready", m.get("note"))
+        evidence = m["evidence"]
+        kinds = dict(zip(evidence["changes"], evidence["change_kinds"]))
+        self.assertEqual(kinds, {"old": "modified", "page.txt": "added", "report.md": "added",
+                                "keep": "removed", "added": "modified"})
+
+        def view(name, digest=evidence["digest"]):
+            mime, payload = self.store.mission_preview(m["id"], name, review=digest)
+            self.assertIn("application/json", mime)
+            return json.loads(payload)
+
+        self.assertEqual(view("page.txt"), {"kind": "added", "text": "rendered", "truncated": False})
+        self.assertTrue(view("report.md")["truncated"])
+        self.assertEqual(len(view("report.md")["text"]), 75000)
+        self.assertEqual(view("keep"), {"kind": "removed", "text": "base", "truncated": False})
+        self.assertEqual(view("added")["mode"], "增加了执行权限")
+        old = view("old")
+        self.assertEqual(old["kind"], "modified")
+        self.assertEqual(old["text"], "revised")
+        self.assertIn("-latest", "\n".join(old["diff"]))
+        self.assertIn("+revised", "\n".join(old["diff"]))
+        self.assertNotIn("staged", str(old))
+        self.assertEqual(before, git("status", "--porcelain=v1"))
+        for path in ("extra", ".env.test", "../old", ".gitignore"):
+            with self.assertRaises(ValueError):
+                view(path)
+        with self.assertRaises(ValueError):
+            view("old", "expired")
+        with self.assertRaises(ValueError):
+            self.store.mission_preview(m["id"], "keep")
+
+        (self.source / "old").write_text("later-private-edit")
+        self.assertNotIn("diff", view("old"))
+        self.assertNotIn("later-private-edit", str(view("old")))
+        self.assertEqual(view("old")["text"], "revised")
+        (self.source / "keep").unlink()
+        (self.source / "keep").symlink_to(self.source / "old")
+        self.assertNotIn("later-private-edit", str(view("keep")))
+        self.assertIn("note", view("keep"))
+        (Path(m["work_path"]) / "page.txt").write_text("unverified change")
+        with self.assertRaisesRegex(ValueError, "副本已变化"):
+            view("old")
 
     def test_takeover_uses_saved_content_preserves_index_and_filters_extras(self):
         from server.conductor import work_order

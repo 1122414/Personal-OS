@@ -13,17 +13,18 @@ import threading
 import time
 from pathlib import Path
 
-from . import attachments, native_work, partner_models, teams
+from . import attachments, channel_health, native_work, partner_models, teams, workflows
 from .teams import local_route
 from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
-from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, takeover_files, web_helper
+from .mission_files import (PREVIEW_CHARS, criteria, fingerprint, inspect_candidate, inventory, preview_bytes,
+                            regular_path, snapshot, takeover_files, text_review, web_helper)
 from .partners import PERSONAS, ask_codex, partner_id, request_key, shared_updates
 from .runtime import RUNTIMES, can_resume, command_stamp
 
 MISSION_KINDS = ("mission", "mission_base", "mission_receipt")
 MISSION_ACTIONS = ("create_mission", "handoff_mission", "control_mission", "continue_mission", "accept_mission",
-                   "clear_dispatch_profile", "set_partner_team")
+                   "clear_dispatch_profile", "set_partner_team", "save_workflow", "remove_workflow")
 ACTIVE = {"Preparing", "Planning", "Running", "Verifying", "Paused"}
 FINISHED = {"Canceled", "Accepted"}
 MAX_ATTEMPTS = 2
@@ -119,8 +120,11 @@ class MissionMixin(SupervisionMixin):
             raise ValueError("目标已交接或变更，请刷新后再操作")
         return item
 
-    def mission_preview(self, key, name, proof=False):
+    def mission_preview(self, key, name, proof=False, *, review=None):
         item = self._existing("mission", {"id": key})
+        evidence = item.get("evidence") or {}
+        if review is not None and (proof or not review or review != evidence.get("digest")):
+            raise ValueError("请重新打开当前版本的交付文件")
         if proof:
             if not re.fullmatch(r"[a-f0-9]{64}", name):
                 raise ValueError("截图编号无效")
@@ -133,24 +137,36 @@ class MissionMixin(SupervisionMixin):
                 if hashlib.sha256(data).hexdigest() == name:
                     return "image/png", data
             raise ValueError("截图已变更")
-        evidence = item.get("evidence") or {}
         if name not in evidence.get("changes", []):
             raise ValueError("此文件不在已核对的改动中")
         root = self._candidate(item)
         current = inventory(root)
         if fingerprint(current) != evidence["digest"]:
             raise ValueError("副本已变化，请重新核验")
-        file = regular_path(root, name)
-        if file.stat().st_size > 8_000_000:
-            raise ValueError("文件超过预览大小，请在副本中查看")
-        data = file.read_bytes()
-        if not current[name].startswith(hashlib.sha256(data).hexdigest()):
-            raise ValueError("读取期间文件已变化")
+        if name not in current and review is None:
+            raise ValueError("交付副本中已无此文件")
+        data = preview_bytes(root, name, current[name]) if name in current else None
         for signature, mime in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg")):
-            if data.startswith(signature):
+            if data and data.startswith(signature):
                 return mime, data
         try:
-            return "text/plain; charset=utf-8", data.decode("utf-8")[:75000].encode()
+            if review is None:
+                return "text/plain; charset=utf-8", data.decode("utf-8")[:PREVIEW_CHARS].encode()
+            record = self.get("mission_base", "base-" + key)
+            if not record or fingerprint(record["files"]) != item["base_digest"]:
+                raise ValueError("基线记录缺失或已损坏")
+            original = record["files"].get(name)
+            if original == current.get(name):
+                raise ValueError("交付文件与基线一致")
+            source = None
+            if original:
+                try:
+                    self._require_project(item)
+                    source = item["source"]
+                except (ValueError, OSError, RuntimeError):
+                    pass  # A detached project must never grant access to a replacement path.
+            result = text_review(data, original, source, name, current.get(name))
+            return "application/json; charset=utf-8", json.dumps(result, ensure_ascii=False).encode()
         except UnicodeError:
             raise ValueError("此文件需要在副本中查看") from None
 
@@ -160,6 +176,12 @@ class MissionMixin(SupervisionMixin):
 
     def set_partner_team(self, p):
         return teams.set_team(self, p)
+
+    def save_workflow(self, p):
+        return workflows.save(self, p)
+
+    def remove_workflow(self, p):
+        return workflows.remove(self, p)
 
     def clear_dispatch_profile(self, p):
         project = self._existing("project", p)
@@ -195,6 +217,9 @@ class MissionMixin(SupervisionMixin):
             raise ValueError("项目路径或状态已改变，请核对目标归属")
 
     def create_mission(self, p, *, trial=None):
+        if "workflow_id" in p and (trial or not isinstance(p["workflow_id"], str) or not p["workflow_id"]
+                                   or set(p) - workflows.REQUEST_FIELDS):
+            raise ValueError("流程不接收旧授权、额外会话或分工覆盖，请另行指定任务")
         key = request_key("mission", p.get("request_id"))
         existing = self.get("mission", key)
         if existing:
@@ -226,6 +251,11 @@ class MissionMixin(SupervisionMixin):
         lead = partner_id(p.get("lead", settings["partner_lead"]))
         project_id = project["id"] if project else None
         source = self._project_source(project) if project else None
+        workflow = None
+        request_digest = self._request_digest(p)
+        if "workflow_id" in p:
+            workflow = workflows.resolve(settings, project_id, lead, key=p["workflow_id"])
+            p = {**p, **workflows.expand(self, workflow, settings)}
         if "expected_workspace" in p and project.get("workspace_path") != p["expected_workspace"]:
             raise ValueError("项目工作目录已变化，请核对后再派发")
         scope = takeover_files(p)
@@ -293,6 +323,17 @@ class MissionMixin(SupervisionMixin):
             if mode == "supervised" or choice.get("chatgpt") or choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
                 planning["planner_choice"] = choice
         planner_stamp = command_stamp(planner)
+        if planner:
+            channel_health.check_catalog(self, choice, planner_stamp)
+        if mode in ("supervised", "smart"):
+            pool = grouping["pool"]
+            required = {grouping.get(k) for k in ("first", "then_write", "require_review", "fix_by")}
+            for rid, route in pool.items():
+                if rid in required or len(pool) == 1:
+                    channel_health.check_catalog(self, route)
+        else:
+            for route in routes.values():
+                channel_health.check_catalog(self, route)
         route_signature = fingerprint({"routes": routes, "planner": planner_stamp, **planning,
                                        **({"review_role": grouping["review_role"]} if mode == "team" else {})})
         if quick is not None and route_signature != profile["signature"]:
@@ -332,7 +373,7 @@ class MissionMixin(SupervisionMixin):
             if links or trial or todo_id:
                 raise ValueError("目标只能关联一个来源")
             links[field] = self._existing(kind, {"id": p[field]})["id"]
-        mission = {"id": key, "request_digest": self._request_digest(p), "project_id": project_id, **links,
+        mission = {"id": key, "request_digest": request_digest, "project_id": project_id, **links,
                    "project_name": project["name"] if project else "不关联项目", "standalone": project is None,
                    "source": source, **scope, "goal": goal, "constraints": constraints,
                    "decisions": decisions, "references": references, "todo_id": todo_id, "lead": lead, "mode": mode, "routes": routes,
@@ -341,6 +382,8 @@ class MissionMixin(SupervisionMixin):
                    "paused": False, "calls": 0, "repairs": 0, "evidence": None, "result": "", "base_sha": None,
                    "planner_stamp": planner_stamp, **planning, **grouping, "profile_version": quick,
                    "policy": "local-v1", "work_path": str(self._candidate({"id": key}))}
+        if workflow:
+            workflows.verify(workflow, mission)
         if trial:
             parent, comparison = trial
             baseline_writer = parent["routes"]["writer"]
@@ -644,6 +687,7 @@ class MissionMixin(SupervisionMixin):
             route = item["routes"][role]
             runtime = RUNTIMES.get(route["runtime"])
             native = route.get("transport") == "mcp" and item.get("bridge_id")
+            channel_health.check_catalog(self, route)
             if (not runtime or runtime.remote or not native and (runtime.command_path(self._settings()) != route["executable"]
                     or command_stamp(route["executable"]) != route["stamp"])):
                 raise ValueError("已授权的通道不可用或发生变化，未更换其他通道")

@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { attentionGroups, attentionNote, decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
-import { DeskContext, I, Portrait, Status, StudioArt, Tool, images, useDesk } from './parts'
+import { attentionGroups, attentionNote, decisions, deliveryBrief, goalTitle, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
+import { DeskContext, I, Portrait, Sheet, Status, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
-import Dispatch from './Dispatch'
-import { Handoff, Overview, Sessions } from './Sessions'
+import { closeDispatch, dispatchSource, navigationIntent, scopeKey } from './dispatchDraft'
+import { DeliveryPreview, Handoff, Overview, Sessions } from './Sessions'
 import { Library, Projects, Settings, Todos } from './Sections'
 import Queue from './Queue'
 import { ungrouped } from './routes'
@@ -12,6 +12,7 @@ import { THEMES, migrateTheme, resolveTheme, themeByHour } from '../theme'
 const sections = { work: '工作台', todos: '待办', projects: '项目', library: '资料库', settings: '设置' }
 const primary = [['work', 'desk'], ['todos', 'todo'], ['projects', 'folder'], ['library', 'library']]
 const storageKey = 'personal-os.layout.v1'
+const Dispatch = React.lazy(() => import('./Dispatch'))
 
 function storedLayout() {
   try { return JSON.parse(localStorage.getItem(storageKey)) }
@@ -118,7 +119,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
           const value = tasks ? item.status : item.runs[0]?.status || item.status
           return <div key={item.id} className={'s-entry' + (selected ? ' selected' : '')}>
             <button onClick={() => tasks ? openMission(item, true) : selectTask(item.id)} title={item.goal || item.title}>
-              <Status value={value}/><span><b>{(tasks ? item.trial : item.mission?.trial) && '试验 · '}{tasks ? short(item.goal, 38) : item.title}</b>
+              <Status value={value}/><span><b>{(tasks ? item.trial : item.mission?.trial) && '试验 · '}{goalTitle(tasks ? item.goal : item.title, 18)}</b>
                 <small>{tasks ? labels[item.status] + ' · ' + Object.keys(item.sessions).length + ' 个会话' :
                   item.agent_id + ' · ' + (labels[value] || '已登记')}</small></span>
               {!tasks && selected && layout.ids.length > 1 && <em>{slot ? '右栏' : '左栏'}</em>}
@@ -130,7 +131,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
         {!items.length && <div className="s-quiet">{search ? '未找到匹配项' : tasks ? '还没有目标' : '还没有会话'}</div>}
       </div>
       <button className="s-index-end" onClick={() => go('queue', { tool: 'tasks' })}>任务与审核<I name="right" size={13}/></button>
-    </div> : <div className="s-index">
+    </div> : section !== 'todos' && <div className="s-index">
       <div className="s-scroll"><div className="s-row s-subtitle">常用项目<Tool name="plus" label="新建项目" onClick={() => open('project')}/></div>
         {data.projects.filter(p => p.status === 'Active').slice(0, 5).map(p => <button className="s-pin" key={p.id} onClick={() => go('projects', { project: p.id })}><I name="folder" size={15}/><span>{p.name}</span></button>)}
         <div className="s-row s-subtitle">今天要做<Tool name="plus" label="打开待办" onClick={() => go('todos')}/></div>
@@ -149,7 +150,9 @@ function pairedSessions(m) {
 }
 
 function Toolbar() {
-  const { view, lead, go, who, mission, project, assignment, layout, index, openMission, start, sendLayout, setDrawer, selectTask } = useDesk()
+  const { view, lead, go, who, mission, project, assignment, layout, index, openMission, start, sendLayout, setDrawer, selectTask, dispatches, setDispatches } = useDesk()
+  const draft = assignment && dispatches[assignment.source]?.forms[scopeKey(assignment.scope)]
+  const [discard, setDiscard] = useState(false)
   const [menu, setMenu] = useState(false)
   useEffect(() => {
     if (!menu) return
@@ -160,7 +163,7 @@ function Toolbar() {
   const active = index.tasks.get(layout.active)
   const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
   const titles = { queue: '任务与审核', attention: '等你处理', dialog: '与' + people[who].name + '对话', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
-  const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
+  const title = view === 'summary' ? '任务详情' : titles[view] || goalTitle(current?.goal || active?.title || '工作台')
   const projectName = ['dispatch', 'attention'].includes(view) ? '工作台' : current?.project_name || project?.name || '工作台'
   const panesOpen = layout.ids.length > 0
   const rightOptions = [...index.tasks.values()].filter(item => !layout.ids.includes(item.id))
@@ -185,7 +188,17 @@ function Toolbar() {
           <button onClick={() => go('work')}>返回工作台</button>
         </div></>}
       </div>}
-      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work', assignment?.back)}>取消</button> :
+      {draft && !draft.pending && <button className="s-link s-faint" onClick={() => setDiscard(true)}>丢弃草稿</button>}
+      {discard && draft && <Sheet title="丢弃当前范围的草稿？" close={() => setDiscard(false)}>
+        <p>只清除本页未提交的内容，其他项目和原对话不受影响。</p>
+        <div className="s-end"><button className="s-btn" onClick={() => setDiscard(false)}>继续编辑</button>
+          <button className="s-btn danger" onClick={() => {
+            setDispatches(book => closeDispatch(book, assignment.source, assignment.scope, null, true))
+            go(assignment.origin, assignment.back)
+          }}>确认丢弃</button></div>
+      </Sheet>}
+      {['dispatch', 'handoff'].includes(view) ? <button className="s-btn" onClick={() => current ? openMission(current, true) : go(assignment?.origin || 'work', assignment?.back)}>
+        {draft && !draft.pending ? '暂存并返回' : draft ? '返回' : '取消'}</button> :
         <button className="s-btn primary" onClick={() => start()}><I name="plus" size={16}/>新任务</button>}
     </div>
   </header>
@@ -196,19 +209,21 @@ function Attention() {
   const groups = attentionGroups(data.missions)
   const waiting = groups.reduce((total, group) => total + group.items.length, 0)
   const actions = { WaitingInput: '去回复', Ready: '看成果', NeedsReview: '亲自核对', Blocked: '查看原因', WaitingQuota: '查看通道' }
-  const active = data.missions.filter(m => live.includes(m.status)).length
+  const { overnight, summary } = deliveryBrief(data.missions)
   return <div className="s-scroll"><div className="s-page s-attention">
     <div className="s-row s-title">
-      <div><h1>{waiting ? '有 ' + waiting + ' 件事等你看看。' : '暂时没有需要你处理的事。'}</h1>
-        <p>{data.today} · {people[lead].name}在这里{active > 0 ? ' · 另有 ' + active + ' 项正在推进' : ''}</p></div>
-      <StudioArt who={lead}/>
+      <div><h1>{overnight ? '昨晚八点以来，收到 ' + overnight + ' 份待验收成果。' :
+        waiting ? '有 ' + waiting + ' 件事等你看看。' : '暂时没有需要你处理的事。'}</h1>
+        <p>{people[lead].name} · {data.today}{summary && ' · ' + summary}</p></div>
+      <Portrait who={lead}/>
     </div>
     {groups.map(group => <section key={group.title}>
       <h3>{group.title}<small>{group.items.length}</small></h3>
       {group.items.map(m => <button className="s-decision" key={m.id} onClick={() => openMission(m, true)}>
         <Portrait who={m.lead} small/>
         <span><small>{m.project_name} · {people[m.lead].name} · {m.updated_at.slice(5, 10)} {time(m.updated_at)}{m.trial && ' · 试验'}</small>
-          <strong>{short(m.goal, 85)}</strong>
+          <strong title={m.goal}>{goalTitle(m.goal, 45)}</strong>
+          {['Ready','NeedsReview'].includes(m.status) && <DeliveryPreview mission={m}/>}
           {['Ready','NeedsReview'].includes(m.status) && m.result?.trim() && <span>{short(m.result.trim(), 155)}</span>}
           <span className={m.status === 'Ready' ? 's-muted' : 's-waiting'}>{short(attentionNote(m), 170)}</span>
         </span>
@@ -237,6 +252,8 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   const [projectId, setProjectId] = useState('')
   const [drafts, setDrafts] = useState({})
   const [assignment, setAssignment] = useState(null)
+  const [dispatches, setDispatches] = useState({})
+  const [navigation] = useState(navigationIntent)
   const [drawer, setDrawer] = useState(false)
   const [folded, setFolded] = useState(false)
   const [tab, setTab] = useState(view === 'attention' ? 'tasks' : 'sessions')
@@ -256,6 +273,7 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   const project = index.projects.get(activeProjectId)
 
   function go(next, options = {}) {
+    navigation.move()
     setDrawer(false)
     if (['library', 'queue', 'todos'].includes(next)) setTool({ page: options.tool, focus: options.focus, anchor: options.anchor, session: options.session })
     if (options.who) setWho(options.who)
@@ -276,10 +294,13 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   }
 
   function start(options = {}) {
-    const back = view === 'dispatch' ? assignment?.back : {
+    if (view === 'dispatch') return
+    const source = dispatchSource(options)
+    const scope = options.todo?.project_id || (options.project ?? dispatches[source]?.project ?? '')
+    const back = {
       tool: tool?.page, focus: options.recordId || options.intelligenceId || options.todo?.id || tool?.focus, discuss: discussion,
     }
-    setAssignment({ ...options, back, origin: view === 'dispatch' ? assignment?.origin : view,
+    setAssignment({ ...options, source, scope, back, origin: view,
       lead: options.lead || (view === 'dialog' ? who : lead) })
     go('dispatch', { keep: true })
   }
@@ -363,7 +384,8 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
   }, [section, layout.ids.length])
 
   const context = { data, direct, tool, run, refresh, open, navigate, go, section, view, who, lead, project, setProjectId, index, mission, layout, discussion,
-    sendLayout, openMission, selectTask, start, assignment, drafts, setDrafts, setDrawer, themed, setThemed, setFollowing,
+    sendLayout, openMission, selectTask, start, assignment, setAssignment, dispatches, setDispatches, navigation,
+    drafts, setDrafts, setDrawer, themed, setThemed, setFollowing,
     sideWidth, setSideWidth, sideFold, setSideFold }
   return <DeskContext.Provider value={context}>
     <Sky theme={resolveTheme(data.settings)} />
@@ -374,7 +396,9 @@ export default function Desk({ data, run, refresh, open, navigate, request }) {
         {section === 'work' && <><Toolbar key={view} />
           {['welcome','dialog'].includes(view) && <Companion key={view === 'welcome' ? lead : who} />}
           {view === 'attention' && <Attention/>}
-          {view === 'dispatch' && <Dispatch />}
+          {view === 'dispatch' && <React.Suspense fallback={<p className="s-page" role="status">正在打开任务草稿…</p>}>
+            <Dispatch key={assignment.scope}/>
+          </React.Suspense>}
           {view === 'queue' && <Queue/>}
           {view === 'sessions' && <Sessions />}
           {view === 'summary' && (mission ? <Overview key={mission.id}/> : <Companion />)}

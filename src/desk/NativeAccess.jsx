@@ -1,11 +1,8 @@
 import React, { useState } from 'react'
 import { choiceLabel, modelDefault } from '../modelChoice'
 import { I, useDesk } from './parts'
-import { nativeLabel, receiptTime } from './channelStatus'
+import { clientNames as clients, clientRuntime as channel, nativeLabel, receiptTime } from './channelStatus'
 import { people } from './layout'
-
-const clients = { codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' }
-const channel = id => id === 'antigravity' ? 'gemini' : id
 
 const pickup = '请通过 personal_os 的 partner_status 核对授权。用 claim_work 领取一项分工，等待时沿用同一 claim_id。只通过 read_work 查看副本和汇报进度，按分工用 return_work 回交结果。不要直接编辑真实项目。未领到或授权失效时请说明。'
 

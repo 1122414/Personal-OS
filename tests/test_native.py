@@ -237,6 +237,43 @@ class NativeHandoffTests(unittest.TestCase):
             self.send("return_work", {**claim, "digest": job["digest"], "result": '{"verdict":"pass","reason":"清晰"}'}, "antigravity")
             self.assertEqual(self.wait(result["work_id"])["status"], "NeedsReview")
 
+    def test_saved_desktop_workflow_requires_fresh_identical_grant_and_never_reuses_credentials(self):
+        original = self.enable()
+        result = self.store.action("chat_partner", dict(partner="qing", question="让 Antigravity 审核这份标题",
+                                   partner_runtime="codex", model="", effort="", request_id="old-chat-flow"))
+        job, claim = self.claim("previous")
+        self.send("return_work", {**claim, "digest": job["digest"], "result": '{"verdict":"pass","reason":"清晰"}'}, "antigravity")
+        item = self.wait(result["work_id"])
+        accepted = self.store.action("accept_mission", {"id": item["id"], "version": item["version"],
+                                     "digest": item["evidence"]["digest"], "manual_review": True})
+        flow = self.store.action("save_workflow", {"id": item["id"], "version": accepted["version"], "name": "独立核对"})
+        recipe = self.store._settings()["workflows"][0]
+        self.assertEqual(recipe["access"], "desktop")
+        self.assertNotIn(original["id"], json.dumps(recipe))
+        payload = {"workflow_id": flow["id"], "standalone": True, "request_id": "new-flow-case",
+                   "goal": "核对新的封面", "lead": "qing"}
+        with self.assertRaisesRegex(ValueError, "重新授权"):
+            self.store.action("create_mission", payload)
+        self.store.action("configure_native", {"enabled": False})
+        self.enable(clients=["cursor"], native=["cursor"], members=[])
+        with self.assertRaises(ValueError):
+            self.store.action("create_mission", payload)
+        self.assertFalse(self.bridge.view()["mission_id"])
+        self.store.action("configure_native", {"enabled": False})
+        current = self.enable()
+        self.assertNotEqual(current["id"], original["id"])
+        ret = self.store.action("chat_partner", dict(partner="qing", question="按「独立核对」流程，核对新的封面",
+                                workflow_id=flow["id"], request_id="flow-restore-qa"))
+        self.assertTrue(ret.get("work_id"), self.store.get("partner_turn", ret["id"])["answer"])
+        updated, pickup = self.claim("renewed")
+        self.assertEqual(updated["role"], job["role"])
+        self.assertNotIn("这份标题", str(updated))
+        self.send("return_work", {**pickup, "digest": updated["digest"], "result": '{"verdict":"pass","reason":"正确"}'}, "antigravity")
+        finish = self.wait(ret["work_id"])
+        self.assertEqual(finish["bridge_id"], current["id"])
+        self.assertEqual(finish["status"], "NeedsReview")
+        self.author.assert_not_called()
+
     def test_yan_uses_authorized_cursor_desktop_without_clearing_cli_refusal(self):
         from server.runtime import command_stamp
         self.store.channel_checks["cursor", command_stamp(sys.executable), "catalog"] = {

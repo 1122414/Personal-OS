@@ -1,5 +1,8 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { people, requestId } from './layout'
+import { bindChatTarget, chatScope, selectChatProject } from './dispatchDraft'
+import { workflowPrefix } from './workflowRoutes'
+import { resolveTheme } from '../theme'
 import { useFileInput } from './Attachments'
 import { fileMessage } from './fileInputs'
 
@@ -68,10 +71,16 @@ export function Portrait({ who, small = false }) {
   return <span className={'s-face ' + who + (small ? ' small' : '')} style={url ? { backgroundImage: 'url(' + url + ')' } : {}} aria-hidden="true">{!url && people[who].name}</span>
 }
 
-export function StudioArt({ who, className = '', house = false }) {
-  const { themed } = useDesk()
-  const url = house ? images.House : images[who === 'yan' ? 'Studio-Evening' : 'Studio-Day']
-  return themed && url ? <img className={'s-scene ' + className} src={url} alt={house ? '晴砚居' : '晴和砚在海边的工作室'} /> : null
+export function StudioArt({ room, className = '', house = false }) {
+  const { data, themed } = useDesk()
+  if (!themed) return null
+  const theme = resolveTheme(data.settings)
+  const scene = room ? (room === 'yan' ? 'Yan-Room' : 'Qing-Room') :
+    house ? (theme === 'lantern' ? 'House-Night' : 'House') :
+      ({ cove: 'Studio-Day', amber: 'Lounge', lantern: 'Studio-Evening' })[theme]
+  const url = images[scene]
+  const alt = room ? people[room].name + '的房间' : house ? '晴砚居' : '晴和砚在海边的家'
+  return url ? <img className={'s-scene ' + className} src={url} alt={alt} /> : null
 }
 
 export function Status({ value }) {
@@ -97,24 +106,43 @@ export function Sheet({ title, close, children, wide = false }) {
 }
 
 // Each conversation owns its draft, including a stable request key for uncertain network replies.
-export function useDraft(id) {
+export function useDraft(owner) {
   const { drafts, setDrafts } = useDesk()
+  const id = chatScope(drafts, owner)
   const item = drafts[id]
   function edit(text) {
     const key = requestId()
     setDrafts(items => {
       const starter = items[id]?.starter
-      return { ...items, [id]: { ...items[id], text, id: key, starter: starter && text.startsWith(starter) ? starter : undefined } }
+      const flow = items[id]?.workflow
+      return { ...items, [id]: { ...items[id], text, id: key, starter: starter && text.startsWith(starter) ? starter : undefined,
+        workflow: flow && text.startsWith(flow.prefix) ? flow : undefined } }
+    })
+  }
+  function applyWorkflow(row) {
+    const key = requestId()
+    setDrafts(items => {
+      const old = items[id] || {}
+      const prefix = row ? workflowPrefix(row) : ''
+      const text = (old.text || '').slice(old.workflow?.prefix.length || 0)
+      return { ...items, [id]: { ...old, text: prefix + text, id: key, starter: undefined,
+        workflow: row ? { id: row.id, prefix } : undefined } }
     })
   }
   function suggest(starter) {
     const key = requestId()
     setDrafts(items => items[id] !== item ? items :
-      { ...items, [id]: { ...item, id: key, text: starter, starter } })
+      { ...items, [id]: { ...item, id: key, text: starter, starter, workflow: undefined } })
+  }
+  // A rejected turn is recorded. Retrying it after a new authorization needs a fresh key.
+  // Transport failures keep their key so that an uncertain reply cannot duplicate real work.
+  function retry() {
+    const key = requestId()
+    setDrafts(items => items[id] === item ? { ...items, [id]: { ...item, id: key } } : items)
   }
   function bind(target) {
     const key = requestId()
-    setDrafts(items => ({ ...items, [id]: { ...items[id], target, id: key, mode: target ? 'delegate' : 'auto', projectId: '' } }))
+    setDrafts(items => bindChatTarget(items, owner, target, key))
   }
   function setMode(mode) {
     const key = requestId()
@@ -126,7 +154,7 @@ export function useDraft(id) {
   }
   function assignProject(projectId) {
     const key = requestId()
-    setDrafts(items => ({ ...items, [id]: { ...items[id], projectId, id: key } }))
+    setDrafts(items => selectChatProject(items, owner, projectId, key))
   }
   function attach(files) {
     const key = requestId()
@@ -136,13 +164,17 @@ export function useDraft(id) {
     setDrafts(items => {
       if (items[id] !== item) return items
       const next = { ...items }
-      if (item?.mode === 'talk') next[id] = { mode: 'talk' }
+      if (id !== owner && chatScope(items, owner) === id) {
+        if (item?.target) delete next['target:' + owner]
+        else next['selection:' + owner] = ''
+      }
+      if (item?.mode === 'talk') next[id] = { mode: 'talk', projectId: item.projectId }
       else delete next[id]
       return next
     })
   }
   return { text: item?.text || '', starter: item?.starter, suggest, request: item?.id, mode: item?.mode || 'auto', setMode, target: item?.target, bind, choice: item?.choice, choose, edit, sent,
-    projectId: item?.projectId || '', assignProject, files: item?.files || [], attach }
+    projectId: item?.projectId || '', assignProject, workflow: item?.workflow, applyWorkflow, retry, files: item?.files || [], attach }
 }
 
 export function Editor({ draft, placeholder, onSend, disabled, stop, extra, supportsFiles = true, maxLength = 4000 }) {

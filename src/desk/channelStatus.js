@@ -7,6 +7,11 @@ export const receiptTime = value => value?.slice(0, 16).replace('T', ' ')
 
 export function channelLabel(agent, desktop = false) {
   if (agent.native_status?.can_claim) return '桌面端 · ' + nativeLabel(agent.native_status.state)
+  return cliLabel(agent, desktop)
+}
+
+export function cliLabel(agent, desktop = false) {
+  if (!agent) return '请选择通道'
   if (desktop && !agent.available && agent.id === 'gemini') return '未找到 agy · 可设置桌面接单'
   if (!agent.available) return '未找到命令'
   if (agent.catalog_denied) return '模型清单认证失败'
@@ -18,6 +23,54 @@ export function channelLabel(agent, desktop = false) {
   if (agent.last_response_at) return '任务已返回 · ' + receiptTime(agent.last_response_at)
   if (agent.last_chat_at) return '对话已返回 · 未验证执行'
   return '命令可用 · 未验证登录'
+}
+
+export const clientNames = { antigravity: 'Antigravity', cursor: 'Cursor', codex: 'Codex' }
+export const clientRuntime = id => id === 'antigravity' ? 'gemini' : id
+
+export function channelFacts(agent, access, projectId) {
+  const facts = []
+  if (agent.available) {
+    if (agent.running_count) facts.push(agent.running_count + ' 个任务正在执行')
+    if (agent.catalog_check?.count && !agent.login_needed) facts.push('已读取 ' + agent.catalog_check.count + ' 个模型')
+    if (agent.last_response_at && agent.last_model) facts.push('上次返回 · ' + agent.last_model)
+  }
+  const scoped = access?.enabled && (access.project_id || '') === (projectId || '')
+  const client = scoped && access.native?.find(c => clientRuntime(c) === agent.id)
+  const presence = client && access.presence?.[client]
+  const native = client ? ['桌面已授权', nativeLabel(presence?.state || 'unseen'),
+    presence?.last_return_at && '上次交回 ' + receiptTime(presence.last_return_at)].filter(Boolean).join(' · ') : ''
+  return { primary: client && agent.id === 'gemini' && !agent.available ? '未找到 agy 命令' : cliLabel(agent, !!access), facts, native }
+}
+
+export function desktopSummary(access, projectId, lead) {
+  if (!access?.enabled || !access.native?.length || (access.project_id || '') !== (projectId || '')) return null
+  const priority = ['reminded', 'offered', 'claimed', 'polling', 'seen', 'stale', 'unseen']
+  const clients = access.native.map(id => ({ name: clientNames[id], state: access.presence?.[id]?.state || 'unseen' }))
+  const first = clients.sort((a,b) => priority.indexOf(a.state) - priority.indexOf(b.state))[0]
+  const eligible = !lead || access.leads.includes(lead)
+  const active = ['offered', 'claimed', 'reminded'].includes(first.state)
+  const status = active ? nativeLabel(first.state) : access.mission_id ? '已有任务' :
+    eligible ? nativeLabel(first.state) : '负责人未授权'
+  return { label: first.name + ' · ' + status, usable: !access.mission_id && eligible,
+    title: clients.map(c => c.name + ' · ' + nativeLabel(c.state)).join('，') +
+      (access.mission_id ? '。本次授权已绑定任务。' : '。仅点名桌面成员时使用。') }
+}
+
+// A desktop grant can authorize a mix of editor pickups and CLI workers.
+export function requiredChannels(draft, pool, grant) {
+  const { mode, authority, planner, runtime, peer, members, reviewer, initial, fixBy } = draft
+  const desktop = mode === 'native'
+  const supervised = desktop || mode === 'supervised'
+  const fixed = supervised ? [
+    authority === 'D' ? pool.length === 1 && pool[0].id : draft.first || pool[0]?.id,
+    authority !== 'A' && reviewer,
+    authority === 'C' && initial === 'review' && fixBy,
+  ] : [runtime, ['pair','review','auto'].includes(mode) && peer, ...(mode === 'team' ? members.map(m => m.runtime) : [])]
+  const native = desktop ? (grant?.native || []).map(clientRuntime) : []
+  const required = fixed.filter(id => id && !native.includes(id))
+  if (!desktop && (mode === 'auto' || supervised)) required.push(planner.runtime)
+  return [...new Set(required)]
 }
 
 export function teamSummary(data, projectId) {
