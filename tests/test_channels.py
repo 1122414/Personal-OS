@@ -15,6 +15,69 @@ class ChannelTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_login_check_only_executes_approved_status_arguments_and_keeps_no_output(self):
+        store = Store(self.root / "login.db")
+        self.addCleanup(store.close)
+        path = self.root / "agent"
+        path.write_text('#!/bin/sh\ntest "$*" = status || exit 1\necho "Logged in as hidden@example.invalid"\n')
+        path.chmod(0o700)
+        with patch.object(RUNTIMES["cursor"], "command_path", return_value=str(path)):
+            payload = {"runtime": "cursor", "stamp": command_stamp(path)}
+            with self.assertRaises(ValueError):
+                store.action("check_agent_login", {**payload, "args": ["exec"]})
+            with self.assertRaises(ValueError):
+                store.action("check_agent_login", {**payload, "runtime": "kimi"})
+            self.assertEqual(store.action("check_agent_login", payload)["state"], "reported")
+            state = store.state(include_reports=False)
+            agent = next(a for a in state["runtime"]["agents"] if a["id"] == "cursor")
+            self.assertEqual(agent["login_check"]["state"], "reported")
+            self.assertFalse(agent["last_response_at"])
+            self.assertNotIn("hidden@example.invalid", json.dumps(state))
+            self.assertFalse(state["agent_runs"])
+            path.write_text('#!/bin/sh\necho "Not logged in"\n')
+            with self.assertRaises(ValueError):
+                store.action("check_agent_login", payload)
+            payload["stamp"] = command_stamp(path)
+            self.assertEqual(store.action("check_agent_login", payload)["state"], "required")
+            with patch("server.channel_health.subprocess.run", side_effect=AssertionError("passive refresh")):
+                self.assertTrue(next(a for a in store.state(include_reports=False)["runtime"]["agents"]
+                                     if a["id"] == "cursor")["login_needed"])
+
+    def test_live_catalog_login_error_and_recovery_do_not_invent_task_success(self):
+        store = Store(self.root / "catalog.db")
+        self.addCleanup(store.close)
+        with patch.object(RUNTIMES["cursor"], "command_path", return_value=__file__), patch(
+                "server.store.discover_models", side_effect=[{"issue": "login", "models": []}, {"models": [{"id": "x"}]}]):
+            def status():
+                return next(r for r in store.state(include_reports=False)["runtime"]["agents"] if r["id"] == "cursor")
+
+            store.agent_models("cursor", refresh=True)
+            self.assertTrue(status()["login_needed"])
+            store.agent_models("cursor", refresh=True)
+            self.assertFalse(status()["login_needed"])
+            self.assertEqual(status()["catalog_check"]["count"], 1)
+            self.assertIsNone(status()["last_response_at"])
+
+    def test_saved_scope_survives_restart_but_cannot_follow_changed_executable(self):
+        exe = self.root / "launcher"
+        exe.write_text("#!/bin/sh\nexit 1\n")
+        exe.chmod(0o700)
+        with patch.object(RUNTIMES["codex"], "command_path", return_value=str(exe)):
+            store = Store(self.root / "teams.db")
+            try:
+                store.action("set_partner_team", {"confirmed": True, "members": ["codex"], "adaptive": True})
+            finally:
+                store.close()
+            store = Store(self.root / "teams.db")
+            self.addCleanup(store.close)
+            self.assertEqual(store.state(include_reports=False)["runtime"]["teams"], {"standalone": {"valid": True}})
+            exe.write_text("#!/bin/sh\nexit 123\n")
+            self.assertFalse(store.state(include_reports=False)["runtime"]["teams"]["standalone"]["valid"])
+            result = store.action("chat_partner", {"partner": "yan", "request_id": "changed-team",
+                                  "question": "帮我完成这项工作，你来统筹"})
+            self.assertTrue(store.get("partner_turn", result["id"])["rejected"])
+            self.assertFalse(store.all("mission"))
+
     def test_gemini_uses_print_protocol_specific_conversation_and_strict_terminal_receipt(self):
         runtime = RUNTIMES["gemini"]
         seen = []

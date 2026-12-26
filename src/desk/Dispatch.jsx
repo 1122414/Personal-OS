@@ -1,4 +1,6 @@
 import React, { useRef, useState } from 'react'
+import { TeamSheet } from './Team'
+import { teamSummary } from './channelStatus'
 import ModelField from '../ModelField'
 import { PartnerModel, partnerDefault } from './PartnerModel'
 import { modelDefault, routeChoices } from '../modelChoice'
@@ -19,18 +21,19 @@ const options = [
 const initialSteps = () => [{ click: '', target: '', text: '' }, { click: '', target: '', text: '' }]
 
 function Channel({ label, value, agents, update, model, changeModel, settings }) {
+  const [picked, setPicked] = useState(false)
   const selected = agents.find(a => a.id === value)
   return <div className="s-channel">
     <div className="s-role"><b>{label}</b><small>{!update ? '判断如何分工' : selected?.last_response_at ?
       '最近返回 ' + selected.last_response_at.slice(5, 10) : '登录未验证'}</small></div>
     <label className="model-cell"><span className="model-caption">执行通道</span>
       <select aria-label={label} disabled={!update} value={value} onChange={e => {
-        update(e.target.value); changeModel(modelDefault(settings, e.target.value))
+        setPicked(true); update(e.target.value); changeModel(modelDefault(settings, e.target.value))
       }} required>
         <option value="" disabled>选择执行通道</option>{agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>{a.label}{!a.available && ' · 未配置'}</option>)}
       </select>
     </label>
-    {selected?.model_select && <ModelField agent={selected} label={label} runtime={value} value={model} onChange={changeModel}/>}
+    {selected?.model_select && <ModelField autoLoad={picked} agent={selected} label={label} runtime={value} value={model} onChange={changeModel}/>}
   </div>
 }
 
@@ -68,6 +71,8 @@ export default function Dispatch() {
   const [takeover, setTakeover] = useState(false)
   const [newFiles, setNewFiles] = useState('')
   const [constraints, setConstraints] = useState(args?.constraints || '')
+  const [editingTeam, setEditingTeam] = useState(false)
+  const summary = teamSummary(data, id)
   const team = data.settings.partner_teams?.[id || 'standalone']
   const [mode, setMode] = useState(team?.adaptive ? 'supervised' : 'single')
   const [authority, setAuthority] = useState('D')
@@ -82,7 +87,7 @@ export default function Dispatch() {
   const canJoin = grant?.enabled && !grant.mission_id && (grant.project_id || '') === id
   const bound = native && canJoin && grant.id === grantId
   const supervised = native || mode === 'supervised'
-  const allowed = native ? bound : team?.adaptive
+  const allowed = native ? bound : team?.adaptive && summary.ready
   const pool = agents.filter(a => (native ? grant?.members : team?.members)?.includes(a.id))
   const firstId = first || pool[0]?.id
   const [runtime, setRuntime] = useState(agents.find(a => a.available)?.id || '')
@@ -147,7 +152,7 @@ export default function Dispatch() {
       if (result) { args?.onDispatched?.(); openMission(result, result.mode === 'supervised') }
     } finally { inFlight.current = false; setBusy(false) }
   }
-  return <form className="s-dispatch s-scroll" onSubmit={submit}>
+  return <><form className="s-dispatch s-scroll" onSubmit={submit}>
     <div className="s-page">
       <div className="s-row s-title"><div><h1>分派新任务</h1><p>{people[who].name}跟进这件事，你只需要看结果和必要的决定。</p></div>
         <StudioArt who={who}/></div>
@@ -205,8 +210,8 @@ export default function Dispatch() {
             <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
         <small>{authority === 'A' ? (initial === 'write' ? '限定一位执行者' : '只读检查，遇到问题停下等你决定') :
           initial === 'review' && fixBy ? '只有发现反例才修订，改完交回原审核方。' : '已授权 · ' + pool.map(a => a.label).join('、')}</small>
-      </div> : <button type="button" className="s-link" onClick={() => go('settings', { panel: 'channels' })}>
-        先在执行通道确认此范围并允许持续统筹<I name="right"/></button>)}
+      </div> : !native && <button type="button" className="s-link" onClick={() => setEditingTeam(true)}>
+        {summary.reason ? '重新确认团队' : '选择团队并允许持续统筹'}<I name="right"/></button>)}
       {!supervised && <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>}
       {dual && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
         value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
@@ -257,4 +262,6 @@ export default function Dispatch() {
     <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
       <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' || supervised ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
   </form>
+    {editingTeam && <TeamSheet projectId={id} close={() => setEditingTeam(false)}/>}
+  </>
 }

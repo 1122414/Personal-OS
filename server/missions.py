@@ -406,6 +406,15 @@ class MissionMixin(SupervisionMixin):
         action = p.get("action")
         if item["status"] in FINISHED:
             raise ValueError("目标已结束")
+        if action == "nudge":
+            run = self._existing("agent_run", {"id": p.get("run_id")})
+            if (item["status"] != "Running" or item.get("pending_update") or run.get("transport") != "mcp"
+                    or run.get("mission_id") != item["id"] or run.get("revision") != item["revision"]
+                    or not run.get("process_started_at") or run["status"] != "Running" or not self.partner_bridge
+                    or run["id"] not in self.partner_bridge.pending or native_work.expired(self, run)):
+                raise ValueError("只能提醒当前已接手的原生会话，请刷新后核对。")
+            self.partner_bridge.check(item["bridge_id"], item["id"])
+            return item if run.get("reminder_at") else native_work.remind(self, item, run)
         fields = {"version": item["version"] + 1}
         if action == "pause" and item["status"] in ACTIVE and not item["paused"]:
             return self._mission_change(item, "已暂停新派发，当前步骤会保留结果", **fields,
@@ -559,6 +568,10 @@ class MissionMixin(SupervisionMixin):
             return self._mission_change(item, "已由你验收，副本仍独立保存", status="Accepted",
                                         version=item["version"] + 1, accepted_at=stamp())
 
+    def mission_elapsed(self, key):
+        # Deadlines move forward during a pause. Only compare within the current worker.
+        return ACTIVE_LIMIT_SECONDS + time.monotonic() - self._mission_deadlines[key]
+
     def _step(self, key, cancel, callback):
         # Read ownership again at each transition. No wait or model call holds the Store lock.
         while not cancel.is_set():
@@ -668,20 +681,33 @@ class MissionMixin(SupervisionMixin):
             cancel.wait(0.2)
 
     def _wait_for_run(self, key, cancel, run_id):
-        while True:
-            run = self._step(key, cancel, lambda item: self.get("agent_run", run_id))
+        last_output, quiet_since = None, None
+
+        def monitor(item):
+            nonlocal last_output, quiet_since
+            run = self.get("agent_run", run_id)
             if not run or run.get("mission_id") != key:
                 raise ValueError("运行回执缺失，先核对副本，未重复执行")
-            if run.get("transport") == "mcp" and run["status"] == "Running":
-                def monitor(item):
-                    self.partner_bridge.check(item["bridge_id"], item["id"])
-                    if item.get("pending_update"):
-                        if self.get("agent_run", run_id)["status"] == "Running":
-                            self.cancel_agent({"id": run_id})
-                        raise Steered()
-                    if not run.get("process_started_at") and time.time() - run["offered_at"] > native_work.CLAIM_SECONDS:
-                        raise ValueError("原生会话十分钟内未领取，请检查客户端和 MCP 连接，未重复派发")
-                self._step(key, cancel, monitor)
+            if run["status"] != "Running":
+                return run
+            if run.get("transport") == "mcp":
+                self.partner_bridge.check(item["bridge_id"], key)
+                if item.get("pending_update"):
+                    self.cancel_agent({"id": run_id})
+                    raise Steered()
+                return native_work.monitor(self, item, run)
+            # A quiet CLI can still be writing. Never start a second writer based on silence.
+            current = self.mission_elapsed(key)
+            if quiet_since is None or last_output != run.get("last_output_at"):
+                last_output, quiet_since = run.get("last_output_at"), current
+            if (not run.get("reminder_at") and current - quiet_since >= native_work.REMINDER_SECONDS
+                    and not item.get("pending_update")):
+                run = self.put("agent_run", {**run, "reminder_at": stamp()})
+                self._mission_change(item, run["agent_id"] + " 暂无新输出，仍在等待进程回执，未重复派发")
+            return run
+
+        while True:
+            run = self._step(key, cancel, monitor)
             if run["status"] != "Running":
                 if self.get("mission", key)["mode"] == "supervised" and (run["status"] == "Failed" or run.get("needs_reply")):
                     self._interrupted_receipt(key, cancel, run)
@@ -691,6 +717,8 @@ class MissionMixin(SupervisionMixin):
                     raise ValueError("Cursor 回报的实际模型与指定 Opus 不符，未采用结果或自动改派")
                 if run.get("failure_reason") == "incomplete":
                     raise ValueError("客户端未返回完整回执，请先核对副本。未自动改派。")
+                if run.get("failure_reason") in native_work.EXPIRED:
+                    raise ValueError(native_work.EXPIRED[run["failure_reason"]] + "。请检查客户端和 MCP 连接。")
                 if run["status"] != "Finished" and not run.get("outside_writes") and any(
                         word in (run.get("error") or "").lower() for word in ("rate limit", "quota exceeded", "usage limit", "额度不足")):
                     self._step(key, cancel, lambda m: self._mission_change(

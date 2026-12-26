@@ -15,11 +15,12 @@ function Dispatch({ task, agents, latest, run, settings }) {
   const available = agents.filter(agent => agent.available)
   const [choice, setChoice] = useState('')
   const [model, setModel] = useState(null)
+  const [picked, setPicked] = useState(false)
   if (!available.length) return <span className="muted">本机未找到可用 Agent，请在设置中填写命令路径</span>
   const value = choice || (available.some(agent => agent.id === task.runtime) ? task.runtime : '')
   const agent = available.find(item => item.id === value)
   const chosen = model ?? (value === task.runtime ? modelChoice(task) : modelDefault(settings, value))
-  return <span className="dispatch"><select aria-label="执行通道" value={value} onChange={event => { setChoice(event.target.value); setModel(modelDefault(settings, event.target.value)) }}><option value="" disabled>选择执行通道</option>{available.map(agent => <option key={agent.id} value={agent.id}>{agent.label}</option>)}</select>{agent && <ModelField compact agent={agent} runtime={value} value={chosen} onChange={setModel}/>}<Button disabled={!agent} variant="primary" onClick={() => run('start_agent', { task_id: task.id, runtime: value, ...chosen })}>{latest && latest.status !== 'Finished' ? '重试' : '派出'}</Button></span>
+  return <span className="dispatch"><select aria-label="执行通道" value={value} onChange={event => { setPicked(true); setChoice(event.target.value); setModel(modelDefault(settings, event.target.value)) }}><option value="" disabled>选择执行通道</option>{available.map(agent => <option key={agent.id} value={agent.id}>{agent.label}</option>)}</select>{agent && <ModelField compact autoLoad={picked} agent={agent} runtime={value} value={chosen} onChange={setModel}/>}<Button disabled={!agent} variant="primary" onClick={() => run('start_agent', { task_id: task.id, runtime: value, ...chosen })}>{latest && latest.status !== 'Finished' ? '重试' : '派出'}</Button></span>
 }
 
 function Board({ tasks, projects, allRuns, latestRun, selectedId, select }) {

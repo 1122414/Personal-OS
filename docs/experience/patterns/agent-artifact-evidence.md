@@ -35,3 +35,9 @@ Check the underlying file and text digests on submission and retrieval. When no 
 ### Old candidates outside staging (2026-12-22)
 
 A successful `return_work` left a full `previous-*` sibling outside the temporary staging directory. Its cleanup could never reach that sibling. Keep the original for rollback until the second rename succeeds, then remove only that specific old directory. A wildcard risks deleting another handoff's recovery copy. [Native tests](../../../tests/test_native.py) reproduced the leak, then verified delivery, a failed second rename, retry and preservation of an unrelated sibling. A separate 24-round exercise left no additional copies. Cleanup is best effort and does not reclaim pre-existing or crash-interrupted copies.
+
+### Native claim expiry and late delivery (2026-12-26)
+
+One successful MCP request used to leave a client marked connected until the grant ended. Check recent contact separately from a request to claim work. Only a matching claim, revision and valid file read with an explicit stage can report progress. A reminder waits for the next client read. A passive status poll does not extend the lease.
+
+Expire and retire pending writes under the same lock as return_work. Reassign only within the authorized pool after confirming that both the candidate and any read-only peer copy stayed intact. A silent CLI still owns its workspace. [Native handoff tests](../../../tests/test_native.py) cover reminder deduplication, late writes, unclaimed assignments, prior approval and pinned reviewers. Verified with real local sockets, synthetic workers and controlled clocks. An isolated browser run also observed the two-minute reminder. A receipt in one client does not establish that another idle editor is running.

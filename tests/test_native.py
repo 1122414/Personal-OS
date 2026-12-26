@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from server import partner_mcp as mcp
+from server import native_work, partner_mcp as mcp
 from server.mission_files import fingerprint, inventory
 from server.native_work import apply_texts
 from server.partner_bridge import PartnerBridge
@@ -339,3 +339,122 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(active, self.bridge.view()["activity"])
         self.assertNotIn(grant["id"], active)
         self.assertNotIn("activity", self.bridge.configure({"enabled": False}))
+
+    def test_status_is_not_polling_and_idle_clients_expire(self):
+        self.enable()
+        client = "antigravity"
+        presence = lambda: self.bridge.view()["presence"][client]
+        self.assertEqual(presence()["state"], "unseen")
+        self.send("partner_status", client=client)
+        self.assertEqual(presence()["state"], "seen")
+        self.send("claim_work", {"claim_id": "idle-client"}, client)
+        self.assertEqual(presence()["state"], "polling")
+        self.bridge.contacts[client]["poll"] -= 60
+        self.assertEqual(presence()["state"], "seen")
+        self.bridge.contacts[client]["seen"] -= 60
+        self.assertNotIn(client, self.bridge.view()["connected"])
+        self.assertEqual(presence()["state"], "stale")
+        self.assertFalse(self.store.all("agent_run"))
+
+    def test_reminder_and_owner_visible_progress_need_the_actual_claim_and_revision(self):
+        self.enable()
+        clock = self.enterContext(patch.object(self.store, "mission_elapsed", return_value=0))
+        key = self.send("ask_yan", self.request)["id"]
+        job, claim = self.claim()
+        clock.return_value = native_work.REMINDER_SECONDS + 10
+        for _ in range(120):
+            if self.bridge.view()["presence"]["antigravity"]["state"] == "reminded":
+                break
+            time.sleep(.02)
+        self.assertTrue(self.send("mission_status", {"id": key})["current"]["reminded"])
+        for invalid in ({"progress": "done"}, {"progress": "checking", "revision": 2},
+                        {"progress": "checking", "claim_id": "wrong-worker"}):
+            with self.assertRaises(ValueError):
+                self.send("read_work", {**claim, **invalid}, "antigravity")
+        self.assertEqual(self.store.get("agent_run", claim["run_id"])["active_at"], 0)
+        response = self.rpc("read_work", dict(claim, progress="checking"), "antigravity")
+        self.assertIn("reminder", response)
+        self.assertTrue(response["progress_received"])
+        self.assertEqual(self.send("mission_status", {"id": key})["current"],
+                         {"channel": "gemini", "claimed": True, "reminded": False, "progress": "checking"})
+        clock.return_value = native_work.IDLE_SECONDS + 5
+        self.send("return_work", {**claim, "digest": job["digest"], "result": '{"verdict":"pass","reason":"ok"}'}, "antigravity")
+        self.assertEqual(self.wait(key)["status"], "NeedsReview")
+        self.assertTrue(self.bridge.view()["presence"]["antigravity"]["last_return_at"])
+
+    def test_d_unclaimed_step_replans_exactly_once_inside_the_pool(self):
+        self.enable()
+        self.orders = [{"action": action, "channel": name, "job": "撰写标题", "reason": "按当前回执选择"}
+                       for action, name in (("write", "gemini"), ("write", "cursor"), ("deliver", ""))]
+        with patch.object(native_work, "CLAIM_SECONDS", 0):
+            key = self.send("ask_qing", {"goal": "撰写标题", "request_id": "waiting-replan"})["id"]
+            item = self.wait(key)
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        self.assertEqual(self.author.call_count, 1)
+        self.assertEqual(item["journal"][0]["verdict"], "failed")
+        self.assertIn("未领取", item["journal"][0]["summary"])
+        self.assertNotIn("gemini", [r["channel"] for r in json.loads(self.events[1][1])["channels"]])
+        self.assertFalse(self.bridge.pending)
+        self.assertEqual(item["calls"], 5)
+
+    def test_idle_receipt_cannot_overwrite_reassignment(self):
+        self.enable()
+        clock = self.enterContext(patch.object(self.store, "mission_elapsed", return_value=0))
+        self.orders = [{"action": action, "channel": name, "job": "编写菜单", "reason": "依据回执"}
+                       for action, name in (("write", "gemini"), ("write", "cursor"), ("deliver", ""))]
+        key = self.send("ask_yan", {"goal": "编写菜单", "request_id": "revoke-claimed"})["id"]
+        job, claim = self.claim()
+        clock.return_value = native_work.IDLE_SECONDS
+        late = {**claim, "digest": job["digest"], "result": "late", "files": [{"path": "menu.txt", "text": "late"}]}
+        with self.assertRaises(ValueError):
+            self.send("return_work", late, "antigravity")
+        item = self.wait(key)
+        self.assertEqual(item["status"], "NeedsReview", item["note"])
+        with self.assertRaises(ValueError):
+            self.send("return_work", late, "antigravity")
+        self.assertEqual((self.store._candidate(item) / "menu.txt").read_text(), "cover")
+        self.assertEqual(self.store.get("agent_run", claim["run_id"])["failure_reason"], "idle")
+
+    def test_pinned_unclaimed_role_blocks_without_spending_on_a_substitute(self):
+        self.enable()
+        with patch.object(native_work, "CLAIM_SECONDS", 0):
+            key = self.send("ask_qing", self.request)["id"]
+            item = self.wait(key)
+        self.assertEqual(item["status"], "Blocked")
+        self.assertIn("未领取", self.send("mission_status", {"id": key})["note"])
+        self.assertFalse(self.events)
+        self.assertEqual(self.author.call_count, 1)
+        self.assertFalse(self.bridge.pending)
+
+    def test_nudge_is_scoped_deduplicated_and_does_not_extend_a_lease(self):
+        self.enable()
+        key = self.send("ask_yan", self.request)["id"]
+        job, claim = self.claim()
+        current = self.store.get("mission", key)
+        action = {"id": key, "version": current["version"], "action": "nudge", "run_id": job["run_id"]}
+        before = self.store.get("agent_run", job["run_id"])["active_at"]
+        with self.assertRaises(ValueError):
+            self.store.action("control_mission", {**action, "run_id": "stale"})
+        with self.assertRaises(ValueError):
+            self.store.action("control_mission", {**action, "version": 0})
+        question = {"partner": "yan", "question": "砚，催一下 Antigravity", "request_id": "nudge-00001"}
+        turn = self.store.action("chat_partner", question)
+        self.assertEqual(self.store.get("partner_turn", turn["id"])["action"], "nudge")
+        self.assertEqual(self.send("partner_status", {}, "antigravity")["work_state"], "reminded")
+        now = self.store.get("agent_run", job["run_id"])
+        self.store.action("control_mission", action)
+        again = self.store.get("agent_run", job["run_id"])
+        self.assertEqual(now["reminder_at"], again["reminder_at"])
+        self.assertEqual(again["active_at"], before)
+        self.assertEqual(self.store.get("mission", key)["calls"], current["calls"])
+        self.assertIn("reminder", self.send("read_work", claim, "antigravity"))
+        self.send("read_work", dict(claim, progress="checking"), "antigravity")
+        self.assertNotIn("reminder", self.send("read_work", claim, "antigravity"))
+        paused = self.store.action("control_mission", {**action, "action": "pause"})
+        with self.assertRaises(ValueError):
+            self.store.action("control_mission", {**action, "version": paused["version"]})
+        resumed = self.store.action("control_mission", {**action, "action": "resume", "version": paused["version"]})
+        self.send("return_work", {**claim, "digest": job["digest"], "result": '{"verdict":"pass","reason":"ok"}'}, "antigravity")
+        self.assertEqual(self.wait(key)["status"], "NeedsReview")
+        with self.assertRaises(ValueError):
+            self.store.action("control_mission", {**action, "version": resumed["version"]})

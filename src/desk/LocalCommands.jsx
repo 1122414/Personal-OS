@@ -53,7 +53,7 @@ export default function LocalCommands() {
             <option value="">{name === '主通道' ? '请选择通道' : '不使用'}</option>
             {agents.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
           </select></label>
-          {id && <ModelField runtime={id} agent={agents.find(a => a.id === id)} value={choice} onChange={choose} label={name}/>}
+          {id && <ModelField autoLoad runtime={id} agent={agents.find(a => a.id === id)} value={choice} onChange={choose} label={name}/>}
         </div>)}
       {[main, peer].includes('codex') && <small>自动分工沿用首个 Codex 通道的模型和强度。</small>}
       <p className="s-muted">仅供可信的本机程序使用。新目标由{people[lead].name}接收，最终验收留在工作台。</p>

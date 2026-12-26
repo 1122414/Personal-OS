@@ -18,16 +18,22 @@
 }
 .model-fields .model-select .model-read:hover {background:var(--accent-soft)}
 .model-fields small {grid-column:1/-1;font-size:12px;color:var(--muted);line-height:1.5}
-.model-fields.compact {gap:4px 8px;grid-template-columns:minmax(0,1.65fr) minmax(112px,1fr)}
+.model-fields.compact {display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.model-fields.compact .model-cell {flex:0 1 auto;max-width:100%}
+.model-fields.compact .model-cell select,.model-fields.compact .model-cell input {width:auto;max-width:190px;height:31px}
+.model-fields.compact .model-cell:last-of-type select {max-width:130px}
+.model-fields.compact small {flex:1 0 100%;width:100%;margin-top:2px}
 .s-desk .model-fields.compact select,.s-desk .model-fields.compact input {
   height:31px;background-color:transparent;color:var(--accent);border-color:transparent;
-  padding:4px 22px 4px 6px;font-size:13px;background-position:right 4px center
+  padding:4px 22px 4px 6px;font-size:13px;background-position:calc(100% - 11px) center,calc(100% - 7px) center
 }
 .s-desk .model-fields.compact select:hover:not(:disabled),.s-desk .model-fields.compact input {background-color:var(--hover)}
-.dispatch .model-fields {width:min(350px,100%);align-items:center}
+.s-desk .model-fields.compact select:disabled {cursor:default;color:var(--muted);opacity:.68;background-color:transparent}
+.dispatch .model-fields {width:auto;max-width:100%;align-items:center}
 .dispatch .model-fields select,.dispatch .model-fields input {height:34px}
 @media(max-width:530px) {
   .model-fields {grid-template-columns:minmax(0,1fr) minmax(111px,.72fr);gap:6px}
   .model-fields .model-cell select,.model-fields .model-cell input {font-size:13px;padding-left:7px}
+  .model-fields.compact .model-cell select,.model-fields.compact .model-cell input {max-width:180px}
   .model-fields .model-select .model-read {padding-inline:1px;min-width:20px}
 }

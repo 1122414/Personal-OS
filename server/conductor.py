@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from . import channel_health
 from .runtime import RUNTIMES, command_stamp, discover_models, model_choice
 
 ALIASES = {
@@ -30,7 +31,7 @@ _QUESTION = re.compile(r"吗[？?。!！\s]*$|么[？?]\s*$|[?？]\s*$|"
                        r"^(?:问一下|问问|有没有|请问|我想知道|你觉得|你会不会|你能否|可否|可不可以|能不能|是否|怎么|怎样|为什么|如何|"
                        r"能否|你可以|可以让|你能|你可不可以|能让|能用|你有没有|你知道|请解释|"
                        r"can |could |would |should |how |why |what |is )", re.I)
-_CAPABILITY = re.compile(r"接入|会用|连上|接通|调用|调动|调度|安排|委派|指挥|派[给单发活遣]?|可用|通道|登录|订阅|"
+_CAPABILITY = re.compile(r"通信|互通|领取|接单|在线|接入|会用|连上|接通|调用|调动|调度|安排|委派|指挥|派[给单发活遣]?|可用|通道|登录|订阅|"
                          r"权限|支持|模型|额度|哪些|谁能|能用|能让|检查|查看|用得了|干活|能做什么|available|access|connect", re.I)
 _STATUS = re.compile(r"进度|进展|做到哪|到哪[里了]|怎么样了|什么情况|完成了[没吗]|弄好[了没]|忙什么|"
                      r"在[干做]什么|进行中|在跑|跑完|有结果|结果呢|汇报一下|任务[列清]单|任务状态|status|progress", re.I)
@@ -77,9 +78,9 @@ def capability(store, requested=()):
     """No executable probes or credential export. A prior receipt is not a live login check."""
     settings = store._settings()
     runs = store.all("agent_run")
+    turns = [t for t in store.all("partner_turn") if not t.get("action")]
     bridge = getattr(store, "partner_bridge", None)
-    native = {rid for rid, row in bridge.routes.items() if row.get("transport") == "mcp"} if (
-        bridge and bridge.view()["enabled"]) else set()
+    grant = bridge.view() if bridge else {}
     channels = []
     for key in requested or ALIASES:
         agent = RUNTIMES.get(key)
@@ -87,18 +88,17 @@ def capability(store, requested=()):
             continue
         path = agent.command_path(settings)
         signature = command_stamp(path)
-        success = next((run for run in runs if run.get("runtime") == key and signature and
-                        run.get("channel_stamp") == signature and run.get("status") == "Finished"
-                        and run.get("process_started_at") and run.get("result")), None)
-        latest = next((run for run in runs if run.get("runtime") == key and signature and
-                       run.get("channel_stamp") == signature and run.get("status") in ("Finished", "Failed")), None)
+        health = channel_health.snapshot(key, signature, runs, turns, store.channel_checks, grant)
+        native = health["native_status"]
         catalog = discover_models(agent, "") if path and agent.local_catalog else {}
         default = settings.get("model_defaults", {}).get(key, {})
-        channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote, "native": key in native,
-                         "remote": agent.remote, "login_needed": bool(latest and latest.get("failure_reason") == "login"),
+        channels.append({"runtime": key, "label": agent.label, "found": bool(path) and not agent.remote,
+                         "native": bool(native and native["can_claim"]), "native_state": native["state"] if native else "",
+                         "remote": agent.remote, "login_needed": health["login_needed"], "chat": health["last_chat_at"],
+                         "last_failure": health["last_failure"], "login_check": health["login_check"],
                          "models": len(catalog.get("models", [])),
                          "model": default.get("model") or catalog.get("default") or "",
-                         "effort": default.get("effort", ""), "last": success.get("finished_at") if success else None})
+                         "effort": default.get("effort", ""), "last": health["last_response_at"]})
     return channels
 
 
@@ -107,18 +107,29 @@ def describe(channels):
     for r in channels:
         if r["remote"]:
             what = "外部服务，当前对话不能直接派发"
+        elif r["runtime"] == "claude":
+            what = "独立 Claude Code 未参与伙伴分工，可通过 Cursor 选择对应模型"
         elif r.get("native"):
-            what = "已获临时授权，可由原生会话通过 MCP 领取工作。尚未确认客户端在线"
+            what = "原生会话 · " + {
+                "unseen": "已授权，尚未连接", "seen": "刚联系过，未见领取请求",
+                "stale": "最近 30 秒未联系", "polling": "最近 30 秒内主动等待过分工",
+                "offered": "有分工待领取", "claimed": "已接手，尚未回交", "reminded": "已留进度提醒",
+            }[r["native_state"]]
         elif not r["found"]:
             what = "未找到本机命令，请在执行通道中检查"
         elif r["login_needed"]:
             what = "最近一次登录失效，请先在该客户端重新登录"
         else:
-            what = "有成功回执" if r["last"] else "已找到本机客户端，暂无成功回执"
+            what = ("最近执行失败" if r["last_failure"] else "有成功回执" if r["last"] else
+                    "伙伴对话已返回，尚无任务回执" if r["chat"] else "已找到本机客户端，暂无成功回执")
+            if (r["login_check"] or {}).get("state") == "reported":
+                what += "，客户端曾报告已登录"
             if r["models"]:
                 what += f"，本地清单有 {r['models']} 个模型"
+        if r["last"]:
+            what += "，上次任务返回于 " + r["last"][:16].replace("T", " ")
         lines.append(f"**{r['label']}** · {what}")
-    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r.get("native") or r["found"] and not r["login_needed"] for r in channels)
+    intro = ("我可以在这里接任务、查进度、暂停、叫停和转交。" if any(r.get("native") or r["found"] and r["runtime"] != "claude" and not r["login_needed"] for r in channels)
              else "我查了这台 Mac，当前还不能通过这个入口派发。")
     return intro + "\n\n" + "\n\n".join(lines) + "\n\n登录、剩余额度和本次执行结果以客户端回执为准。这次仅查询，没有派发。"
 
@@ -179,6 +190,8 @@ def classify(question):
         return "propose" if _SENSITIVE.search(text) or _QUOTE.search(text) else "dispatch"
     if not denied and not asking:
         target = re.sub(r"^(?:让|叫(?!停)|请|先)+", "", re.sub(r"\s+", "", TOOL.sub("", short)))
+        if re.fullmatch(r"(?:催一下|催一催|催办|催催)(?:这项|当前|这个|一下|任务|进度|吧)*", target):
+            return "nudge"
         for kind, pattern in (
             ("pause", r"(?:暂停|停一下|停一停|暂停一下|等一下再做|pause)"),
             ("cancel", r"(?:叫停|取消|停止|终止|停掉|停下|停了|结束|别做了|停手|cancel|stop)"),
@@ -234,7 +247,7 @@ def work_target(store, partner, names, subject, project_id, preferred, verb):
         options = [m for m in options if m["id"] == preferred]
     else:
         possible = [m for m in options if m["status"] not in ENDED]
-        if verb in ("pause", "cancel", "resume"):
+        if verb in ("pause", "cancel", "resume", "nudge"):
             active = [m for m in possible if m["status"] in ACTIVE]
             possible = active or possible
         if not possible and verb == "status":
@@ -250,7 +263,12 @@ def progress(store, mission):
     runs = [r for r in store.all("agent_run") if r.get("mission_id") == key and r.get("revision") == rev]
     status = mission["status"]
     detail = mission.get("note", "")
-    if status == "Running" and not any(r.get("process_started_at") for r in runs):
+    native = next((r for r in runs if r.get("transport") == "mcp" and r["status"] == "Running"), None)
+    if native and status == "Running":
+        stage = {"inspecting": "正在排查", "working": "正在执行", "checking": "正在核验"}.get(native.get("progress"))
+        detail = native["agent_id"] + " · " + ("等待原生会话领取" if not native.get("process_started_at")
+                 else "已留进度提醒，等待读取" if native.get("reminder_at") else stage or "已接手，等待回交")
+    elif status == "Running" and not any(r.get("process_started_at") for r in runs):
         detail = "已派发，正在等待客户端启动回执"
     if status == "WaitingInput":
         detail = mission.get("result") or detail
@@ -398,6 +416,8 @@ def supervision_order(question, names, team, p):
     mode = _MODE.match(_owner_line(question))
     forced = mode[1] if mode else ""
     if not names:
+        if not adaptive and (forced == "D" or re.search(r"(?:你来|由你|你负责|持续|全权)统筹|全权托管", text)):
+            raise ValueError("当前范围还没有持续统筹团队，请先在执行通道确认人选。")
         if forced and forced != "D":
             raise ValueError("请明确指定执行者，未派发")
         return ({"mode": "supervised", "team_version": team["version"], "authority": "D", **planner_options(p)}
@@ -529,7 +549,10 @@ def work_order(store, p, question, key, files):
     if checks:
         base["checks"] = checks
     team = store._settings().get("partner_teams", {}).get(project["id"] if project else "standalone")
-    if not use_native and not base.get("takeover") and not names and not team and project and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model"):
+    if (not use_native and not base.get("takeover") and not names and not team and project
+            and project.get("dispatch_profile") and not files and not p.get("effort") and not p.get("model")):
+        # An old project shortcut cannot satisfy an explicit request for ongoing supervision.
+        supervision_order(question, names, team, p)
         return {**base, "project_id": project["id"], "profile_version": project["dispatch_profile"]["version"]}
     if project:
         base.update(project_id=project["id"], expected_workspace=project.get("workspace_path"))
@@ -616,7 +639,18 @@ def execute(store, p, question, key, files, subject, action):
                            + report["recommendation"]), "audit": True}
     if action == "capabilities":
         channels = capability(store, names)
-        return {"answer": describe(channels), "channels": channels}
+        from . import teams
+        settings = store._settings()
+        project = _selected_project(store, p)
+        scope = teams.scope(project)
+        team = settings.get("partner_teams", {}).get(scope)
+        summary = "当前范围未开启自动分工。可直接点名，或在「执行通道」保存团队。"
+        if team:
+            status = teams.scope_status(settings, [project] if project else [])[scope]
+            labels = "、".join(RUNTIMES[rid].label for rid in team["members"] if rid in RUNTIMES)
+            summary = (("持续统筹 D" if team.get("adaptive") else "一次分工") + " · " + labels
+                       if status["valid"] else "分工待确认 · " + status["reason"])
+        return {"answer": summary + "\n\n" + describe(channels), "channels": channels}
     if action == "remember":
         match = _MEMORY.fullmatch(_owner_text(question))
         if not match or files:
@@ -651,6 +685,14 @@ def execute(store, p, question, key, files, subject, action):
         return {"answer": f"{why} 本次分工涉及 {who}。当前版本有 {len(item['checks'])} 项指定检查。", "work_id": item["id"]}
     if action == "status":
         return {"answer": progress(store, item), "work_id": item["id"]}
+    if action == "nudge":
+        claims = [r for r in store.all("agent_run") if r.get("mission_id") == item["id"]
+                  and r.get("revision") == item["revision"] and r.get("transport") == "mcp"
+                  and r["status"] == "Running" and r.get("process_started_at") and (not names or names == [r["runtime"]])]
+        if len(claims) != 1:
+            return {"answer": progress(store, item) + "。没有匹配的已接手原生会话，未催办。", "work_id": item["id"]}
+        item = store.control_mission({**ref, "action": "nudge", "run_id": claims[0]["id"]})
+        return {"answer": item["note"], "work_id": item["id"]}
     if action == "handoff":
         partner = "yan" if "砚" in question else "qing"
         item = store.handoff_mission({**ref, "lead": partner})

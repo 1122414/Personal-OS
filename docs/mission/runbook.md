@@ -51,6 +51,15 @@
 
 参考 [Codex App Server](https://learn.chatgpt.com/docs/app-server)、[Codex 配置](https://developers.openai.com/codex/config-reference/)、[Kimi 模型配置](https://moonshotai.github.io/kimi-code/en/configuration/config-files.html)、[Kimi 临时环境变量](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 和 [Antigravity 无界面模式](https://antigravity.google/docs/cli/headless/)。本机命令与模型清单会随版本变化。核心客户端验证方式见[模型与原生会话](../experience/patterns/model-selection.md)。
 
+## 进度与改派
+
+- 主输入框的「设置团队」只保存当前项目或「不关联项目」的人选。保存和关闭设置都保留草稿。默认开启 D 持续统筹。可在设置里重新确认或关闭。明确要求持续统筹但还没有授权时，先补齐名单再发送。
+- 「设置 → 执行通道」显示命令、登录检查、对话与任务回执。Codex 使用 [`codex login status`](https://developers.openai.com/codex/cli/reference)，Cursor 使用本机 `cursor-agent status`。结果只在当前工作台进程内保存，退出即清除。其他通道缺少可靠信号时保持未验证。检查登录不会发起推理。
+- 「本机指令 → 原生会话」显示最近三十秒内的联系和领取请求。客户端安装了 MCP 工具、曾经联系过、正在领取、交回有效任务是不同状态。工作台无法唤醒闲置编辑器。
+- 可以在总览按「催办」，或让当前负责人「催一下 Antigravity」。只提醒本次已领取的原生分工，不新建任务。原生会话两分钟没有进度时也会留下提醒。再次调用 `read_work` 可看到 `reminder`，可同时提交 `progress`，取值为 `inspecting`、`working` 或 `checking`。普通查询不会延长执行时间，回交仍需原来的 `claim_id`、`run_id`、版本及摘要。
+- 十分钟未领取或领取后十五分钟无进度及结果，工作台收回本轮回交权限。暂停的时间不计入这两个期限，原生授权的一小时上限不变。超时后迟到的修改会被拒绝。副本未变、责任人未被指定、授权和预算仍允许时，负责人可在剩余名单中改派。点名的首步、返修、终审和 A、B 限制仍有效。长时间没有输出的命令行进程只做提醒，不能仅凭静默重复启动。
+- 缺少可核对的检查时，即使独立复核通过也保留「需你判断」。正式验收由你决定。
+
 ## 验收前遇到问题
 
 | 表现 | 应对 |

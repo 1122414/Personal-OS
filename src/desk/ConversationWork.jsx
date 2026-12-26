@@ -4,6 +4,7 @@ import Markdown from '../Markdown'
 import { attentionNote, labels, live, other, people, short } from './layout'
 import { I, Status, useDesk } from './parts'
 import { Control, Proof } from './Sessions'
+import { currentProgress } from './channelStatus'
 
 // All status and deliverables come from the original mission. The reply is only a receipt.
 export default function ConversationWork({ item, who, bind }) {
@@ -29,8 +30,8 @@ export default function ConversationWork({ item, who, bind }) {
       {nativeWaiting ? <small>等待原生会话领取</small> : waiting ? <small>等待启动回执</small> : <small><Status value={item.status}/>{labels[item.status]}</small>}
     </div>
     <small>{lead}跟进 · {item.project_name} · 第 {item.revision} 版{names.length ? ' · ' + names.join(' / ') : ''}</small>
-    <p className="s-receipt-note" role="status">{nativeWaiting ? item.note : waiting ? '已接收，等待客户端启动。' :
-      item.status === 'WaitingInput' && result ? '有一件事需要你决定' : attentionNote(item)}</p>
+    <p className="s-receipt-note" role="status">{currentProgress(item, runs) || (nativeWaiting ? item.note : waiting ? '已接收，等待客户端启动。' :
+      item.status === 'WaitingInput' && result ? '有一件事需要你决定' : attentionNote(item))}</p>
     {!item.evidence && item.checks.length > 0 && <small>独立检查 · {item.checks.map(c => c.value && c.op === 'contains' ?
       c.path + ' 包含「' + short(c.value, 24) + '」' : c.path).join('、')}</small>}
     {item.pending_update && <small>待处理 · {short(item.pending_update.text, 80)}</small>}

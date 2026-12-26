@@ -9,7 +9,7 @@ import time
 
 from . import native_work, partner_models
 from .command_bridge import CommandBridge, private_folder
-from .common import identifier
+from .common import identifier, stamp
 from .mission_files import fingerprint, takeover_files
 from .partner_mcp import CLIENTS, SOCKET, validate
 from .partners import request_key
@@ -18,6 +18,7 @@ from .teams import MAX_MEMBERS, local_route
 
 RID = {"codex": "codex", "cursor": "cursor", "antigravity": "gemini"}
 DELIVERED = ("Ready", "NeedsReview", "Accepted")
+RECENT_SECONDS = 30
 
 
 def _members(value, valid):
@@ -57,14 +58,38 @@ class PartnerBridge(CommandBridge):
         self.keys.clear()
         self.pending.clear()
 
+    def presence(self):
+        now = time.monotonic()
+        runs = {r["runtime"]: r for key in self.pending if (r := self.store.get("agent_run", key))
+                and r["status"] == "Running"}
+        rows = {}
+        for client in self.grant["clients"]:
+            run = runs.get(RID[client])
+            activity = self.contacts.get(client, {})
+            recent = now - activity.get("seen", -RECENT_SECONDS) < RECENT_SECONDS
+            polling = now - activity.get("poll", -RECENT_SECONDS) < RECENT_SECONDS
+            if run and run.get("process_started_at"):
+                state = "reminded" if run.get("reminder_at") else "claimed"
+            elif run:
+                state = "offered"
+            elif polling:
+                state = "polling"
+            else:
+                state = "seen" if recent else "stale" if activity else "unseen"
+            rows[client] = {"state": state, "recent": recent, "last_contact_at": activity.get("at"),
+                            "last_return_at": activity.get("returned")}
+        return rows
+
     def view(self):
         if self.server and time.time() >= self.grant["expires"]:
             self.close()
         view = super().view()
         if self.server:
-            view["connected"] = sorted(self.connected)
+            view["presence"] = rows = self.presence()
+            view["connected"] = sorted(client for client, row in rows.items() if row["recent"])
             # A native request can complete without a running worker in either polling snapshot.
-            view["activity"] = fingerprint([view[k] for k in ("id", "mission_id", "remaining", "connected")])
+            changes = [(client, row["state"], row["recent"], row["last_return_at"]) for client, row in rows.items()]
+            view["activity"] = fingerprint([view["id"], view["mission_id"], view["remaining"], changes])
         return view
 
     def configure(self, data):
@@ -104,7 +129,7 @@ class PartnerBridge(CommandBridge):
         keys = make_keys(self.store.path.parent, clients)
         self.keys, self.routes, self.source, self.leads = keys, routes, source, leads
         self.start_digest = None
-        self.connected = set()
+        self.contacts = {}
         grant = {"id": identifier(), "project_id": (project or {}).get("id"),
                  "project_name": project["name"] if project else "不关联项目", "clients": clients,
                  "native": native, "members": list(routes), "leads": list(leads),
@@ -186,6 +211,12 @@ class PartnerBridge(CommandBridge):
         result["waiting"] = item["status"] in ("Preparing", "Planning", "Running", "Verifying")
         result["history"] = [{k: j.get(k) for k in ("action", "channel", "verdict", "run_id")}
                              for j in item["journal"][-8:]]
+        for run_id in self.pending:
+            run = self.store.get("agent_run", run_id)
+            if run and run["status"] == "Running" and run["mission_id"] == item["id"]:
+                result["current"] = {"channel": run["runtime"], "claimed": bool(run.get("process_started_at")),
+                                     "progress": run.get("progress"), "reminded": bool(run.get("reminder_at"))}
+                break
         if item["status"] in ("WaitingQuota", "Blocked", "Paused"):
             result["note"] = {"Blocked": "请在工作台核对受阻原因，勿重复提交。",
                               "Paused": "目标已暂停。", "WaitingQuota": "客户端额度不足，未切换计费方式。"}[item["status"]]
@@ -193,6 +224,7 @@ class PartnerBridge(CommandBridge):
                 # Never export raw exception strings, paths or worker logs to the submitting client.
                 run = self.store.get("agent_run", item["journal"][-1].get("run_id", "")) or {}
                 result["note"] = {"login": "指定通道登录已失效，请在客户端恢复登录后继续。",
+                                  **native_work.EXPIRED,
                                   "incomplete": "未取得完整回执，请在工作台核对副本。",
                                   "model": "实际模型与指定模型不一致，未采用结果。"}.get(run.get("failure_reason"), result["note"])
         if delivery and not self.store._delivery_intact(item):
@@ -218,11 +250,13 @@ class PartnerBridge(CommandBridge):
         grant = self.check(self.grant["id"])
         name, args = request["op"], request["args"]
         validate(name, args)
-        self.connected.add(client)
+        contact = self.contacts.setdefault(client, {})
+        contact.update(seen=time.monotonic(), at=stamp())
         item = self.store.get("mission", grant["mission_id"]) if grant["mission_id"] else None
         if name == "partner_status":
             return {"enabled": True, "client": client, "channels": grant["members"], "leads": grant["leads"],
                     "can_claim": client in grant["native"], "expires": grant["expires"],
+                    "work_state": self.presence()[client]["state"],
                     "project_bound": bool(grant["project_id"]), "takeover": grant.get("takeover", False),
                     "id": item["id"] if item and item.get("bridge_origin") == client else None}
         if name in ("ask_qing", "ask_yan"):
@@ -230,7 +264,14 @@ class PartnerBridge(CommandBridge):
         if name in ("claim_work", "read_work", "return_work"):
             if client not in grant["native"]:
                 raise ValueError("未授权此原生会话领取工作")
-            return native_work.handle_work(self, item, RID[client], name, args)
+            response = native_work.handle_work(self, item, RID[client], name, args)
+            if name == "claim_work" and response.get("waiting"):
+                contact["poll"] = time.monotonic()
+            elif name == "claim_work":
+                contact.pop("poll", None)
+            elif name == "return_work" and not response.get("repeated"):
+                contact["returned"] = stamp()
+            return response
         if (not item or item.get("bridge_origin") != client or item.get("bridge_id") != grant["id"]
                 or item["id"] != args["id"]):
             raise ValueError("只允许发起客户端查询本次目标")

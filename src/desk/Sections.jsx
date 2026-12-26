@@ -11,6 +11,8 @@ import { TodayCards } from '../learning/Cards.jsx'
 import { DataSettings, Preferences } from './Preferences'
 import { Shelf, shelfNames } from './Shelf'
 import LocalCommands from './LocalCommands'
+import { TeamSettings } from './Team'
+import { channelLabel, nativeLabel, receiptTime } from './channelStatus'
 import { PartnerPreset } from './PartnerModel'
 import { WorkReview } from './WorkReview'
 import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
@@ -254,7 +256,7 @@ function ChannelDefault({ agent }) {
     } finally { setSaving(false) }
   }
   return <div className="s-channel-default">
-    <ModelField agent={agent} label={agent.label + '默认'} runtime={agent.id} value={choice} disabled={saving}
+    <ModelField autoLoad agent={agent} label={agent.label + '默认'} runtime={agent.id} value={choice} disabled={saving}
       onChange={next => { setChoice(next); setSaved(false) }}/>
     <div className="s-row">
       <small role="status">{saved ? '已保存 · ' + choiceLabel(choice, '沿用客户端配置') : '用于新分工，不改已有会话和项目分工。'}</small>
@@ -263,59 +265,22 @@ function ChannelDefault({ agent }) {
   </div>
 }
 
-function TeamScope({ agents, project, saved }) {
-  const { data, run } = useDesk()
-  const [members, setMembers] = useState(saved?.members || ['codex'])
-  const [adaptive, setAdaptive] = useState(saved?.adaptive ?? true)
+function CheckLogin({ agent }) {
+  const { run } = useDesk()
   const [busy, setBusy] = useState(false)
-  const available = members.length >= 2 && members.every(id => agents.some(a => a.id === id && a.available))
-  async function apply(next) {
-    if (busy) return
+  const check = agent.login_check
+  if (!agent.can_check_login) return null
+  async function checkNow() {
     setBusy(true)
-    try {
-      await run('set_partner_team', { members: next, adaptive, version: saved?.version, confirmed: true,
-        project_id: project?.id, project_version: project?.updated_at })
-    } finally { setBusy(false) }
+    try { await run('check_agent_login', { runtime: agent.id, stamp: agent.stamp }) }
+    finally { setBusy(false) }
   }
-  return <>
-    <p className="s-muted">由当前伙伴的模型选择执行者。选中的客户端可能收到本次任务、附件{project && '和项目副本'}。
-      最多六条通道，同时运行两个会话。可随时限定人选。</p>
-    <label className="s-remember"><input type="checkbox" checked={adaptive} disabled={busy}
-      onChange={e => setAdaptive(e.target.checked)}/><span>允许持续统筹
-      <small>默认全权托管 D。每次返回后可增派、改派或停止。主笔轮流写入同一副本，最多 8 次调用，含统筹决策。取消勾选可沿用一次分工。</small></span></label>
-    <div className="s-team-list">
-      {agents.map(a => <label key={a.id}>
-        <input type="checkbox" checked={members.includes(a.id)} disabled={busy ||
-          (!members.includes(a.id) && (!a.available || members.length >= 6))}
-          onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
-        <span><b>{a.label}</b><small>{!a.available ? '未找到命令' : a.login_needed ? '最近登录失效' :
-          (a.last_response_at ? '有成功回执' : '登录未验证')}</small></span>
-        <small className="s-team-model">{choiceLabel(data.settings.model_defaults?.[a.id], '通道默认')}</small></label>)}
-    </div>
-    <div className="s-row">
-      <button className="s-btn" disabled={!available || busy} onClick={() => apply(members)}>{saved ? '重新确认范围' : '启用自动分工'}</button>
-      {saved ? <button className="s-link" disabled={busy} onClick={() => apply([])}>关闭自动分工</button> :
-        <small>当前未启用</small>}
-    </div>
-    {saved && <p className="s-muted">已确认 · {saved.adaptive ? '持续统筹' : '一次分工'} · {saved.members.map(id => agents.find(a => a.id === id)?.label || id).join('、')}。更改范围会停止原分工的后续派发。</p>}
-  </>
-}
-
-function TeamSettings({ agents }) {
-  const { data } = useDesk()
-  const [id, change] = useState('')
-  const projects = data.projects.filter(p => p.status === 'Active')
-  const project = projects.find(p => p.id === id)
-  const saved = data.settings.partner_teams?.[id || 'standalone']
-  return <details className="s-team-settings">
-    <summary>允许伙伴自行选择执行者</summary>
-    <div className="s-row"><label htmlFor="teamScope">适用范围</label>
-      <select id="teamScope" value={id} onChange={e => change(e.target.value)}>
-        <option value="">不关联项目</option>
-        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select></div>
-    {(!id || project) && <TeamScope key={id + (saved?.version || '')} {...{ agents, project, saved }}/>}
-  </details>
+  return <div className="s-row">
+    <button className="s-btn" disabled={busy} onClick={checkNow}>{busy ? '检查中…' : '检查登录'}</button>
+    <span role="status">{check ? receiptTime(check.at) + ' · ' + ({
+      reported: '客户端报告已登录', required: '需要登录', unknown: '未能确认登录',
+    })[check.state] : '只检查客户端状态，不发送任务。'}</span>
+  </div>
 }
 
 export function Settings({ panel, setPanel }) {
@@ -350,11 +315,14 @@ export function Settings({ panel, setPanel }) {
       <TeamSettings agents={agents}/>
       {agents.map(agent => <div key={agent.id} className="s-channel-item">
         <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
-          <Status value={agent.login_needed ? 'Blocked' : agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
-          <span>{agent.login_needed ? '最近登录失效 · 请重新登录' : choiceLabel(data.settings.model_defaults?.[agent.id]) ||
-            (agent.last_response_at ? '最近返回 ' + agent.last_response_at.slice(0,10) : agent.available ? '已找到命令 · 未验证' : '未配置')}</span><I name="down"/>
+          <Status value={agent.login_needed || agent.last_failure ? 'Blocked' : agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
+          <span>{channelLabel(agent)}{agent.native_status?.can_claim && ' · 原生' + nativeLabel(agent.native_status.state)}</span><I name="down"/>
         </button>
         {info === agent.id && <div className="s-tip">
+          <CheckLogin agent={agent}/>
+          <p>最近任务返回 · {receiptTime(agent.last_response_at) || '暂无'}　最近伙伴对话 · {receiptTime(agent.last_chat_at) || '暂无'}</p>
+          {agent.catalog_check && <p>模型清单 · {receiptTime(agent.catalog_check.at)} · {agent.catalog_check.issue === 'login' ? '需要登录' : agent.catalog_check.count + ' 个模型'}</p>}
+          {agent.native_status && <p>原生会话 · {nativeLabel(agent.native_status.state)} · {agent.native_status.can_claim ? '可领取' : '只可发起'} · 最近交回 {receiptTime(agent.native_status.last_return_at) || '暂无'}</p>}
           {agent.model_select && <ChannelDefault agent={agent}/>}
           <p>{agent.id === 'glm' ? '只接受独立的 GLM Coding Plan 启动器，需兼容 Claude Code 的输出格式。不要填写密钥或默认 Claude 路径。' :
             agent.id === 'gemini' ? <>有 agy 时可以自动派发。仅有桌面应用时，到

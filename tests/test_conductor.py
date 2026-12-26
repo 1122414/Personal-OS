@@ -185,6 +185,25 @@ class ConductorTests(unittest.TestCase):
             self.assertFalse(self.chat_prompts)
             self.assertEqual(len(self.store.all("mission")), 1)
 
+    def test_request_for_supervision_without_scope_does_not_use_default_pair(self):
+        for who in ("qing", "yan"):
+            message = self.send("帮我完成这个目标，你来统筹。", who)
+            self.assertTrue(message["rejected"])
+            self.assertIn("持续统筹团队", message["answer"])
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.chat_prompts)
+
+    def test_health_query_reports_effective_scope_without_dispatch(self):
+        self.store.action("set_partner_team", {"confirmed": True, "members": ["kimi", "cursor"], "adaptive": True})
+        reply = self.send("你检查一下现在各个 agent 是否可以互相通信？", "yan")
+        self.assertEqual(reply["action"], "capabilities")
+        self.assertIn("持续统筹 D · kimi、cursor", reply["answer"])
+        project = self.store.action("create_project", {"name": "单独项目", "empty_start": True})
+        reply = self.send("晴，你能派哪些 Agent？", project_id=project["id"], project_version=project["updated_at"])
+        self.assertIn("未开启自动分工", reply["answer"])
+        self.assertFalse(self.store.all("mission"))
+        self.assertFalse(self.chat_prompts)
+
     def test_chat_memory_and_files_never_trigger_or_leak_into_delegation(self):
         self.send("让 Kimi 研究一份私人材料", dialog_mode="talk")
         self.send("不要派 Kimi，我只是举例")

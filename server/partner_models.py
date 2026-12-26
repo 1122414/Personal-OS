@@ -9,7 +9,21 @@ import threading
 from pathlib import Path
 
 from .codex_learning import LearningCancelled
-from .runtime import RUNTIMES, model_choice, stop_process
+from .runtime import RUNTIMES, login_failure, model_choice, stop_process
+
+
+class PartnerError(ValueError):
+    def __init__(self, message: str, reason: str = "failed"):
+        super().__init__(message)
+        self.reason = reason
+
+
+def login_message(rid: str, label: str) -> str:
+    if rid == "cursor":
+        return f"{label} CLI 登录已失效，请在终端运行 cursor-agent login 后重试"
+    if rid == "workbuddy":
+        return f"{label} CLI 尚未登录或登录已失效，请在 WorkBuddy / CodeBuddy CLI 执行 /login 后重试"
+    return f"{label} 登录已失效，请先在原客户端重新登录后重试"
 
 
 def defaults(settings, partner):
@@ -107,10 +121,14 @@ def turn(codex, route, executable, cancel, rules, prompt, receive, schema=None, 
             finished.set()
         if cancel.is_set():
             raise LearningCancelled()
-        if not answer.succeeded or answer.outside_writes or answer.incomplete or not answer.result.strip():
-            raise ValueError("伙伴通道未成功返回结果")
+        if not answer.succeeded:
+            if login_failure(answer.error):
+                raise PartnerError(login_message(rid, client.label), reason="login")
+            raise PartnerError(f"{client.label} 未能完成回复，请检查本机登录、额度和连接后重试", reason="failed")
+        if answer.outside_writes or answer.incomplete or not answer.result.strip():
+            raise PartnerError(f"{client.label} 未返回完整回复，请稍后重试", reason="incomplete")
         if any(t.get("type") == "tool" for t in answer.transcript or []):
-            raise ValueError("伙伴对话不接受工具执行结果")
+            raise PartnerError("伙伴对话不接受工具执行结果", reason="tool")
         content = answer.result.strip()
         if schema and (match := re.fullmatch(r"\x60{3}(?:json)?\s*(.+?)\s*\x60{3}", content, re.S)):
             content = match[1]

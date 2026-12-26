@@ -142,3 +142,30 @@ class PartnerModelTests(unittest.TestCase):
             self.assertEqual(self.send("qing", "今天读了什么？")["answer"], '{"final":true}')
         raw = partner_models.collect(stream, {"runtime": "codex"}, "mock", threading.Event(), "", "", {"type": "object"})
         self.assertEqual(json.loads(raw), {"final": True})
+
+    def test_partner_login_failure_surfaces_specific_hint_and_updates_channel_status(self):
+        with patch.object(RUNTIMES["workbuddy"], "command_path", return_value=sys.executable), \
+                patch.object(RUNTIMES["workbuddy"], "run",
+                             return_value=Outcome(False, error="Authentication required. Please use /login command to sign in to your account")):
+            key = self.store.action("chat_partner", {
+                "partner": "qing", "question": "私密问题不要泄露", "request_id": "wb-login-1",
+                "partner_runtime": "workbuddy", "model": "kimi-k2.5",
+            })["id"]
+            for _ in range(300):
+                if not self.store.partner_view("qing")["busy"]:
+                    break
+                time.sleep(.01)
+            turn = self.store.get("partner_turn", key)
+            self.assertEqual(turn["status"], "Failed")
+            self.assertEqual(turn["failure_reason"], "login")
+            self.assertIn("/login", turn["error"])
+            state = self.store.state()
+            wb = next(a for a in state["runtime"]["agents"] if a["id"] == "workbuddy")
+            self.assertTrue(wb["login_needed"])
+            self.assertNotIn("私密问题不要泄露", json.dumps(state, ensure_ascii=False))
+        with patch.object(RUNTIMES["workbuddy"], "command_path", return_value=sys.executable), \
+                patch.object(RUNTIMES["workbuddy"], "run", return_value=Outcome(True, result="恢复正常")):
+            ok = self.send("qing", "再次尝试", partner_runtime="workbuddy", model="kimi-k2.5")
+            self.assertEqual(ok["answer"], "恢复正常")
+            wb = next(a for a in self.store.state()["runtime"]["agents"] if a["id"] == "workbuddy")
+            self.assertFalse(wb["login_needed"])

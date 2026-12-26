@@ -14,6 +14,45 @@ from .partners import request_key
 
 PAGE = 6000
 CLAIM_SECONDS = 10 * 60
+IDLE_SECONDS = 15 * 60
+REMINDER_SECONDS = 2 * 60
+REMINDER = "负责人正在等待本轮进展。请通过 read_work 汇报阶段，或用 return_work 交回结果或具体问题。"
+EXPIRED = {"unclaimed": "原生会话十分钟内未领取，已撤回本轮分工",
+           "idle": "原生会话接手后十五分钟没有进度回执，已收回本轮回交权限"}
+
+
+def age(store, run):
+    return store.mission_elapsed(run["mission_id"]) - run["active_at"]
+
+
+def expired(store, run):
+    if run.get("process_started_at"):
+        return "idle" if age(store, run) >= IDLE_SECONDS else None
+    return "unclaimed" if age(store, run) >= CLAIM_SECONDS else None
+
+
+def remind(store, item, run):
+    with store.atomic():
+        run = store.put("agent_run", {**run, "reminder_at": stamp()})
+        note = ("已留进度提醒，等待客户端下次读取" if run.get("process_started_at")
+                else "尚未领取。请让对应客户端调用 claim_work")
+        return store._mission_change(item, run["agent_id"] + " · " + note)
+
+
+def monitor(store, item, run):
+    """Called under the same lock as claim and return. A retired receipt can never write."""
+    reason = expired(store, run)
+    if reason:
+        task = store.get("task", run["task_id"])
+        with store.atomic():
+            run = store.put("agent_run", {**run, "status": "Failed", "failure_reason": reason,
+                                         "error": EXPIRED[reason], "finished_at": stamp()})
+            store.put("task", {**task, "status": "Blocked", "review_status": "Failed"})
+            store.event("AgentRunFailed", "agent_run", run["id"], item.get("project_id"), {"reason": reason})
+        store.partner_bridge.pending.pop(run["id"], None)
+    elif not run.get("reminder_at") and age(store, run) >= REMINDER_SECONDS:
+        remind(store, item, run)
+    return run
 
 
 def read_copy(root, digest, args):
@@ -95,7 +134,8 @@ def offer(store, item, task, runtime, workspace, message, prompt, extra):
     digest = item["journal"][-1]["base"]
     run = store.put("agent_run", {**extra, "task_id": task["id"], "agent_id": runtime.label,
         "runtime": runtime.id, "external_id": "", "log_tail": [], "status": "Running",
-        "transport": "mcp", "offered_at": time.time(), "started_at": stamp(), "finished_at": None,
+        "transport": "mcp", "offered_at": time.time(), "active_at": store.mission_elapsed(item["id"]),
+        "started_at": stamp(), "finished_at": None,
         "result": "", "error": "", "workspace_path": str(workspace), "before_snapshot": store._workspace_snapshot(workspace),
         "channel_stamp": "", "message": message, "resumed": False, "transcript": [], "model": "", "effort": "",
         "input_digest": digest})
@@ -118,15 +158,18 @@ def claim(bridge, item, rid, args):
             continue
         if run.get("external_id") and run["external_id"] != claim_key:
             raise ValueError("此项已由另一会话领取")
+        if reason := expired(bridge.store, run):
+            raise ValueError(EXPIRED[reason])
         if not run.get("external_id"):
-            if time.time() - run["offered_at"] > CLAIM_SECONDS:
-                raise ValueError("本次领取已超时")
-            run.update(external_id=claim_key, process_started_at=stamp(), claimed_at=time.time())
+            run.update(external_id=claim_key, process_started_at=stamp(), claimed_at=time.time(),
+                       active_at=bridge.store.mission_elapsed(item["id"]), reminder_at=None)
             bridge.store.put("agent_run", run)
             bridge.store._mission_change(item, run["agent_id"] + " 原生会话已确认接手")
         return {"id": item["id"], "run_id": run_id, "revision": run["revision"], "role": run["role"],
                 "digest": run["input_digest"], "instructions": prompt, "claim_id": args["claim_id"],
-                "rule": "仅使用 read_work 和 return_work。不要在本机自行改文件。"}
+                **({"reminder": REMINDER} if run.get("reminder_at") else {}),
+                "rule": "仅使用 read_work 和 return_work。不要在本机自行改文件。"
+                        "十五分钟内交回或用 read_work 的 progress 汇报阶段。"}
     return {"waiting": True}
 
 
@@ -144,11 +187,23 @@ def handle_work(bridge, item, rid, name, args):
     if (run["status"] != "Running" or item["status"] not in ("Running", "Paused")
             or item.get("pending_update") or run["id"] not in bridge.pending):
         raise ValueError("此分工已失效，未覆盖新结果")
+    if reason := expired(store, run):
+        raise ValueError(EXPIRED[reason])
     root = Path(run["workspace_path"])
     if root.parent != store._mission_root(item) or (run["role"] == "writer" and root != store._candidate(item)):
         raise ValueError("隔离副本不匹配")
     if name == "read_work":
-        return read_copy(root, run["input_digest"], args)
+        result = read_copy(root, run["input_digest"], args)
+        if run.get("reminder_at"):
+            result["reminder"] = REMINDER
+        if args.get("progress"):
+            with store.atomic():
+                store.put("agent_run", {**run, "progress": args["progress"], "progress_at": stamp(),
+                                        "active_at": store.mission_elapsed(item["id"]), "reminder_at": None})
+                if run.get("reminder_at") and not item["paused"]:
+                    store._mission_change(item, run["agent_id"] + " 已回复进度提醒，等待最终回交")
+            result["progress_received"] = True
+        return result
     text, question = strip_ask_marker(required_text(args["result"], "执行结果", 32000))
     if question and (not text or args.get("files")):
         raise ValueError("请单独交回具体问题，不要在等待答复时一并改动文件")

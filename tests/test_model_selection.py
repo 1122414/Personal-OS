@@ -202,3 +202,50 @@ support_efforts = ["max"]
         other = store.action("update_task", {"id": task["id"], "runtime": "kimi"})
         self.assertFalse(other.get("effort"))
         self.assertFalse(other["model"])
+
+    def test_refresh_bypasses_model_cache_and_clears_stale_cache_on_login_error(self):
+        cursor = RUNTIMES["cursor"]
+        exe = str(self.root / "cursor-refresh-test")
+        with patch("server.runtime._cli_output", return_value="\x1b[32m* opus-5.6 - Claude Opus 5.6 (default)\x1b[0m\n• sonnet-5 - Claude Sonnet 5") as read:
+            first = discover_models(cursor, exe)
+            self.assertEqual([m["id"] for m in first["models"]], ["opus-5.6", "sonnet-5"])
+            self.assertEqual(first["default"], "opus-5.6")
+            read.return_value = "opus-5.7 - Claude Opus 5.7 (current)"
+            self.assertEqual(discover_models(cursor, exe)["models"][0]["id"], "opus-5.6")
+            refreshed = discover_models(cursor, exe, refresh=True)
+            self.assertEqual(refreshed["models"][0]["id"], "opus-5.7")
+            self.assertEqual(refreshed["default"], "opus-5.7")
+            read.return_value = "Error: Authentication required. Run 'agent login'."
+            expired = discover_models(cursor, exe, refresh=True)
+            self.assertEqual(expired["issue"], "login")
+            self.assertEqual(expired["models"], [])
+            self.assertEqual(discover_models(cursor, exe)["issue"], "login")
+
+    def test_antigravity_and_workbuddy_models_parse_ansi_login_and_local_metadata(self):
+        with patch("server.runtime._cli_output", return_value="\x1b[31mError: Authentication required\x1b[0m"):
+            self.assertEqual(RUNTIMES["gemini"].models("agy")["issue"], "login")
+        with patch("server.runtime._cli_output", return_value="\x1b[1m* gemini-3.8-pro (default)\x1b[0m\n  claude-opus-5-5 - Claude Opus"):
+            parsed = RUNTIMES["gemini"].models("agy")
+            self.assertEqual([m["id"] for m in parsed["models"]], ["gemini-3.8-pro", "claude-opus-5-5"])
+            self.assertEqual(parsed["default"], "gemini-3.8-pro")
+        wb_home = self.root / "workbuddy"
+        wb_home.mkdir()
+        (wb_home / "models.json").write_text(json.dumps([
+            {"id": "codex/gpt-6.3-astra", "name": "GPT 6.3 Astra", "apiKey": "secret-token", "url": "http://127.0.0.1:9",
+             "supportsImages": True, "reasoning": {"supportedEfforts": ["low", "high", "ultra"]}},
+            {"id": "extra/only-local", "name": "Only Local"},
+        ]))
+        with patch.dict(os.environ, {"WORKBUDDY_HOME": str(wb_home)}), \
+                patch("server.runtime._cli_output", return_value="--model Currently supported: (auto, kimi-k2.5, custom-local:codex/gpt-6.3-astra)"):
+            listing = RUNTIMES["workbuddy"].models("/fake/codebuddy")
+        by_id = {m["id"]: m for m in listing["models"]}
+        self.assertEqual(list(by_id), ["auto", "kimi-k2.5", "custom-local:codex/gpt-6.3-astra"])
+        self.assertEqual(by_id["custom-local:codex/gpt-6.3-astra"]["label"], "GPT 6.3 Astra")
+        self.assertEqual(by_id["custom-local:codex/gpt-6.3-astra"]["efforts"], ["low", "high"])
+        self.assertTrue(by_id["custom-local:codex/gpt-6.3-astra"]["image_input"])
+        self.assertNotIn("secret-token", json.dumps(listing))
+        with patch.dict(os.environ, {"WORKBUDDY_HOME": str(wb_home)}), \
+                patch("server.runtime._cli_output", return_value=""):
+            fallback = RUNTIMES["workbuddy"].models("/fake/codebuddy")
+        self.assertEqual([m["id"] for m in fallback["models"]], ["custom-local:codex/gpt-6.3-astra", "custom-local:extra/only-local"])
+        self.assertIn(".workbuddy", RUNTIMES["workbuddy"].state_paths)

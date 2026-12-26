@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { choiceLabel, modelDefault } from '../modelChoice'
 import { I, useDesk } from './parts'
+import { nativeLabel, receiptTime } from './channelStatus'
 import { people } from './layout'
 
 const clients = { codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' }
@@ -39,9 +40,16 @@ export default function NativeAccess() {
     <div className="s-row"><h3>原生会话 · 已授权</h3>
       <span className="s-spacer"/><small>{new Date(access.expires * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} 到期</small></div>
     <p className="s-muted">{access.project_name}{access.takeover && ' · 含当前修改'} · {access.leads.map(id => people[id].name).join(' / ')}可接收</p>
-    <div className="s-line"><I name="split"/><b>接收委托</b><span>{access.clients.map(id => clients[id] + (access.connected.includes(id) ? ' · 已取得回执' : ' · 等待连接')).join('、')}</span></div>
+    {access.clients.map(id => {
+      const contact = access.presence?.[id]
+      return <div className="s-line" key={id}><b>{clients[id]}</b>
+        <span>{access.native.includes(id) ? '发起与领取' : '仅发起'} · {nativeLabel(contact?.state)}</span>
+        <small>{contact?.last_return_at ? '最近交回 ' + receiptTime(contact.last_return_at) :
+          contact?.last_contact_at ? '最近联系 ' + receiptTime(contact.last_contact_at) : '尚无回执'}</small>
+      </div>
+    })}
     <div className="s-line"><I name="switch"/><b>参与分工</b><span>{access.members.map(label).join('、')}</span></div>
-    {access.native.length > 0 && <p className="s-muted">在 {access.native.map(id => clients[id]).join('、')} 的会话里说「通过 Personal OS 持续领取分工，检查后交回结果」。客户端要保持在线并主动调用 claim_work。</p>}
+    {access.native.length > 0 && <p className="s-muted">在 {access.native.map(id => clients[id]).join('、')} 的会话里说「通过 Personal OS 持续领取分工，检查后交回结果」。客户端需主动调用 claim_work。领取后可用 read_work 的 progress 汇报阶段，十五分钟没有进度会收回回交权限。</p>}
     {mission ? <button className="s-line" onClick={() => openMission(mission, true)}><span>{mission.goal}</span><I name="right"/></button> :
       <p className="s-tip">可在已授权客户端说「用 Personal OS 请晴统筹这项任务，跟进到收到结果」。也可从工作台的分派新任务里选用本次授权。</p>}
     <button className="s-btn" disabled={busy} onClick={() => grant(false)}>结束本次授权</button>

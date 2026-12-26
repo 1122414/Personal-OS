@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import attachments
+from . import attachments, channel_health, teams
 from .common import ASK_MARKER, strip_ask_marker, stamp, local_day, past_or_today, identifier, required_text, synchronized
 from .workspace import WorkspaceMixin, WORKSPACE_KINDS, WORKSPACE_ACTIONS
 from .learning import LearningMixin, LEARNING_KINDS, LEARNING_ACTIONS, PRIVATE_KINDS
@@ -101,6 +101,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             self.put("settings", {"id": "settings", **DEFAULT_SETTINGS})
         self._processes: dict[str, subprocess.Popen] = {}
         self._run_logs: dict[str, list[str]] = {}
+        self.channel_checks = {}
         self._log_flushed: dict[str, float] = {}
         self._run_transcripts: dict[str, list[dict[str, str]]] = {}
         self._flush_timers: dict[str, threading.Timer] = {}
@@ -264,16 +265,11 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 result["command_bridge"] = self.command_bridge.view()
             if self.partner_bridge:
                 result["partner_bridge"] = self.partner_bridge.view()
+            partner_turns = self.all("partner_turn")
             for agent in result["runtime"]["agents"]:
-                recent = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"]
-                               and agent["stamp"] and r.get("channel_stamp") == agent["stamp"]
-                               and r["status"] == "Finished" and r.get("process_started_at")), None)
-                latest = next((r for r in result["agent_runs"] if r.get("runtime") == agent["id"] and agent["stamp"]
-                               and r.get("channel_stamp") == agent["stamp"] and r["status"] in ("Finished", "Failed")), None)
-                agent["login_needed"] = bool(latest and latest.get("failure_reason") == "login")
-                agent["last_response_at"] = recent.get("finished_at") if recent else None
-                agent["last_model"] = recent.get("model") if recent else None
-                agent["last_effort"] = recent.get("effort") if recent else None
+                agent.update(channel_health.snapshot(agent["id"], agent["stamp"], result["agent_runs"],
+                             partner_turns, self.channel_checks, result.get("partner_bridge", {})))
+            result["runtime"]["teams"] = teams.scope_status(result["settings"], result["projects"])
             result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
                                                   result["settings"], result["today"], result["agent_runs"])
             result["history_dates"] = self.history_dates()
@@ -394,6 +390,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 "save_desk_view": self.save_desk_view,
                 "configure_commands": self.configure_commands,
                 "configure_native": self.configure_native,
+                "check_agent_login": self.check_agent_login,
                 "propose_knowledge": self.propose_knowledge,
                 "approve_knowledge": self.approve_knowledge,
                 "start_agent": self.start_agent,
@@ -414,7 +411,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 raise ValueError("当前操作不接收附件")
             # Decode documents before acquiring the store lock. Workers only see committed inputs.
             payload = {**payload, "attachments": attachments.decode_files(payload["attachments"])}
-        if name in ("inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
+        if name in ("check_agent_login", "inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
             with self.lock:
                 self._active_jobs += 1
             try:
@@ -1424,6 +1421,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         self._log_flushed[run_id] = now
         run = self.get("agent_run", run_id)
         if run and run["status"] == "Running":
+            run.update(last_output_at=stamp(), reminder_at=None)
             if run_id in self._run_logs:
                 run["log_tail"] = list(self._run_logs[run_id])
             if run_id in self._run_transcripts:
@@ -1441,6 +1439,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         process = self._processes.get(run["id"])
         if process:
             stop_process(process)
+        if run.get("transport") == "mcp" and self.partner_bridge:
+            self.partner_bridge.pending.pop(run["id"], None)
         run["status"] = "Canceled"
         run["finished_at"] = stamp()
         self.put("agent_run", run)
@@ -1620,12 +1620,41 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                            "stamp": command_stamp(executable)})
         return {"codex_available": next(a["available"] for a in agents if a["id"] == "codex"), "agents": agents}
 
-    def agent_models(self, runtime_id: str) -> dict[str, Any]:
+    def check_agent_login(self, p):
+        rid = p.get("runtime")
+        if not isinstance(rid, str) or rid not in channel_health.STATUS_ARGS or set(p) != {"runtime", "stamp"}:
+            raise ValueError("请在原客户端核对登录状态")
+        runtime = RUNTIMES[rid]
+        executable = runtime.command_path(self._settings())
+        signature = command_stamp(executable)
+        if not signature or signature != p["stamp"]:
+            raise ValueError("命令已有变化，请刷新后再检查")
+        started = stamp()
+        state = channel_health.check_login(rid, executable)
+        key = (rid, signature, "login")
+        with self.lock:
+            if signature != command_stamp(runtime.command_path(self._settings())):
+                raise ValueError("命令已改变，未采用旧的登录结果")
+            if started > self.channel_checks.get(key, {}).get("at", ""):
+                self.channel_checks[key] = {"at": started, "state": state}
+            return self.channel_checks[key]
+
+    def agent_models(self, runtime_id: str, *, refresh: bool = False) -> dict[str, Any]:
         runtime = RUNTIMES.get(runtime_id)
         if not runtime or runtime.remote:
             raise ValueError("该通道不支持选择模型")
         executable = runtime.command_path(self._settings())
-        return discover_models(runtime, executable) if executable else {"models": [], "default": ""}
+        if not executable:
+            return {"models": [], "default": ""}
+        signature = command_stamp(executable)
+        started = stamp()
+        found = discover_models(runtime, executable, refresh=refresh)
+        if signature and not runtime.local_catalog and (refresh or found.get("issue") == "login"):
+            with self.lock:
+                key = (runtime_id, signature, "catalog")
+                if started > self.channel_checks.get(key, {}).get("at", ""):
+                    self.channel_checks[key] = {"at": started, "issue": found.get("issue"), "count": len(found["models"])}
+        return found
 
     def _existing(self, kind: str, p: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(p.get("id"), str) or len(p["id"]) > 200:

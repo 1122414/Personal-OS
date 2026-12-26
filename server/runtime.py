@@ -86,11 +86,11 @@ def can_resume(runtime: "Runtime", last, choice):
             and (not last.get("effort") or bool(choice.get("effort"))))
 
 
-def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
+def discover_models(runtime: "Runtime", executable: str, *, refresh: bool = False) -> dict[str, Any]:
     """Models the CLI offers, cached for a while because some CLIs have to be asked."""
     key, now = (runtime.id, executable, command_stamp(executable)), time.monotonic()
     # The file-backed lists can change between two dispatches, including on a profile switch.
-    cached = None if runtime.local_catalog else _model_cache.get(key)
+    cached = None if (runtime.local_catalog or refresh) else _model_cache.get(key)
     if cached and now - cached[0] < MODEL_CACHE_SECONDS:
         return cached[1]
     try:
@@ -114,9 +114,19 @@ def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
     found = {"models": models, "default": default, "efforts": list(runtime.efforts)}
     if login_needed:
         found["issue"] = "login"
-    if not runtime.local_catalog and models:
-        _model_cache[key] = (now, found)
+    if not runtime.local_catalog:
+        if models:
+            _model_cache[key] = (now, found)
+        elif refresh:
+            _model_cache.pop(key, None)
     return found
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI.sub("", text or "")
 
 
 def _cli_output(*command: str) -> str:
@@ -547,8 +557,30 @@ class AntigravityRuntime(StructuredRuntime):
         return [executable, "--sandbox", "--output-format", "json", "-p", prompt]
 
     def models(self, executable):
-        ids = dict.fromkeys(re.findall(r"\b(?:gemini|claude|gpt|gemma)-[\w.-]+", _cli_output(executable, "models")))
-        return {"models": [{"id": name, "label": name} for name in ids], "default": ""}
+        raw = _strip_ansi(_cli_output(executable, "models"))
+        if login_failure(raw):
+            return {"models": [], "default": "", "issue": "login"}
+        models, seen, default = [], set(), ""
+        for line in raw.splitlines():
+            clean = line.replace("\u200b", "").strip()
+            if not clean:
+                continue
+            row = re.fullmatch(r"(?:[*•]\s+)?(\S+)\s+-\s+(.+)", clean)
+            if row and re.match(r"^(?:gemini|claude|gpt|gemma|deepseek|kimi|glm|qwen|grok)-", row[1], re.I):
+                mid, label = row[1], row[2].strip()
+                if mid not in seen:
+                    seen.add(mid)
+                    models.append({"id": mid, "label": label})
+                if "(default)" in label or "(current)" in label:
+                    default = mid
+                continue
+            for mid in re.findall(r"\b(?:gemini|claude|gpt|gemma|deepseek|kimi|glm|qwen|grok)-[\w.-]+", clean, re.I):
+                if mid not in seen:
+                    seen.add(mid)
+                    models.append({"id": mid, "label": mid})
+                if "(default)" in clean and not default:
+                    default = mid
+        return {"models": models, "default": default}
 
     def resume_args(self, session):
         return ["--conversation", session]
@@ -578,7 +610,7 @@ class WorkBuddyRuntime(ClaudeRuntime):
     """CodeBuddy CLI bundled with WorkBuddy; same print-mode flags and stream-json as Claude Code."""
     id, label, binary = "workbuddy", "WorkBuddy", "codebuddy"
     bundled = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
-    state_paths = [".codebuddy"]
+    state_paths = [".codebuddy", ".workbuddy"]
     efforts = ("minimal", *CLI_EFFORTS)
 
     def command_path(self, settings: dict[str, Any]) -> str | None:
@@ -601,10 +633,56 @@ class WorkBuddyRuntime(ClaudeRuntime):
         return [executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
 
+    def _local_models(self) -> dict[str, dict[str, Any]]:
+        """Read non-sensitive display metadata for WorkBuddy custom-local models; ignore keys and URLs."""
+        extra: dict[str, dict[str, Any]] = {}
+        roots = [Path(os.environ["WORKBUDDY_HOME"])] if os.environ.get("WORKBUDDY_HOME") else [Path.home() / ".workbuddy", Path.home() / ".codebuddy"]
+        for root in roots:
+            path = root / "models.json"
+            if not path.is_file():
+                continue
+            try:
+                rows = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(rows, dict):
+                rows = rows.get("models")
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
+                    continue
+                mid = row["id"].strip()
+                key = mid if mid.startswith("custom-local:") else f"custom-local:{mid}"
+                if key in extra:
+                    continue
+                entry: dict[str, Any] = {"id": key, "label": row.get("name") or row.get("displayName") or key}
+                reasoning = row.get("reasoning") if isinstance(row.get("reasoning"), dict) else {}
+                levels = [e for e in effort_options(reasoning.get("supportedEfforts")) if e in self.efforts]
+                if levels:
+                    entry["efforts"] = levels
+                if isinstance(row.get("supportsImages"), bool):
+                    entry["image_input"] = row["supportsImages"]
+                extra[key] = entry
+        return extra
+
     def models(self, executable: str) -> dict[str, Any]:
-        listed = re.search(r"Currently supported: \(([^)]*)\)", _cli_output(*self.launcher(executable), executable, "--help"))
+        raw = _strip_ansi(_cli_output(*self.launcher(executable), executable, "--help"))
+        listed = re.search(r"Currently supported: \(([^)]*)\)", raw)
         names = [name.strip() for name in listed.group(1).split(",") if name.strip()] if listed else []
-        return {"models": [{"id": name, "label": name} for name in names], "default": ""}
+        local = self._local_models()
+        models, seen = [], set()
+        for name in names:
+            if name in seen:
+                continue
+            seen.add(name)
+            models.append(local.get(name, {"id": name, "label": name}))
+        if not models:
+            for key, entry in local.items():
+                if key not in seen:
+                    seen.add(key)
+                    models.append(entry)
+        return {"models": models, "default": ""}
 
 
 class CursorRuntime(StructuredRuntime):
@@ -625,14 +703,15 @@ class CursorRuntime(StructuredRuntime):
 
     def models(self, executable: str) -> dict[str, Any]:
         models, default = [], ""
-        raw = _cli_output(executable, "models")
+        raw = _strip_ansi(_cli_output(executable, "models"))
         if login_failure(raw):
             return {"models": [], "default": "", "issue": "login"}
         for line in raw.splitlines():
-            found = re.fullmatch(r"(\S+) - (.+)", line.replace("\u200b", "").strip())
+            clean = line.replace("\u200b", "").strip()
+            found = re.fullmatch(r"(?:[*•]\s+)?(\S+)\s+-\s+(.+)", clean)
             if found:
                 models.append({"id": found[1], "label": found[2].strip()})
-                if "(default)" in found[2]:
+                if "(default)" in found[2] or "(current)" in found[2]:
                     default = found[1]
         return {"models": models, "default": default}
 

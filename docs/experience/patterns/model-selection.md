@@ -31,3 +31,21 @@ A separate failure can occur after a valid model response. Mixing intermediate c
 ### Antigravity config discovery (2026-12-22)
 
 The [documented global config](https://antigravity.google/docs/mcp/) lives under `~/.gemini/config/`. On one 2.42 installation, nine tool schemas appeared under `~/.gemini/antigravity/mcp/personal_os/` while `~/.gemini/antigravity/mcp_config.json` was absent. A cache directory alone cannot select a config. Check the client's displayed path and the [installer dry run](../../../README.md#原生客户端与换机). Test a sole alternate file separately from a fresh installation and a machine with both files. [Config tests](../../../tests/test_mcp_config.py) exercise all three using isolated homes. The alternate layout was tested with fixtures only.
+
+### On-demand model catalog refresh and partner login signals (2026-12-24)
+
+Three failure modes interact at the model picker boundary:
+
+1. **Stale cache vs. explicit refresh**: `discover_models()` caches non-local CLI catalogs for 600 seconds. Without an explicit `refresh=1` bypass on `/api/agent_models` (and cache eviction on empty/login errors), users who sign in to a CLI still see stale failure states until TTL expiry. Meanwhile, keeping `catalog` only in component-local React state discards already-loaded lists when switching channels back and forth, whereas a module-level cache keyed by `runtime:stamp` preserves catalogs across switches without probing `onDemand` CLIs (`cursor`, `workbuddy`, `gemini`) during passive mounts.
+2. **WorkBuddy catalog metadata**: `codebuddy --help` lists supported model IDs, while `~/.workbuddy/models.json` (or `~/.codebuddy/models.json`) holds non-sensitive display names, `supportsImages`, and `reasoning.supportedEfforts`. Enriching CLI-advertised IDs with local metadata (and falling back to local metadata only when `--help` yields none) surfaces effort options and friendly labels without reading auth/endpoint fields.
+3. **Partner chat login errors**: `partner_turn` previously discarded `answer.error` behind a generic message and was ignored when computing `login_needed` (which only inspected `agent_runs`). Classifying `login_failure()` into `PartnerError(reason="login")` and including non-action `partner_turn` rows in `store.state()` / `conductor.capability()` ensures WorkBuddy/Cursor auth failures surface specific sign-in commands (`codebuddy` `/login`, `cursor-agent login`) and mark the channel as needing login.
+
+Also note for `<select>` styling: `src/desk/tools.css` renders the dropdown chevron using two `linear-gradient` layers with two `background-position` values (`calc(100% - 14px) center, calc(100% - 10px) center`). Overriding `background-position` with a single value collapses both 4×4 triangles onto one point.
+
+Verified on 2026-12-24 via [model selection tests](../../../tests/test_model_selection.py), [partner model tests](../../../tests/test_partner_models.py), full backend suite (350 tests), frontend tests (51 tests), and Chromium UI verification on isolated server. Live WorkBuddy/Cursor cloud inference remains unverified while both CLIs await local re-login on this Mac.
+
+## Distinguish channel evidence from authorization (2026-12-26)
+
+An available binary, a local model catalog, a successful conversation and a completed work order establish different facts. A saved team can also have a stale binary, model or project binding. Use [the common evidence projection](../../../server/channel_health.py) for settings, the partner response and planning. Check signatures again at dispatch. Keep explicit login checks outside the Store lock, retain only a typed result and timestamp, and ignore out-of-order or mismatched responses. The CLI status cannot establish paid access, available quota or which provider will process the next prompt.
+
+Verified with isolated status executables, catalog failures and a reopened database in [channel tests](../../../tests/test_channels.py). [Conversation tests](../../../tests/test_conductor.py) exercise both partners without invoking the chat model for status queries. Saving an independent team, switching projects and returning to the unsent draft also passed in Chromium. The tests do not establish cloud availability.

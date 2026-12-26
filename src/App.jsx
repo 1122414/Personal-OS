@@ -12,9 +12,10 @@ import { applyDocumentTheme, resolveTheme } from './theme'
 function TaskAgent({ item, agents, settings }) {
   const [runtime, setRuntime] = useState(item.runtime || agents.find(agent => agent.available)?.id || 'codex')
   const [model, setModel] = useState(() => item.id ? modelChoice(item) : modelDefault(settings, runtime))
+  const [picked, setPicked] = useState(false)
   return <>
-    <Field label="执行通道"><select name="runtime" value={runtime} onChange={event => { setRuntime(event.target.value); setModel(modelDefault(settings, event.target.value)) }} required disabled={['Running', 'Review'].includes(item.status)}>{agents.map(agent => <option key={agent.id} value={agent.id}>{agent.label}{agent.available ? '' : '（本机未找到）'}</option>)}</select></Field>
-    <ModelField name="model" agent={agents.find(a => a.id === runtime)} runtime={runtime} value={model} onChange={setModel} />
+    <Field label="执行通道"><select name="runtime" value={runtime} onChange={event => { setPicked(true); setRuntime(event.target.value); setModel(modelDefault(settings, event.target.value)) }} required disabled={['Running', 'Review'].includes(item.status)}>{agents.map(agent => <option key={agent.id} value={agent.id}>{agent.label}{agent.available ? '' : '（本机未找到）'}</option>)}</select></Field>
+    <ModelField autoLoad={picked} name="model" agent={agents.find(a => a.id === runtime)} runtime={runtime} value={model} onChange={setModel} />
   </>
 }
 

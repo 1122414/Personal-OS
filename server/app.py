@@ -269,7 +269,9 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 return
             if route == "/api/agent_models":
                 try:
-                    self._json(200, store.agent_models(parse_qs(urlparse(self.path).query).get("runtime", [""])[0]))
+                    query = parse_qs(urlparse(self.path).query)
+                    refresh = query.get("refresh", [""])[0] in ("1", "true")
+                    self._json(200, store.agent_models(query.get("runtime", [""])[0], refresh=refresh))
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                 return
@@ -323,7 +325,7 @@ def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
                 self._json(404, {"error": "未找到接口"})
                 return
             action = route.removeprefix("/api/action/")
-            if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "configure_native", "send_agent_message") and not self._owner_request():
+            if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "configure_native", "check_agent_login", "send_agent_message") and not self._owner_request():
                 self._json(403, {"error": "仅限本机工作台操作"})
                 return
             try:

@@ -47,8 +47,10 @@ TOOLS = [
           "request_id": REQUEST}, ("id", "version", "text", "request_id")),
     tool("claim_work", "作为指定执行者接手当前分工，重复等待用相同 claim_id。未领取不可称已执行。请用 return_work 回交。",
          {"claim_id": REQUEST, "wait_seconds": WAIT}, ("claim_id",)),
-    tool("read_work", "仅查看本次领取的隔离副本。省略 path 列文件，指定相对路径读 UTF-8 文本。",
-         {**CLAIM, "path": STRING, "offset": OFFSET}, CLAIM),
+    tool("read_work", "仅查看本次领取的隔离副本。省略 path 列文件，指定相对路径读 UTF-8 文本。"
+         "耗时工作可附 progress 汇报当前阶段并检查负责人提醒。只报告实际进展。",
+         {**CLAIM, "path": STRING, "offset": OFFSET,
+          "progress": {"type": "string", "enum": ["inspecting", "working", "checking"]}}, CLAIM),
     tool("return_work", "回交本次领取的结果。独立复核的 result 是含 verdict 和 reason 的 JSON 字符串。"
          "仅写入角色可附带完整 UTF-8 文本文件，禁止自行写入源项目。", {**CLAIM, "result": STRING,
          "digest": STRING, "files": TEXTS}, (*CLAIM, "result", "digest")),

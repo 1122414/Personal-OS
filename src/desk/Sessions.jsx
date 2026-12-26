@@ -1,3 +1,4 @@
+import { currentProgress, watchLabel } from './channelStatus'
 import Journal from './Journal'
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from '../Markdown'
@@ -98,17 +99,21 @@ function Run({ run, task, latest }) {
     </> : run.result || texts ? <Markdown text={run.result || texts} /> : waiting && <p className="s-muted">{run.transport === 'mcp' ?
       (run.process_started_at ? '原生会话已接手，等待交回…' : '请在对应客户端让 Personal OS 领取本次分工。') :
       run.process_started_at ? '进程已启动，等待回复…' : '正在连接执行通道…'}</p>}
+    {watchLabel(run) && <p className={run.reminder_at ? 's-error' : 's-muted'}>{watchLabel(run)}</p>}
     {run.error && <p className="s-error">{run.error}</p>}
     {latest && task.mission && run.role === 'writer' && <Proof mission={task.mission} compact/>}
   </article>
 }
 
 export function Control({ mission, compact = false, signoff = false }) {
-  const { run, openMission } = useDesk()
+  const { data, run, openMission } = useDesk()
   const [confirm, setConfirm] = useState(null)
   const active = live.includes(mission.status)
   const fields = { id: mission.id, version: mission.version }
   const control = action => run('control_mission', { ...fields, action })
+  const claimed = mission.status === 'Running' && !mission.pending_update && data.agent_runs.find(r =>
+    r.mission_id === mission.id && r.revision === mission.revision && r.status === 'Running' &&
+    r.transport === 'mcp' && r.process_started_at && !r.reminder_at)
   const ready = ['Ready', 'NeedsReview'].includes(mission.status)
   if (compact && !mission.trial && ['WaitingInput', 'WaitingQuota', 'Blocked'].includes(mission.status)) {
     return <button className="s-link" onClick={() => openMission(mission, true)}>
@@ -117,6 +122,8 @@ export function Control({ mission, compact = false, signoff = false }) {
   }
   if (compact && ready) return <button className="s-link" onClick={() => openMission(mission, true)}>查看成果<I name="right" size={14}/></button>
   return <div className="s-actions">
+    {claimed && !compact && <button className="s-link" title="下次读取分工时提示客户端报告进度"
+      onClick={() => run('control_mission', { ...fields, action: 'nudge', run_id: claimed.id })}>催办</button>}
     {(active || mission.paused) && <button className="s-link" onClick={() => control(mission.paused ? 'resume' : 'pause')}>{mission.paused ? '继续' : '暂停'}</button>}
     {!['Accepted', 'Canceled'].includes(mission.status) && !compact && <button className="s-link danger" onClick={() => setConfirm('cancel')}>取消任务</button>}
     {ready && <button className="s-btn primary" onClick={() => setConfirm('accept')}>{signoff ? '收下这一版' : '验收成果'}</button>}
@@ -320,7 +327,7 @@ function MissionHandle() {
 }
 
 export function Overview() {
-  const { mission: m, index, openMission, selectTask, run, go, navigate, sideWidth, sideFold, setSideFold } = useDesk()
+  const { data, mission: m, index, openMission, selectTask, run, go, navigate, sideWidth, sideFold, setSideFold } = useDesk()
   const draft = useDraft('mission:' + m.id)
   const note = useRef(null)
   const tasks = Object.values(m.sessions).map(id => index.tasks.get(id)).filter(Boolean)
@@ -330,6 +337,8 @@ export function Overview() {
   const editable = !m.trial && (queuing || (['Blocked','WaitingInput','WaitingQuota','Ready','NeedsReview'].includes(m.status) && m.base_sha))
   const ready = ['Ready', 'NeedsReview'].includes(m.status)
   const checks = m.evidence?.checks || []
+  const reason = m.evidence?.review?.reason || (queuing && m.journal?.at(-1)?.reason) || m.note || '请核对这一版是否达到目标。'
+  const detail = m.result ? short(m.result, 180) : m.reason
   return <div className={'s-mission' + (sideFold ? ' side-fold' : '')} style={{ '--side-w': sideWidth + 'px' }}>
     <div className="s-overview s-mission-main s-scroll">
       <div className="s-page">
@@ -340,7 +349,7 @@ export function Overview() {
           </button>}
         </div>
         <div className="s-row s-title"><div><h1>{short(m.goal, 50)}</h1>
-          <p><Status value={m.status}/>{labels[m.status]} · {m.note}</p></div></div>
+          <p role="status"><Status value={m.status}/>{labels[m.status]} · {currentProgress(m, data.agent_runs) || m.note}</p></div></div>
         {m.trial && <TrialNote key={m.id} mission={m}/>}
         {trial && <button className="s-link" onClick={() => openMission(trial, true)}>对照单会话试验<I name="right" size={14}/></button>}
         <div className="s-speaker"><Portrait who={m.lead} small/><b>{lead}</b>
@@ -402,8 +411,8 @@ export function Overview() {
           <Tool name="panel" label="收起验收栏" onClick={() => setSideFold(true)} />
         </div>
         <div className="s-side-note">
-          <p className="quote">{m.evidence?.review?.reason || (queuing && m.journal?.at(-1)?.reason) || m.note || '请核对这一版是否达到目标。'}</p>
-          <p className="detail">{m.result ? short(m.result, 180) : (m.reason || '完成后会把证据和复核意见放在这里。')}</p>
+          <p className="quote">{reason}</p>
+          {detail && detail !== reason && <p className="detail">{detail}</p>}
         </div>
         <div className="s-side-checks">
           <span className="s-muted">复核清单</span>

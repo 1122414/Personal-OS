@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { TeamSheet } from './Team'
+import { teamSummary } from './channelStatus'
 import ConversationWork from './ConversationWork'
 import Markdown from '../Markdown'
 import { PartnerModel, partnerDefault } from './PartnerModel'
@@ -93,8 +95,9 @@ export default function Companion() {
   const draft = useDraft('private:' + who + (discussion ? ':' + discussion : ''))
   const project = index.projects.get(draft.projectId)
   const profile = !draft.files.length && project?.status === 'Active' && project.dispatch_profile
-  const team = data.settings.partner_teams?.[draft.projectId || 'standalone']
-  const route = team ? (team.adaptive ? '持续统筹 · ' : '自动分工 · ') + team.members.length + ' 条候选通道' : routeLabel(profile, data.runtime.agents)
+  const [editingTeam, setEditingTeam] = useState(false)
+  const team = teamSummary(data, draft.projectId)
+  const route = !team.names && routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
   const upload = useFileInput(draft.files, draft.attach, sending)
@@ -107,7 +110,13 @@ export default function Companion() {
   const target = index.missions.get(draft.target?.id)
   const stale = !!draft.target && (target?.lead !== who || target.version !== draft.target.version)
   const previous = turns.at(-1)
-  const choice = draft.choice || partnerDefault(data.settings, who)
+  const fallbackChoice = partnerDefault(data.settings, who)
+  const choice = draft.choice || fallbackChoice
+  const hasOverride = !!draft.choice && (
+    choice.runtime !== fallbackChoice.runtime ||
+    (choice.model || '') !== (fallbackChoice.model || '') ||
+    (choice.effort || '') !== (fallbackChoice.effort || '')
+  )
   const council = draft.mode === 'council'
   const routes = data.runtime.agents
   const colleague = partnerDefault(data.settings, who === 'qing' ? 'yan' : 'qing')
@@ -145,10 +154,13 @@ export default function Companion() {
       <option value="delegate">{discussion || draft.target ? '追加要求' : '直接派发'}</option>
     </select>
     <PartnerModel compact label="私聊" value={choice} change={draft.choose} disabled={sending}/>
-    {draft.choice && <button className="s-link" onClick={() => draft.choose(null)}>恢复默认</button>}
+    {hasOverride && <button className="s-link" onClick={() => draft.choose(null)}>恢复默认</button>}
   </div>
   const projectPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
     <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
+  const teamPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
+    <button type="button" className={'s-link s-team-trigger' + (team.reason || team.blocked ? ' danger' : '')}
+      onClick={() => setEditingTeam(true)} title={team.reason || team.label} aria-label={'选择团队 · ' + team.label}>{team.label}</button>
   const hint = council ? '两人独立回答后汇总 · 3 次调用 · 只共享本条与附件 · 另一通道 ' + (routes.find(a => a.id === colleague.runtime)?.label || colleague.runtime) : draft.mode === 'talk' ? '只与' + person.name + '对话，不派发任务' : draft.mode === 'delegate' ?
     '将本条消息和附件交给执行者' : '明确委派时共享本条消息和附件，私聊记录不会转发'
   function bind(item) {
@@ -258,7 +270,7 @@ export default function Companion() {
           {subject ? <button className="s-link" onClick={() => openMission(subject, true)}>回到任务</button> : message && !draft.target ?
             <button className="s-link" onClick={prepare}>自己指定分工</button> : current &&
               <button className="s-link" onClick={() => openMission(current, true)}>{person.name}在跟进工作</button>}{memory}</div>
-        <div className="s-chat-scope">{projectPicker}<small>{!discussion && draft.mode !== 'talk' && !target && team ? route + ' · ' : ''}{hint}</small></div>
+        <div className="s-chat-scope">{projectPicker}{teamPicker}<small>{hint}</small></div>
         <Editor draft={draft} maxLength={draft.target || discussion ? 4000 : 6000}
           placeholder={draft.mode === 'talk' ? '只发给' + person.name : draft.target ? '写下要补充的要求…' :
             draft.mode === 'delegate' ? '告诉' + person.name + '要做什么…' : '直接说目标，或问' + person.name + '进展如何…'}
@@ -281,7 +293,7 @@ export default function Companion() {
         {picker}
         <div className="s-row">{offer}
           {upload.picker}
-          {projectPicker}
+          {projectPicker}{teamPicker}
           <span className="s-spacer"/>
           <button className="s-btn primary" disabled={upload.blocked || sending || (busy && !turns.length)} onClick={async () => {
             if (!message || busy) return go('dialog', { who })
@@ -294,6 +306,7 @@ export default function Companion() {
         {memory}<button className="s-link" onClick={prepare}>自己指定会话<I name="right" size={13}/></button>
       </div>
     </div>}
+    {editingTeam && <TeamSheet projectId={draft.projectId} close={() => setEditingTeam(false)}/>}
     {remember !== null && <Memory {...{ who, state, reload }} initial={remember} close={() => setRemember(null)}/>}
   </div>
 }
