@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import json
 import os
@@ -15,6 +16,8 @@ from .common import required_text
 MAX_FILES = 20000
 MAX_SIZE = 512 * 1024 * 1024
 MAX_TEST_BYTES = 4 * 1024 * 1024
+PREVIEW_CHARS = 75000
+MAX_DIFF_BYTES = 300000
 PRIVATE = {".git", ".ssh", ".aws", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc", ".env"}
 
 
@@ -105,6 +108,55 @@ def regular_path(root, name):
     if file.resolve() != file or not file.is_file() or file.stat().st_nlink != 1:
         raise ValueError("文件缺失或含链接、子模块或特殊文件，无法安全核验")
     return file
+
+
+def preview_bytes(root, name, expected, limit=8_000_000):
+    """Read only a known regular file, including the executable bit in the comparison."""
+    file = regular_path(root, name)
+    info = file.stat()
+    if info.st_size > limit:
+        raise ValueError("文件超过预览大小，请在副本中查看")
+    with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+        opened = os.fstat(src.fileno())
+        if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+            raise ValueError("读取期间文件已变化")
+        data = src.read(limit + 1)
+    actual = hashlib.sha256(data).hexdigest() + ("+x" if opened.st_mode & 0o111 else "")
+    if len(data) > limit or actual != expected:
+        raise ValueError("读取期间文件已变化")
+    return data
+
+
+def text_review(data, baseline, source, name, current):
+    """Show changes only when the original bytes still match the frozen manifest."""
+    kind = "removed" if data is None else "added" if not baseline else "modified"
+    text = (data or b"").decode("utf-8")
+    result = {"kind": kind, "text": text[:PREVIEW_CHARS], "truncated": len(text) > PREVIEW_CHARS}
+    if kind == "added":
+        return result
+    if kind == "modified" and baseline.endswith("+x") != current.endswith("+x"):
+        result["mode"] = "增加了执行权限" if current.endswith("+x") else "移除了执行权限"
+    if not source:
+        return {**result, "note": "原项目不可用，无法对照初始内容。"}
+    try:
+        old = preview_bytes(Path(source), name, baseline, MAX_DIFF_BYTES).decode("utf-8")
+    except (ValueError, OSError, RuntimeError):
+        return {**result, "note": "原文件已变化、过大或不可读，无法核对初始内容。"}
+    if "\0" in old or "\0" in text:
+        return {**result, "note": "二进制内容不支持逐行对照。"}
+    if kind == "removed":
+        return {**result, "text": old[:PREVIEW_CHARS], "truncated": len(old) > PREVIEW_CHARS}
+    if text == old:
+        return {**result, "note": "文件内容与初始版本相同。"}
+    if result["truncated"] or len(old) > PREVIEW_CHARS:
+        return {**result, "note": "文件过长，请在本地对照完整内容。"}
+    before, after = old.splitlines(True), text.splitlines(True)
+    if len(before) + len(after) > 3000:
+        return {**result, "note": "行数较多，请在本地对照完整内容。"}
+    lines = list(difflib.unified_diff(before, after, n=3))[2:]
+    result["diff"] = [line.rstrip("\r\n") + (" ↵ CRLF" if line.endswith("\r\n") else
+                      "" if line.endswith("\n") else " ⟵ 行末无换行") for line in lines]
+    return result
 
 
 def _digest_files(root, names, copy_to=None):
@@ -251,5 +303,7 @@ def inspect_candidate(root, baseline, checks, sample_at=1):
         results.append({**check, "passed": passed, "reason": reason, "hash": current.get(name)})
     if fingerprint(inventory(root)) != digest:
         raise ValueError("核验期间副本已变化，请重新检查")
-    return {"digest": digest, "changes": changed[:200], "change_count": len(changed), "checks": results,
+    kinds = ["removed" if name not in current else "added" if name not in baseline else "modified"
+             for name in changed[:200]]
+    return {"digest": digest, "changes": changed[:200], "change_kinds": kinds, "change_count": len(changed), "checks": results,
             "verdict": "fail" if any(not c["passed"] for c in results) else ("pass" if checks else "unknown")}

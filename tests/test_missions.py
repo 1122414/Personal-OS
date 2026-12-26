@@ -44,6 +44,11 @@ elif scenario == "question" and not session:
     result = "要哪种颜色？\\n【需要你回复】"
 elif scenario not in ("never", "retry-stall") and (scenario != "repair" or "失败证据" in prompt):
     Path("page.txt").write_text("rendered")
+    if scenario == "diff":
+        Path("old").write_text("revised")
+        Path("keep").unlink()
+        Path("added").chmod(0o700)
+        Path("report.md").write_text("正文" * 40000)
     if "独立建议" in prompt or "保留窗外的海" in prompt:
         Path("combined.txt").write_text("海")
 print(json.dumps({"result":result, "session": session or "native-" + role}))
@@ -555,6 +560,54 @@ class MissionTests(unittest.TestCase):
         for name in ("extra", "unrelated", "ignored", ".env.test"):
             (self.source / name).write_text("fixture")
         return git
+
+    def test_review_diff_checks_frozen_bytes_and_preserves_private_source(self):
+        git = self._edited_repo()
+        before = git("status", "--porcelain=v1")
+        self.writer.scenario = "diff"
+        m = self.wait(self.create(takeover=True)["id"])
+        self.assertEqual(m["status"], "Ready", m.get("note"))
+        evidence = m["evidence"]
+        kinds = dict(zip(evidence["changes"], evidence["change_kinds"]))
+        self.assertEqual(kinds, {"old": "modified", "page.txt": "added", "report.md": "added",
+                                "keep": "removed", "added": "modified"})
+
+        def view(name, digest=evidence["digest"]):
+            mime, payload = self.store.mission_preview(m["id"], name, review=digest)
+            self.assertIn("application/json", mime)
+            return json.loads(payload)
+
+        self.assertEqual(view("page.txt"), {"kind": "added", "text": "rendered", "truncated": False})
+        self.assertTrue(view("report.md")["truncated"])
+        self.assertEqual(len(view("report.md")["text"]), 75000)
+        self.assertEqual(view("keep"), {"kind": "removed", "text": "base", "truncated": False})
+        self.assertEqual(view("added")["mode"], "增加了执行权限")
+        old = view("old")
+        self.assertEqual(old["kind"], "modified")
+        self.assertEqual(old["text"], "revised")
+        self.assertIn("-latest", "\n".join(old["diff"]))
+        self.assertIn("+revised", "\n".join(old["diff"]))
+        self.assertNotIn("staged", str(old))
+        self.assertEqual(before, git("status", "--porcelain=v1"))
+        for path in ("extra", ".env.test", "../old", ".gitignore"):
+            with self.assertRaises(ValueError):
+                view(path)
+        with self.assertRaises(ValueError):
+            view("old", "expired")
+        with self.assertRaises(ValueError):
+            self.store.mission_preview(m["id"], "keep")
+
+        (self.source / "old").write_text("later-private-edit")
+        self.assertNotIn("diff", view("old"))
+        self.assertNotIn("later-private-edit", str(view("old")))
+        self.assertEqual(view("old")["text"], "revised")
+        (self.source / "keep").unlink()
+        (self.source / "keep").symlink_to(self.source / "old")
+        self.assertNotIn("later-private-edit", str(view("keep")))
+        self.assertIn("note", view("keep"))
+        (Path(m["work_path"]) / "page.txt").write_text("unverified change")
+        with self.assertRaisesRegex(ValueError, "副本已变化"):
+            view("old")
 
     def test_takeover_uses_saved_content_preserves_index_and_filters_extras(self):
         from server.conductor import work_order

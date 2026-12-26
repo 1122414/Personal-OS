@@ -17,7 +17,8 @@ from . import attachments, channel_health, native_work, partner_models, teams, w
 from .teams import local_route
 from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
-from .mission_files import criteria, fingerprint, inspect_candidate, inventory, regular_path, snapshot, takeover_files, web_helper
+from .mission_files import (PREVIEW_CHARS, criteria, fingerprint, inspect_candidate, inventory, preview_bytes,
+                            regular_path, snapshot, takeover_files, text_review, web_helper)
 from .partners import PERSONAS, ask_codex, partner_id, request_key, shared_updates
 from .runtime import RUNTIMES, can_resume, command_stamp
 
@@ -119,8 +120,11 @@ class MissionMixin(SupervisionMixin):
             raise ValueError("目标已交接或变更，请刷新后再操作")
         return item
 
-    def mission_preview(self, key, name, proof=False):
+    def mission_preview(self, key, name, proof=False, *, review=None):
         item = self._existing("mission", {"id": key})
+        evidence = item.get("evidence") or {}
+        if review is not None and (proof or not review or review != evidence.get("digest")):
+            raise ValueError("请重新打开当前版本的交付文件")
         if proof:
             if not re.fullmatch(r"[a-f0-9]{64}", name):
                 raise ValueError("截图编号无效")
@@ -133,24 +137,36 @@ class MissionMixin(SupervisionMixin):
                 if hashlib.sha256(data).hexdigest() == name:
                     return "image/png", data
             raise ValueError("截图已变更")
-        evidence = item.get("evidence") or {}
         if name not in evidence.get("changes", []):
             raise ValueError("此文件不在已核对的改动中")
         root = self._candidate(item)
         current = inventory(root)
         if fingerprint(current) != evidence["digest"]:
             raise ValueError("副本已变化，请重新核验")
-        file = regular_path(root, name)
-        if file.stat().st_size > 8_000_000:
-            raise ValueError("文件超过预览大小，请在副本中查看")
-        data = file.read_bytes()
-        if not current[name].startswith(hashlib.sha256(data).hexdigest()):
-            raise ValueError("读取期间文件已变化")
+        if name not in current and review is None:
+            raise ValueError("交付副本中已无此文件")
+        data = preview_bytes(root, name, current[name]) if name in current else None
         for signature, mime in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg")):
-            if data.startswith(signature):
+            if data and data.startswith(signature):
                 return mime, data
         try:
-            return "text/plain; charset=utf-8", data.decode("utf-8")[:75000].encode()
+            if review is None:
+                return "text/plain; charset=utf-8", data.decode("utf-8")[:PREVIEW_CHARS].encode()
+            record = self.get("mission_base", "base-" + key)
+            if not record or fingerprint(record["files"]) != item["base_digest"]:
+                raise ValueError("基线记录缺失或已损坏")
+            original = record["files"].get(name)
+            if original == current.get(name):
+                raise ValueError("交付文件与基线一致")
+            source = None
+            if original:
+                try:
+                    self._require_project(item)
+                    source = item["source"]
+                except (ValueError, OSError, RuntimeError):
+                    pass  # A detached project must never grant access to a replacement path.
+            result = text_review(data, original, source, name, current.get(name))
+            return "application/json; charset=utf-8", json.dumps(result, ensure_ascii=False).encode()
         except UnicodeError:
             raise ValueError("此文件需要在副本中查看") from None
 

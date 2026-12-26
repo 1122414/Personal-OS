@@ -6,13 +6,62 @@ import Markdown from '../Markdown'
 import ModelField from '../ModelField'
 import { choiceLabel, modelChoice } from '../modelChoice'
 import { TrialNote } from './WorkReview'
-import { assignmentText, attentionNote, goalTitle, labels, live, other, people, short, styles, time } from './layout'
+import { assignmentText, attentionNote, goalTitle, labels, live, other, people, short, styles, time, unlistedFiles } from './layout'
 import { Editor, I, Portrait, Sheet, Status, Tool, useDesk, useDraft } from './parts'
 import { FileList } from './Attachments'
 import { canAttach, fileFields } from './fileInputs'
 
 function link(mission, name, proof = false) {
   return '/api/mission_preview?' + new URLSearchParams({ id: mission.id, name, proof: proof ? '1' : '0' })
+}
+
+const changeLabel = { added: '新增', modified: '修改', removed: '删除' }
+
+export function DeliveryPreview({ mission }) {
+  const { data } = useDesk()
+  const screenshot = mission.evidence?.checks.find(c => c.screenshot && c.passed)
+  const history = mission.journal?.filter(row => row.revision === mission.revision && row.run_id && row.channel)
+  return <>
+    {screenshot && <img className="s-inbox-shot" loading="lazy" alt="交付截图"
+      src={link(mission, screenshot.screenshot, true)}/>}
+    {history?.length > 0 && <small>{history.slice(-3).map(row => {
+      const agent = data.runtime.agents.find(a => a.id === row.channel)
+      const name = row.channel === 'gemini' && mission.pool?.gemini?.transport === 'mcp' ? 'Antigravity' : agent?.label || row.channel
+      const task = ({ review: '复核', write: '执行', inspect: '排查' })[row.action] || ''
+      return name + task
+    }).join(' → ')}</small>}
+  </>
+}
+
+function FileNote({ mission }) {
+  const names = unlistedFiles(mission)
+  if (!names.length) return null
+  return <p className="s-file-note" role="note">回复提到的以下路径未出现在本轮文件改动中，请核对是否需要修改。
+    <code>{names.join('、')}</code></p>
+}
+
+function FileReview({ value, name }) {
+  const [view, setView] = useState(value.diff ? 'diff' : 'text')
+  const removed = value.kind === 'removed'
+  const markdown = !value.truncated && value.text && /\.(md|markdown)$/i.test(name)
+  return <>
+    <div className="s-switches s-file-views">
+      {value.diff && <button aria-pressed={view === 'diff'} onClick={() => setView('diff')}>逐行对照</button>}
+      <button aria-pressed={view === 'text'} onClick={() => setView('text')}>{removed ? '初始文件' : '交付文件'}</button>
+      {markdown && <button aria-pressed={view === 'read'} onClick={() => setView('read')}>阅读模式</button>}
+      <small>{[changeLabel[value.kind], value.mode].filter(Boolean).join(' · ')}</small>
+    </div>
+    {removed && <p className="s-error">交付副本中已删除这个文件。</p>}
+    {value.note && <p className="s-muted">{value.note}</p>}
+    {value.truncated && <p className="s-muted">预览仅含前 75,000 个字符，请在本地查看完整文件。</p>}
+    {view === 'diff' ? <>
+      <p className="s-muted">与派发时的文件核对过。减号表示移除，加号表示新增。</p>
+      <pre className="s-pre s-diff" tabIndex={0}>{value.diff.map((line, i) =>
+        <span key={i} data-op={line[0]}>{line}{'\n'}</span>)}</pre>
+    </> : view === 'read' ? <div className="s-reading"><Markdown text={value.text}/></div> :
+      value.text ? <pre className="s-pre" tabIndex={0}>{value.text}</pre> :
+        !value.note && <p className="s-muted">空文件</p>}
+  </>
 }
 
 function Artifact({ mission, name, close }) {
@@ -22,14 +71,16 @@ function Artifact({ mission, name, close }) {
     let url
     async function load() {
       try {
-        const response = await fetch(link(mission, name), { signal: controller.signal })
+        const response = await fetch(link(mission, name) + '&review=' + encodeURIComponent(mission.evidence.digest),
+          { signal: controller.signal })
         if (!response.ok) throw new Error()
         const blob = await response.blob()
         const picture = blob.type.startsWith('image/')
-        const text = picture ? null : await blob.text()
+        const content = picture ? null : blob.type.startsWith('application/json') ?
+          JSON.parse(await blob.text()) : { text: await blob.text() }
         if (controller.signal.aborted) return
         if (picture) url = URL.createObjectURL(blob)
-        setValue({ url, text })
+        setValue({ url, ...content })
       } catch {
         if (!controller.signal.aborted) setValue({ error: true })
       }
@@ -39,7 +90,7 @@ function Artifact({ mission, name, close }) {
   }, [mission.id, name, mission.evidence?.digest])
   return <Sheet title={name} close={close} wide>
     {!value ? '正在读取…' : value.error ? <p>文件已移除、发生变化或无法直接预览。请在副本中核对。</p> :
-      value.url ? <img className="s-preview" src={value.url} alt={name}/> : <pre className="s-pre">{value.text}</pre>}
+      value.url ? <img className="s-preview" src={value.url} alt={name}/> : <FileReview value={value} name={name}/>}
   </Sheet>
 }
 
@@ -76,7 +127,7 @@ export function Proof({ mission, compact = false }) {
   const before = mission.before?.find(row => row.screenshot && (!after || row.path === after.path))
   const comparable = !compact && before && after && after.environment && after.environment === before.environment &&
     after.sample_at && after.sample_at === before.sample_at
-  const image = evidence.changes.find(name => /\.(png|jpe?g)$/i.test(name))
+  const image = evidence.changes.find((name, i) => evidence.change_kinds?.[i] !== 'removed' && /\.(png|jpe?g)$/i.test(name))
   const shots = [!compact && before && ['初始页面', before], after && ['交付页面', after]].filter(Boolean)
   return <div className="s-proof">
     {shots.length ? <div className="s-shots">{shots.map(([label, sample]) =>
@@ -95,10 +146,12 @@ export function Proof({ mission, compact = false }) {
         <small>{({ pass: '认可', fail: '发现反例', unknown: '未确定' })[evidence.review.verdict]}</small></div>}
     </>}
     {evidence.change_count > 0 && <details className="s-artifacts" open={!compact && evidence.change_count <= 3}><summary>查看修改 · {evidence.change_count} 个文件</summary>
-      {evidence.changes.map(name => <button key={name} onClick={() => setPreview(name)}><I name="doc" size={14}/>{name}<I name="right" size={13}/></button>)}
+      {evidence.changes.map((name, i) => <button key={name} onClick={() => setPreview(name)} aria-label={name}>
+        <I name="doc" size={14}/>{changeLabel[evidence.change_kinds?.[i]] && <small>{changeLabel[evidence.change_kinds[i]]}</small>}
+        <span>{name}</span><I name="right" size={13}/></button>)}
       {evidence.change_count > evidence.changes.length && <p>仅列出前 200 项，其余请在副本中查看。</p>}
     </details>}
-    {preview && <Artifact mission={mission} name={preview} close={() => setPreview(null)}/>}
+    {preview && <Artifact key={mission.id + evidence.digest + preview} mission={mission} name={preview} close={() => setPreview(null)}/>}
     {zoom === 'compare' && comparable && <Comparison mission={mission} before={before} after={after} close={() => setZoom(null)}/>}
     {zoom?.screenshot && <Sheet wide title={zoom.environment} close={() => setZoom(null)}><img alt="切换检查截图" className="s-preview" src={link(mission, zoom.screenshot, true)}/></Sheet>}
   </div>
@@ -167,6 +220,7 @@ export function Control({ mission, compact = false, signoff = false }) {
         {mission.constraints && <p className="s-text">约定 · {mission.constraints}</p>}
         {mission.messages?.length > 0 && <p className="s-text">最近补充 · {mission.messages.at(-1).text}</p>}
       </div>
+      {confirm !== 'cancel' && <FileNote mission={mission}/>}
       <p>{confirm === 'cancel' ? '停止关联的运行，保留副本和已有记录。' :
         mission.status === 'NeedsReview' ? '自动检查不足以证明目标达成。请亲自核对文件和会话后决定。' : '确认后保留独立副本，不会自动合并或发布。'}</p>
       <div className="s-end"><button className="s-btn" onClick={() => setConfirm(null)}>返回</button>
@@ -429,6 +483,7 @@ export function Overview() {
         {m.evidence && <section ref={proof} tabIndex={-1} aria-label="验收证据">
           {hasProof ? <h3 className="s-chapter">验收证据</h3> :
             <p className="s-muted">本轮没有文件改动、自动检查或复核意见，请直接核对回复。</p>}
+          <FileNote mission={m}/>
           <Proof key={m.evidence.digest} mission={m}/>
           <p className="s-muted s-source">{m.evidence.at.replace('T', ' ').slice(0, 19)} · 副本 {m.evidence.digest.slice(0, 16)}</p>
         </section>}

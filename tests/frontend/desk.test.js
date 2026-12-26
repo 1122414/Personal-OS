@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assignmentText, attentionGroups, attentionNote, goalTitle, grouping, indexDesk, panes, restoreLayout } from '../../src/desk/layout.js'
+import { assignmentText, attentionGroups, attentionNote, deliveryBrief, goalTitle, grouping, indexDesk, panes, restoreLayout, unlistedFiles } from '../../src/desk/layout.js'
 import { agentNotices } from '../../src/liveRuns.js'
 
 test('task labels retain distinct instructions at the end and never split a code point', () => {
@@ -12,6 +12,30 @@ test('task labels retain distinct instructions at the end and never split a code
 })
 
 const mission = { id: 'a', goal: '改进访客页', peer_assignment: '给两条文案', status: 'Running' }
+
+test('morning deliveries count only pending verified timestamps since 20:00 local time', () => {
+  const now = new Date(2026, 2, 1, 8)
+  const at = new Date(2026, 1, 28, 20).toISOString()
+  const items = ['WaitingInput','Ready','NeedsReview','Blocked','Running','Accepted','Canceled'].map(status =>
+    ({ status, evidence: { at } }))
+  const brief = deliveryBrief(items, now)
+  assert.equal(brief.overnight, 2)
+  assert.equal(brief.summary, '1 项待回复 · 1 项检查通过 · 1 项需亲自核对 · 1 项受阻 · 1 项推进中')
+  assert.equal(deliveryBrief(items, new Date(2026, 2, 1, 12)).overnight, 0)
+  const ready = items[1]
+  assert.equal(deliveryBrief([{ ...ready, trial: true }, { status: 'NeedsReview' },
+    { ...ready, evidence: { at: new Date(2026, 1, 28, 19, 59).toISOString() } },
+    { ...ready, evidence: { at: new Date(2026, 2, 1, 9).toISOString() } }], now).overnight, 0)
+})
+
+test('file hints compare explicit relative mentions only when all changed paths were listed', () => {
+  const result = '改了 `./src/main.js` 和 `资料/简介.md`，参照 `资料/简介.md`。\n' +
+    '`../outside.js` `/root/sample.txt` `https://example.org` `npm test` \n```\n`code.txt`\n```'
+  const evidence = { changes: ['src/main.js'], change_count: 1 }
+  assert.deepEqual(unlistedFiles({ result, evidence }), ['资料/简介.md'])
+  assert.deepEqual(unlistedFiles({ result, evidence: { ...evidence, change_count: 205 } }), [])
+  assert.deepEqual(unlistedFiles({ result }), [])
+})
 const data = {
   projects: [{ id: 'x', name: '三天世界' }, { id: 'y', name: '三天世界' }],
   missions: [mission],

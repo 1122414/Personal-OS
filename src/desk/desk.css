@@ -155,6 +155,9 @@
 .s-decision strong{font-size:17px}
 .s-decision .s-link{display:inline-flex;align-items:center;align-self:center}
 .s-decision .s-waiting{color:var(--warm);font-size:14px}
+.s-decision .s-inbox-shot{width:min(260px,100%);height:auto;max-height:160px;object-fit:contain;object-position:left;border-radius:7px;margin-block:6px}
+.s-file-note{margin:13px 0;font-size:14px;color:var(--warm);overflow-wrap:anywhere}
+.s-file-note code{display:block;margin-top:6px}
 .s-decision>span:nth-child(2)>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 @media(max-width:620px){
   .s-desk .s-decision{grid-template-columns:32px 1fr;gap:6px 12px}
@@ -378,6 +381,15 @@
 .s-desk .s-artifacts{margin:17px 0}
 .s-artifacts button{display:flex;width:100%;gap:9px;justify-content:flex-start;overflow-wrap:anywhere;padding:8px 0}
 .s-artifacts button svg:last-child{margin-left:auto}
+.s-artifacts button small{flex:none}
+.s-artifacts button span{min-width:0}
+.s-file-views small{margin-left:auto}
+.s-desk .s-pre.s-diff{padding-inline:0;tab-size:4}
+.s-diff span{display:block;padding:0 16px}
+.s-diff [data-op="@"]{color:var(--muted);background:var(--hover)}
+.s-diff [data-op="+"]{background:color-mix(in srgb,var(--teal) 13%,transparent)}
+.s-diff [data-op="-"]{background:color-mix(in srgb,var(--warm) 14%,transparent)}
+.s-reading{max-width:680px;margin:0 auto;line-height:1.85}
 .s-artifacts button:hover{background:var(--hover)}
 .s-preview{display:block;max-height:72vh}
 .s-compare{position:relative;margin:16px 0 8px;cursor:ew-resize;touch-action:pan-y;user-select:none}

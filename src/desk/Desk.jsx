@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { attentionGroups, attentionNote, decisions, goalTitle, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
+import { attentionGroups, attentionNote, decisions, deliveryBrief, goalTitle, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
 import { DeskContext, I, Portrait, Sheet, Status, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
 import { closeDispatch, dispatchSource, navigationIntent, scopeKey } from './dispatchDraft'
-import { Handoff, Overview, Sessions } from './Sessions'
+import { DeliveryPreview, Handoff, Overview, Sessions } from './Sessions'
 import { Library, Projects, Settings, Todos } from './Sections'
 import Queue from './Queue'
 import { ungrouped } from './routes'
@@ -209,11 +209,12 @@ function Attention() {
   const groups = attentionGroups(data.missions)
   const waiting = groups.reduce((total, group) => total + group.items.length, 0)
   const actions = { WaitingInput: '去回复', Ready: '看成果', NeedsReview: '亲自核对', Blocked: '查看原因', WaitingQuota: '查看通道' }
-  const active = data.missions.filter(m => live.includes(m.status)).length
+  const { overnight, summary } = deliveryBrief(data.missions)
   return <div className="s-scroll"><div className="s-page s-attention">
     <div className="s-row s-title">
-      <div><h1>{waiting ? '有 ' + waiting + ' 件事等你看看。' : '暂时没有需要你处理的事。'}</h1>
-        <p>{data.today} · {people[lead].name}在这里{active > 0 ? ' · 另有 ' + active + ' 项正在推进' : ''}</p></div>
+      <div><h1>{overnight ? '昨晚八点以来，收到 ' + overnight + ' 份待验收成果。' :
+        waiting ? '有 ' + waiting + ' 件事等你看看。' : '暂时没有需要你处理的事。'}</h1>
+        <p>{people[lead].name} · {data.today}{summary && ' · ' + summary}</p></div>
       <Portrait who={lead}/>
     </div>
     {groups.map(group => <section key={group.title}>
@@ -222,6 +223,7 @@ function Attention() {
         <Portrait who={m.lead} small/>
         <span><small>{m.project_name} · {people[m.lead].name} · {m.updated_at.slice(5, 10)} {time(m.updated_at)}{m.trial && ' · 试验'}</small>
           <strong title={m.goal}>{goalTitle(m.goal, 45)}</strong>
+          {['Ready','NeedsReview'].includes(m.status) && <DeliveryPreview mission={m}/>}
           {['Ready','NeedsReview'].includes(m.status) && m.result?.trim() && <span>{short(m.result.trim(), 155)}</span>}
           <span className={m.status === 'Ready' ? 's-muted' : 's-waiting'}>{short(attentionNote(m), 170)}</span>
         </span>

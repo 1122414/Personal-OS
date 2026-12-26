@@ -23,6 +23,44 @@ export function attentionGroups(missions) {
   })).filter(group => group.items.length)
 }
 
+export function deliveryBrief(missions, now = new Date()) {
+  const pending = missions.filter(m => decisions.includes(m.status))
+  const since = new Date(now)
+  since.setDate(since.getDate() - 1)
+  since.setHours(20, 0, 0, 0)
+  const morning = now.getHours() >= 5 && now.getHours() < 12
+  const overnight = morning ? pending.filter(item => {
+    if (item.trial || !['Ready', 'NeedsReview'].includes(item.status)) return false
+    const at = Date.parse(item.evidence?.at)
+    return at >= since.getTime() && at <= now.getTime()
+  }).length : 0
+  const categories = [
+    [['WaitingInput'], '项待回复'], [['Ready'], '项检查通过'], [['NeedsReview'], '项需亲自核对'],
+    [['WaitingQuota', 'Blocked'], '项受阻'], [live, '项推进中'],
+  ]
+  const summary = categories.map(([states, label]) => {
+    const count = missions.filter(m => states.includes(m.status)).length
+    return count ? count + ' ' + label : ''
+  }).filter(Boolean).join(' · ')
+  return { overnight, summary }
+}
+
+// Only compare explicitly formatted relative filenames. Text is never a path to open.
+export function unlistedFiles(mission) {
+  const { result, evidence } = mission
+  if (!result || !evidence?.changes || evidence.changes.length < evidence.change_count) return []
+  const listed = new Set(evidence.changes)
+  const absent = new Set()
+  const inline = /\x60([^\x60\n]{1,256})\x60/g
+  const file = /^(?:[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.[a-z][a-z0-9]{0,11}$/iu
+  for (const [, raw] of result.replace(/\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)/g, '').matchAll(inline)) {
+    const path = raw.replace(/^\.\//, '')
+    if (file.test(path) && !listed.has(path)) absent.add(path)
+    if (absent.size === 5) break
+  }
+  return [...absent]
+}
+
 export function attentionNote(mission) {
   if (mission.status === 'WaitingInput') {
     const lines = (mission.result || '').split('\n').map(line => line.trim()).filter(Boolean)
