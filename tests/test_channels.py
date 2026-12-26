@@ -58,8 +58,14 @@ class ChannelTests(unittest.TestCase):
 
             store.agent_models("cursor", refresh=True)
             self.assertTrue(status()["login_needed"])
+            with self.assertRaisesRegex(ValueError, "Cursor 命令行认证失败"):
+                store.action("create_mission", {"standalone": True, "runtime": "cursor", "mode": "single",
+                             "goal": "列出两个标题", "request_id": "cursor-catalog-rejected"})
+            self.assertEqual(store.all("mission"), [])
+            self.assertEqual(store.all("agent_run"), [])
             store.agent_models("cursor", refresh=True)
             self.assertFalse(status()["login_needed"])
+            channel_health.check_catalog(store, {"runtime": "cursor", "stamp": status()["stamp"]})
             self.assertEqual(status()["catalog_check"]["count"], 1)
             self.assertIsNone(status()["last_response_at"])
 

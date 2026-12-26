@@ -160,6 +160,7 @@ class SupervisionMixin:
     def _decision(self, key, cancel, inputs, contributors, excluded):
         def begin(current):
             self._check_team(current)
+            channel_health.check_catalog(self, current["planner_choice"], current["planner_stamp"])
             if current["calls"] >= LIMIT:
                 raise ValueError("已到达统筹上限，未自动加量")
             return self._mission_change(current, "负责人正在核对证据和下一步", status="Planning", calls=current["calls"] + 1)

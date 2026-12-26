@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { TeamSheet } from './Team'
-import { teamSummary } from './channelStatus'
+import { desktopSummary, teamSummary } from './channelStatus'
 import ConversationWork from './ConversationWork'
 import Markdown from '../Markdown'
 import { PartnerModel, partnerDefault } from './PartnerModel'
@@ -97,6 +97,7 @@ export default function Companion() {
   const profile = !draft.files.length && project?.status === 'Active' && project.dispatch_profile
   const [editingTeam, setEditingTeam] = useState(false)
   const team = teamSummary(data, draft.projectId)
+  const desktop = desktopSummary(data.partner_bridge, draft.projectId, who)
   const route = !team.names && routeLabel(profile, data.runtime.agents)
   const [remember, setRemember] = useState(null)
   const [sending, setSending] = useState(false)
@@ -160,7 +161,8 @@ export default function Companion() {
     <ProjectPicker label="当前项目" value={draft.projectId} onChange={draft.assignProject} disabled={sending}/>
   const teamPicker = !council && !discussion && !draft.target && draft.mode !== 'talk' &&
     <button type="button" className={'s-link s-team-trigger' + (team.reason || team.blocked ? ' danger' : '')}
-      onClick={() => setEditingTeam(true)} title={team.reason || team.label} aria-label={'选择团队 · ' + team.label}>{team.label}</button>
+      onClick={() => setEditingTeam(true)} title={[desktop?.title, team.reason || team.label].filter(Boolean).join(' ')}
+      aria-label={'选择团队 · ' + (desktop?.label || team.label)}>{desktop?.label || team.label}</button>
   const hint = council ? '两人独立回答后汇总 · 3 次调用 · 只共享本条与附件 · 另一通道 ' + (routes.find(a => a.id === colleague.runtime)?.label || colleague.runtime) : draft.mode === 'talk' ? '只与' + person.name + '对话，不派发任务' : draft.mode === 'delegate' ?
     '将本条消息和附件交给执行者' : '明确委派时共享本条消息和附件，私聊记录不会转发'
   function bind(item) {

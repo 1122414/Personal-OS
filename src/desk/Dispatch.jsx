@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react'
 import { closeDispatch, scopeKey, updateDispatch } from './dispatchDraft'
 import { TeamSheet } from './Team'
-import { teamSummary } from './channelStatus'
+import { channelLabel, cliLabel, requiredChannels, teamSummary } from './channelStatus'
 import ModelField from '../ModelField'
 import { PartnerModel, partnerDefault } from './PartnerModel'
 import { modelDefault, routeChoices } from '../modelChoice'
@@ -22,11 +22,12 @@ const options = [
 const initialSteps = () => [{ click: '', target: '', text: '' }, { click: '', target: '', text: '' }]
 
 function Channel({ label, value, agents, update, model, changeModel, settings }) {
+  const { refresh, run } = useDesk()
   const [picked, setPicked] = useState(false)
   const selected = agents.find(a => a.id === value)
   return <div className="s-channel">
-    <div className="s-role"><b>{label}</b><small>{!update ? '判断如何分工' : selected?.last_response_at ?
-      '最近返回 ' + selected.last_response_at.slice(5, 10) : '登录未验证'}</small></div>
+    <div className="s-role"><b>{label}</b><small className={selected?.login_needed ? 's-error' : ''}>
+      {cliLabel(selected)}</small></div>
     <label className="model-cell"><span className="model-caption">执行通道</span>
       <select aria-label={label} disabled={!update} value={value} onChange={e => {
         setPicked(true); update(e.target.value); changeModel(modelDefault(settings, e.target.value))
@@ -34,7 +35,10 @@ function Channel({ label, value, agents, update, model, changeModel, settings })
         <option value="" disabled>选择执行通道</option>{agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>{a.label}{!a.available && ' · 未配置'}</option>)}
       </select>
     </label>
-    {selected?.model_select && <ModelField autoLoad={picked} agent={selected} label={label} runtime={value} value={model} onChange={changeModel}/>}
+    {selected?.model_select && <ModelField autoLoad={picked} agent={selected} label={label} runtime={value} value={model}
+      onCatalog={refresh} onChange={changeModel}
+      onLogin={value === 'cursor' && selected.can_login && selected.login_needed
+        ? () => run('login_cursor', { stamp: selected.stamp, confirmed: true }) : undefined}/>}
   </div>
 }
 
@@ -107,6 +111,8 @@ export default function Dispatch() {
   const allowed = native ? bound : team?.adaptive && summary.ready && !teamChanged
   const pool = agents.filter(a => (native ? grant?.members : team?.members)?.includes(a.id))
   const firstId = first || pool[0]?.id
+  const refused = requiredChannels(draft, pool, grant)
+    .map(key => agents.find(a => a.id === key)).find(a => a?.catalog_denied)
   function changeMember(id, fields) {
     edit({ members: members.map(m => m.id === id ? { ...m, ...fields } : m) })
   }
@@ -136,7 +142,7 @@ export default function Dispatch() {
       : updateDispatch(book, source, scope, next, {}))
   }
   const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
-  const ready = !workspaceChanged && (!native || (bound && !files.length && grant.leads.includes(who))) &&
+  const ready = !refused && !workspaceChanged && (!native || (bound && !files.length && grant.leads.includes(who))) &&
     (!supervised || (allowed && firstId && (!reviewer || (pool.length > 1 && (authority === 'D' || reviewer !== firstId))))) && (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && (supervised || runtime) && (!dual || peer) && (mode !== 'team' || members.every(m => m.runtime))
   async function submit(e) {
     e.preventDefault()
@@ -214,6 +220,7 @@ export default function Dispatch() {
           <option key={key} value={key}>{label}</option>)}</select></div>
       <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
       {native && (!bound || !grant.leads.includes(who)) && <p className="s-tip">原授权或负责人不可用，请在本机指令里核对后重新选择。</p>}
+      {bound && <div className="s-tip">{pool.map(a => <p key={a.id}>{a.label} · {channelLabel(a)}</p>)}<button className="s-link" type="button" onClick={() => setEditingTeam(true)}>查看授权和接单指令</button></div>}
       {supervised && (allowed ? <div className="s-supervised">
         <label>负责人权限<select aria-label="负责人权限" value={authority} onChange={e => edit({ authority: e.target.value, reviewer: '', fixBy: '', initial: 'write' })}>
           <option value="D">D · 全权托管</option><option value="C">C · 指定起点</option>
@@ -282,7 +289,10 @@ export default function Dispatch() {
           <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>}
       <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{(mode === 'auto' || supervised) && '自动分工会将目标与条件交给所选负责人通道。'}按各通道当前登录配置运行，额度未知。</p>
     </div>
-    <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
+    <footer className="s-fixed"><div className="s-row">{refused ? <span className="s-error" role="alert">
+      {refused.label} 命令行认证失败。请重新读取模型，或
+      <button type="button" className="s-link" onClick={() => go('settings', { panel: 'channels' })}>检查执行通道</button>
+    </span> : <span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>}
       <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' || supervised ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
   </form>
     {editingTeam && <TeamSheet projectId={id} close={() => setEditingTeam(false)}/>}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { choiceLabel } from '../modelChoice'
-import { channelLabel, teamSummary } from './channelStatus'
+import { cliLabel, desktopSummary, teamSummary } from './channelStatus'
 import { Sheet, useDesk } from './parts'
 import NativeAccess from './NativeAccess'
 
@@ -35,7 +35,7 @@ function TeamScope({ agents, project, saved, done }) {
           (!members.includes(a.id) && (!a.available || members.length >= 6))}
           onChange={e => setMembers(e.target.checked ? [...members, a.id] : members.filter(id => id !== a.id))}/>
         <span><b>{a.label}</b><small>{a.id === 'codex' && canUseChatGPT && chatgpt ? '执行前核对 ChatGPT 登录' :
-          channelLabel({ ...a, native_status: null }, !!data.partner_bridge)}</small></span>
+          cliLabel(a, !!data.partner_bridge)}</small></span>
         <small className="s-team-model">{choiceLabel(data.settings.model_defaults?.[a.id], '通道默认')}</small></label>)}
     </div>
     {canUseChatGPT && <label className="s-remember"><input type="checkbox" checked={chatgpt} disabled={busy}
@@ -53,14 +53,15 @@ function TeamScope({ agents, project, saved, done }) {
 
 export function TeamSheet({ projectId, close }) {
   const { data } = useDesk()
-  const [desktop, setDesktop] = useState(false)
+  const [desktop, setDesktop] = useState(() => !!desktopSummary(data.partner_bridge, projectId))
   const project = data.projects.find(p => p.id === projectId && p.status === 'Active')
   const saved = data.settings.partner_teams?.[projectId || 'standalone']
   const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')
   return <Sheet title={'团队 · ' + (projectId ? project?.name || '项目已变化' : '不关联项目')} close={close}>
     {data.partner_bridge && <div className="s-switches">
       <button aria-pressed={!desktop} onClick={() => setDesktop(false)}>自动启动</button>
-      <button aria-pressed={desktop} onClick={() => setDesktop(true)}>桌面接单{data.partner_bridge.enabled ? ' · 已授权' : ''}</button>
+      <button aria-pressed={desktop} onClick={() => setDesktop(true)}>桌面接单{data.partner_bridge.enabled &&
+        ((data.partner_bridge.project_id || '') === (projectId || '') ? ' · 已授权' : ' · 其他范围')}</button>
     </div>}
     {projectId && !project ? <p className="s-error">请重新选择项目。</p> : <>
       <div hidden={desktop}><TeamScope key={projectId + (saved?.version || '')} {...{ agents, project, saved }} done={close}/></div>

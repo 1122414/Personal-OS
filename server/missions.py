@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import attachments, native_work, partner_models, teams
+from . import attachments, channel_health, native_work, partner_models, teams
 from .teams import local_route
 from .supervision import SupervisionMixin, selection as supervision_selection
 from .common import identifier, required_text, stamp
@@ -293,6 +293,17 @@ class MissionMixin(SupervisionMixin):
             if mode == "supervised" or choice.get("chatgpt") or choice["runtime"] != "codex" or choice["model"] or choice.get("effort"):
                 planning["planner_choice"] = choice
         planner_stamp = command_stamp(planner)
+        if planner:
+            channel_health.check_catalog(self, choice, planner_stamp)
+        if mode in ("supervised", "smart"):
+            pool = grouping["pool"]
+            required = {grouping.get(k) for k in ("first", "then_write", "require_review", "fix_by")}
+            for rid, route in pool.items():
+                if rid in required or len(pool) == 1:
+                    channel_health.check_catalog(self, route)
+        else:
+            for route in routes.values():
+                channel_health.check_catalog(self, route)
         route_signature = fingerprint({"routes": routes, "planner": planner_stamp, **planning,
                                        **({"review_role": grouping["review_role"]} if mode == "team" else {})})
         if quick is not None and route_signature != profile["signature"]:
@@ -644,6 +655,7 @@ class MissionMixin(SupervisionMixin):
             route = item["routes"][role]
             runtime = RUNTIMES.get(route["runtime"])
             native = route.get("transport") == "mcp" and item.get("bridge_id")
+            channel_health.check_catalog(self, route)
             if (not runtime or runtime.remote or not native and (runtime.command_path(self._settings()) != route["executable"]
                     or command_stamp(route["executable"]) != route["stamp"])):
                 raise ValueError("已授权的通道不可用或发生变化，未更换其他通道")

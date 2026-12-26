@@ -41,6 +41,7 @@
 .s-desk .s-btn.primary:hover:not(:disabled){background:var(--cta-hover);color:var(--cta-ink)}
 .s-desk .s-link{color:var(--accent);font-weight:550;white-space:nowrap;font-size:14px;min-height:30px;gap:6px}
 .s-desk .s-team-trigger{min-width:0;max-width:min(36%,260px);overflow:hidden;text-overflow:ellipsis;text-align:left}
+.s-channel-item .s-line>span small{display:block;margin-top:4px}
 .s-desk .s-link:hover:not(:disabled){text-decoration:underline;text-underline-offset:4px}
 .s-desk .s-link.danger,.s-desk .s-error,.s-rail em.attention{color:var(--warm)}
 .s-desk .s-tool{min-width:28px;height:28px;border-radius:5px;color:var(--muted);gap:2px;flex:none}
@@ -247,8 +248,9 @@
 .s-dispatch .s-start .s-row{padding-top:10px;margin-top:16px}
 .s-dispatch .s-muted{line-height:1.7;margin:13px 0}
 .s-channel{display:grid;gap:16px;grid-template-columns:minmax(104px,.62fr) minmax(126px,1.05fr) minmax(0,2.6fr);border-block-start:1px solid var(--line);align-items:start;padding:15px 0 18px}
-.s-role{display:flex;flex-direction:column;gap:4px;align-self:center}
-.s-role small{font-size:12px;white-space:nowrap}
+.s-role{display:flex;flex-direction:column;gap:4px;min-width:0}
+.s-desk .s-role small{font-size:12px;line-height:1.5;padding:0;overflow-wrap:anywhere}
+.s-dispatch .s-fixed .s-error{padding:0}
 .s-supervised{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px}
 .s-supervised label{display:grid;gap:6px;color:var(--muted);font-size:12px}
 .s-supervised small{width:100%;color:var(--muted)}

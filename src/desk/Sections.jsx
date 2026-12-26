@@ -12,7 +12,7 @@ import { DataSettings, Preferences } from './Preferences'
 import { Shelf, shelfNames } from './Shelf'
 import LocalCommands from './LocalCommands'
 import { TeamSettings } from './Team'
-import { channelLabel, nativeLabel, receiptTime } from './channelStatus'
+import { cliLabel, nativeLabel, receiptTime } from './channelStatus'
 import { PartnerPreset } from './PartnerModel'
 import { WorkReview } from './WorkReview'
 import { I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
@@ -317,7 +317,8 @@ export function Settings({ panel, setPanel }) {
       {agents.map(agent => <div key={agent.id} className="s-channel-item">
         <button className="s-line" onClick={() => setInfo(info === agent.id ? '' : agent.id)}>
           <Status value={agent.login_needed || agent.last_failure ? 'Blocked' : agent.last_response_at ? 'Finished' : 'Inbox'}/><b>{agent.label}</b>
-          <span>{channelLabel(agent, !!data.partner_bridge)}</span><I name="down"/>
+          <span>{cliLabel(agent, !!data.partner_bridge)}
+            {agent.native_status?.can_claim && <small>桌面接单 · {nativeLabel(agent.native_status.state)}</small>}</span><I name="down"/>
         </button>
         {info === agent.id && <div className="s-tip">
           <CheckLogin agent={agent}/>

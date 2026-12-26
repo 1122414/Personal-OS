@@ -96,6 +96,18 @@ def snapshot(rid, signature, runs, turns, checks, grant, *, chatgpt=False):
     }
 
 
+def check_catalog(store, route, signature=None):
+    """Stop only on a known rejection of the same CLI, never an editor pickup."""
+    if route.get("runtime") != "cursor" or route.get("transport") == "mcp":
+        return
+    signature = signature or route.get("stamp")
+    if store.channel_checks.get(("cursor", signature, "catalog"), {}).get("issue") != "login":
+        return
+    evidence = snapshot("cursor", signature, store.all("agent_run"), store.all("partner_turn"), store.channel_checks, {})
+    if evidence["catalog_denied"]:
+        raise ValueError("Cursor 命令行认证失败。请重新登录并读取模型，或单独授权桌面接单。未切换通道。")
+
+
 def availability(store, item, allowed):
     """Only coarse, scoped evidence belongs in the planner context, never a private receipt."""
     runs, turns = store.all("agent_run"), store.all("partner_turn")

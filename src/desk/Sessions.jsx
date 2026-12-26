@@ -185,13 +185,14 @@ function follow(run, mission, target, text, requestId, draft) {
 }
 
 function NextModel({ route, draft, label }) {
-  const { data } = useDesk()
+  const { data, refresh } = useDesk()
+  if (route?.transport === 'mcp') return null
   const agent = data.runtime.agents.find(a => a.id === route?.runtime)
   if (!agent?.model_select) return null
   const choice = draft.choice || modelChoice(route)
   const fresh = choice.model !== (route.model || '') || (route.effort && !choice.effort)
   return <div className="s-next-model">
-    <ModelField compact label={label} runtime={agent.id} agent={agent} value={choice} onChange={draft.choose}/>
+    <ModelField compact label={label} runtime={agent.id} agent={agent} value={choice} onChange={draft.choose} onCatalog={refresh}/>
     {fresh && <small>将带上最近对话，新开原生会话。</small>}
   </div>
 }
