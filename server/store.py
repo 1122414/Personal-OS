@@ -13,69 +13,72 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .common import stamp, local_day, past_or_today, identifier, required_text, synchronized
+from . import attachments, channel_health, teams
+from .common import ASK_MARKER, strip_ask_marker, stamp, local_day, past_or_today, identifier, required_text, synchronized
 from .workspace import WorkspaceMixin, WORKSPACE_KINDS, WORKSPACE_ACTIONS
 from .learning import LearningMixin, LEARNING_KINDS, LEARNING_ACTIONS, PRIVATE_KINDS
 from .learning_summary import LearningSummaryMixin, SUMMARY_KINDS, SUMMARY_ACTIONS, SUMMARY_PRIVATE
 from .recall import RecallMixin, RECALL_KINDS, RECALL_ACTIONS
 from .traces import TracesMixin, TRACE_KINDS, TRACE_ACTIONS
 from .long_items import LongItemMixin, LONG_ITEM_KINDS, LONG_ITEM_ACTIONS
+from .missions import MissionMixin, MISSION_KINDS, MISSION_ACTIONS
+from .work_review import ReviewMixin, REVIEW_ACTIONS, review_report
+from .partners import PartnerMixin, PARTNER_KINDS, PARTNER_ACTIONS
 from .assistant import AssistantMixin, ASSISTANT_KINDS, ASSISTANT_ACTIONS
 from .todos import TodoMixin, TODO_KINDS, TODO_ACTIONS, todo_order
 from .daily_report import clean_report, draft_text, report_prompt
 from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
-from .reports import folder_name, module_list, report_index
-from .runtime import RUNTIMES, discover_models, model_name, resolve_command, stop_process
+from .reports import folder_name, module_list, report_index, report_overview
+from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, login_failure, model_choice, opus_mismatch, resolve_command, stop_process
 
 
 KINDS = (
     "project", "task", "daily_plan", "daily_log", "decision", "agent_run",
     "artifact", "intelligence_channel", "intelligence_item", "personal_rule",
     "knowledge_proposal", "daily_brief", "settings",
-) + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
+) + MISSION_KINDS + PARTNER_KINDS + TODO_KINDS + LONG_ITEM_KINDS + ASSISTANT_KINDS + CARD_KINDS + WORKSPACE_KINDS + LEARNING_KINDS + SUMMARY_KINDS + RECALL_KINDS + TRACE_KINDS
 TASK_STATES = {"Inbox", "Planned", "Running", "Review", "Done", "Blocked"}
 TASK_SOURCES = {"Manual", "Morning Brief", "Intelligence", "Project", "Agent Suggestion", "Yesterday Carryover"}
 DEFAULT_SETTINGS = {
-    "theme_mode": "auto", "manual_theme": "morning", "nickname": "博士",
+    "theme_mode": "auto", "manual_theme": "cove", "nickname": "博士",
     "reports_root": "", "motion": "low",
     "workbuddy_root": "", "workbuddy_enabled": False, "workbuddy_since": "",
     "theme_transparency": 8, "daily_reports_folder": "每日AI",
     "repo_scan_root": "~/My-Item",
     **{runtime.setting: "" for runtime in RUNTIMES.values()},
     "multica_profile": "", "multica_agent": "",
-    "assistant_model": "", "assistant_session": "",
+    "assistant_model": "", "assistant_session": "", "partner_lead": "qing",
 }
+THEME_IDS = ("cove", "amber", "lantern")
+THEME_LEGACY = {"morning": "cove", "afternoon": "amber", "night": "lantern"}
+
+
+def migrate_manual_theme(value: Any) -> str:
+    mapped = THEME_LEGACY.get(str(value or ""), str(value or "cove"))
+    return mapped if mapped in THEME_IDS else "cove"
+
+
 RUN_LOG_LINES = 40
 RUN_LOG_LINE_LIMIT = 300
-ASK_MARKER = "【需要你回复】"
 STATE_EVENTS = 200
 AUTO_BACKUPS = 7
 AGENT_RULE = f"完成后简要说明改了什么、怎么验证的。需要用户决定才能继续时直接提问，不要猜，并在回复最后单独一行写{ASK_MARKER}。"
 FOLLOW_UP_TAIL = "继续在同一工作目录内完成。" + AGENT_RULE
 
 
-def strip_ask_marker(text: str) -> tuple[str, bool]:
-    """Drop a last line that is only the ask marker; agents may wrap it in Markdown."""
-    lines = (text or "").rstrip().splitlines()
-    if not lines or lines[-1].strip(" *_`>#-") != ASK_MARKER:
-        return text or "", False
-    return "\n".join(lines[:-1]).rstrip(), True
-
-
-
-
-class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
+class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummaryMixin, RecallMixin, TracesMixin, LongItemMixin, AssistantMixin):
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._atomic_depth = 0
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -98,17 +101,22 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             self.put("settings", {"id": "settings", **DEFAULT_SETTINGS})
         self._processes: dict[str, subprocess.Popen] = {}
         self._run_logs: dict[str, list[str]] = {}
+        self.channel_checks = {}
         self._log_flushed: dict[str, float] = {}
         self._run_transcripts: dict[str, list[dict[str, str]]] = {}
         self._flush_timers: dict[str, threading.Timer] = {}
         self._workers: dict[str, threading.Thread] = {}
         self._card_jobs: set[str] = set()
         self._stopping = False
+        self.command_bridge = None
+        self.partner_bridge = None
         self._active_jobs = 0
         self._sync_lock = threading.Lock()
         self._trace_lock = threading.Lock()
         self.init_assistant()
+        self.init_partners()
         self._recover_interrupted_runs()
+        self.init_missions()
         self.migrate_obsidian()
         self.split_todos()
         self.mark_topic_uploads()
@@ -118,9 +126,15 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
     def close(self) -> None:
         with self.lock:
             self._stopping = True
+            if self.command_bridge:
+                self.command_bridge.close()
+            if self.partner_bridge:
+                self.partner_bridge.close()
             for timer in self._flush_timers.values():
                 timer.cancel()
             self._flush_timers.clear()
+            self.stop_missions()
+            self.stop_partners()
             self.stop_assistant()
             self.stop_learning()
             self.stop_summaries()
@@ -157,6 +171,22 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         with self.lock:
             self.db.close()
 
+    @contextmanager
+    def atomic(self):
+        """Group local object and activity writes. Never wait on a model inside."""
+        with self.lock:
+            name = f"pos_{self._atomic_depth}"
+            self.db.execute(f"SAVEPOINT {name}")
+            self._atomic_depth += 1
+            try:
+                yield
+            except BaseException:
+                self.db.execute(f"ROLLBACK TO {name}")
+                raise
+            finally:
+                self._atomic_depth -= 1
+                self.db.execute(f"RELEASE {name}")
+
     @synchronized
     def get(self, kind: str, object_id: str) -> dict[str, Any] | None:
         if kind not in KINDS:
@@ -188,13 +218,15 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             "ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
             (kind, object_id, json.dumps(item, ensure_ascii=False), item["created_at"], now),
         )
-        self.db.commit()
+        if not self._atomic_depth:
+            self.db.commit()
         return item
 
     @synchronized
     def delete(self, kind: str, object_id: str) -> None:
         self.db.execute("DELETE FROM objects WHERE kind=? AND id=?", (kind, object_id))
-        self.db.commit()
+        if not self._atomic_depth:
+            self.db.commit()
 
     @synchronized
     def event(self, event_type: str, subject_kind: str | None = None,
@@ -205,7 +237,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             (identifier(), event_type, subject_kind, subject_id, project_id,
              json.dumps(details or {}, ensure_ascii=False), stamp()),
         )
-        self.db.commit()
+        if not self._atomic_depth:
+            self.db.commit()
 
     @synchronized
     def events(self, day: str | None = None, limit: int = 1000) -> list[dict[str, Any]]:
@@ -217,19 +250,29 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             rows = self.db.execute("SELECT * FROM activity ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return [{**dict(row), "details": json.loads(row["details"])} for row in rows]
 
-    def state(self) -> dict[str, Any]:
+    def state(self, *, include_reports: bool = True) -> dict[str, Any]:
         with self.lock:
             result = {
-                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
-                "settings": {**DEFAULT_SETTINGS, **self.get("settings", "settings")},
+                **{kind + "s": self.all(kind) for kind in KINDS if kind not in {"settings", "idea_review", "trace_sync", "intelligence_item", "mission_base", "mission_receipt", *PARTNER_KINDS, *ASSISTANT_KINDS} | PRIVATE_KINDS | SUMMARY_PRIVATE},
+                "settings": self._public_settings(),
                 "events": self.events(limit=STATE_EVENTS),
                 "today": local_day(),
                 "brief": self.brief(),
                 "today_todos": self.today_todos(),
             }
             result["runtime"] = self.runtime_status(result["settings"])
+            if self.command_bridge:
+                result["command_bridge"] = self.command_bridge.view()
+            if self.partner_bridge:
+                result["partner_bridge"] = self.partner_bridge.view()
+            partner_turns = self.all("partner_turn")
+            for agent in result["runtime"]["agents"]:
+                agent.update(channel_health.snapshot(agent["id"], agent["stamp"], result["agent_runs"],
+                             partner_turns, self.channel_checks, result.get("partner_bridge", {})))
+            result["runtime"]["teams"] = teams.scope_status(result["settings"], result["projects"])
+            result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
+                                                  result["settings"], result["today"], result["agent_runs"])
             result["history_dates"] = self.history_dates()
-            result["daily_reports"] = report_index(result["settings"])
             result["daily_logs"] = [self.log_view(log) for log in result["daily_logs"]]
             result["projects"] = [{**project, "pulse_stale": self.pulse_stale(project)} for project in result["projects"]]
             result["agent_runs"] = [{k: v for k, v in run.items() if k != "before_snapshot"} for run in result["agent_runs"]]
@@ -243,7 +286,27 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             result["learning_topics"] = [{**topic, "brief": summaries.get(topic["id"], {}).get("sections", {}).get("brief", {}).get("body", ""),
                                           "summary_at": summaries.get(topic["id"], {}).get("generated_at")}
                                          for topic in result["learning_topics"]]
-            return result
+        # A directory can wait indefinitely for macOS consent. It must not hold the database lock.
+        result["daily_reports"] = (report_index if include_reports else report_overview)(result["settings"])
+        return result
+
+    def source_page(self, scope: str, channel: str, page: int) -> dict[str, Any]:
+        """Read one local collection only on demand. Keep imported transcripts out of state()."""
+        if scope not in ("notes", "workbuddy") or len(channel) > 200 or not 0 <= page <= 100000:
+            raise ValueError("资料范围无效")
+        size = 25
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT data FROM objects
+                WHERE kind = 'intelligence_item'
+                  AND COALESCE(json_extract(data, '$.feedback'), '') != 'ignore'
+                  AND (COALESCE(json_extract(data, '$.source_kind'), '') = 'workbuddy') = ?
+                  AND (? = '' OR json_extract(data, '$.channel_id') = ?)
+                ORDER BY julianday(COALESCE(NULLIF(json_extract(data, '$.source_updated_at'), ''),
+                                            NULLIF(json_extract(data, '$.published_at'), ''), created_at)) DESC, id
+                LIMIT ? OFFSET ?
+            """, (scope == "workbuddy", channel, channel, size + 1, page * size)).fetchall()
+        return {"items": [json.loads(row["data"]) for row in rows[:size]], "more": len(rows) > size}
 
     def intelligence_items(self) -> list[dict[str, Any]]:
         def source_time(item):
@@ -324,6 +387,10 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 "update_rule": self.update_rule,
                 "delete_rule": self.delete_rule,
                 "save_settings": self.save_settings,
+                "save_desk_view": self.save_desk_view,
+                "configure_commands": self.configure_commands,
+                "configure_native": self.configure_native,
+                "check_agent_login": self.check_agent_login,
                 "propose_knowledge": self.propose_knowledge,
                 "approve_knowledge": self.approve_knowledge,
                 "start_agent": self.start_agent,
@@ -336,10 +403,15 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 "generate_project_pulse": self.generate_project_pulse,
                 "summarize_log": self.summarize_log,
         }
-        dispatch.update({operation: getattr(self, operation) for operation in (*WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
+        dispatch.update({operation: getattr(self, operation) for operation in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, *WORKSPACE_ACTIONS, *LEARNING_ACTIONS, *SUMMARY_ACTIONS, *RECALL_ACTIONS, *TRACE_ACTIONS, *LONG_ITEM_ACTIONS, *ASSISTANT_ACTIONS, *TODO_ACTIONS, *CARD_ACTIONS)})
         if name not in dispatch:
             raise ValueError("未知操作")
-        if name in ("refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
+        if "attachments" in payload:
+            if name not in attachments.FILE_ACTIONS:
+                raise ValueError("当前操作不接收附件")
+            # Decode documents before acquiring the store lock. Workers only see committed inputs.
+            payload = {**payload, "attachments": attachments.decode_files(payload["attachments"])}
+        if name in ("check_agent_login", "inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
             with self.lock:
                 self._active_jobs += 1
             try:
@@ -347,24 +419,37 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             finally:
                 with self.lock:
                     self._active_jobs -= 1
-        with self.lock:
+        with self.atomic() if payload.get("attachments") or name == "chat_partner" else self.lock:
+            if name in ("update_task", "archive_task", "reopen_task", "review_agent", "cancel_agent"):
+                kind = "agent_run" if name == "cancel_agent" else "task"
+                key = payload.get("task_id" if name == "review_agent" else "id")
+                if isinstance(key, str) and (self.get(kind, key) or {}).get("mission_id"):
+                    raise ValueError("请在工作台的目标中操作这个会话")
             return dispatch[name](payload)
 
     def create_project(self, p: dict[str, Any]) -> dict[str, Any]:
+        workspace = (p.get("workspace_path") or "").strip()
+        if p.get("empty_start") is True and workspace:
+            raise ValueError("空白项目不能同时指定工作目录")
         item = self.put("project", {
             "name": required_text(p.get("name"), "项目名称", 120),
             "description": (p.get("description") or "").strip()[:2000],
             "status": "Active", "stage": (p.get("stage") or "规划中").strip()[:120],
-            "pulse": "", "workspace_path": (p.get("workspace_path") or "").strip(),
+            "pulse": "", "workspace_path": workspace,
+            **({"empty_start": True} if p.get("empty_start") is True else {}),
         })
         self.event("ProjectCreated", "project", item["id"], item["id"], {"name": item["name"]})
         return item
 
     def update_project(self, p: dict[str, Any]) -> dict[str, Any]:
         item = self._existing("project", p)
+        previous_path = item.get("workspace_path")
         for field in ("name", "description", "status", "stage", "pulse", "workspace_path"):
             if field in p:
                 item[field] = str(p[field]).strip()
+        if previous_path != item.get("workspace_path"):
+            item.pop("dispatch_profile", None)
+            item.pop("empty_start", None)
         if item["status"] not in ("Active", "Paused", "Completed"):
             raise ValueError("项目状态无效")
         item["name"] = required_text(item["name"], "项目名称", 120)
@@ -403,7 +488,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             "description": (p.get("description") or "").strip()[:10000],
             "status": "Inbox", "project_id": project_id, "source": source,
             "executor_type": "agent", "runtime": runtime, "agent_id": RUNTIMES[runtime].label,
-            "model": model_name(p.get("model")), "result": "", "review_status": None, "created_by": "user",
+            **model_choice(RUNTIMES[runtime], p.get("model"), p.get("effort")),
+            "result": "", "review_status": None, "created_by": "user",
             "intelligence_id": intelligence_id, "record_id": record["id"] if record else None,
         })
         if record:
@@ -427,13 +513,11 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             item["description"] = (p["description"] or "").strip()[:10000]
         if "project_id" in p:
             item["project_id"] = self._agent_project(p["project_id"])
-        if "runtime" in p:
-            if p["runtime"] != item.get("runtime") and "model" not in p:
-                item["model"] = ""
-            item["runtime"] = self._task_runtime(p["runtime"])
-            item["agent_id"] = RUNTIMES[item["runtime"]].label
-        if "model" in p:
-            item["model"] = model_name(p["model"])
+        if any(k in p for k in ("runtime", "model", "effort")):
+            runtime = RUNTIMES[self._task_runtime(p.get("runtime", item.get("runtime")))]
+            choice = self._task_choice(runtime, item, p)
+            item.pop("effort", None)
+            item.update(runtime=runtime.id, agent_id=runtime.label, **choice)
         item = self.put("task", item)
         self.event("TaskUpdated", "task", item["id"], item.get("project_id"), {"title": item["title"]})
         return item
@@ -466,7 +550,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         if folder.is_symlink():
             raise ValueError("导出目录不能是符号链接")
         destination = folder / f"personal-os-{identifier()}.json"
-        objects = {kind: self.all(kind) for kind in KINDS}
+        objects = {kind: self.all(kind) for kind in KINDS if kind not in (*PARTNER_KINDS, "mission_base", "mission_receipt")}
         objects["agent_run"] = [{k: v for k, v in run.items() if k != "before_snapshot"} for run in objects["agent_run"]]
         events = [dict(row) for row in self.db.execute("SELECT * FROM activity ORDER BY created_at")]
         for event in events:
@@ -524,11 +608,17 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 if not original.execute("SELECT 1 FROM objects WHERE kind='settings' AND id='settings'").fetchone():
                     raise ValueError("备份缺少设置")
                 previous = self.create_backup({})
+                if self.command_bridge:
+                    self.command_bridge.close()
+                if self.partner_bridge:
+                    self.partner_bridge.close()
                 original.backup(self.db)
         except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
             raise ValueError("备份格式不可读取，未恢复") from exc
         self.init_workspace()
+        self.init_partners()
         self._recover_interrupted_runs()
+        self.init_missions()
         self.migrate_obsidian()
         self.split_todos()
         self.init_learning()
@@ -771,6 +861,38 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         self.event("PersonalRuleDeleted", "personal_rule", item["id"])
         return {"deleted": item["id"]}
 
+    def configure_native(self, p):
+        if not self.partner_bridge or self._stopping:
+            raise ValueError("请在 Mac 工作台设置原生协作")
+        return self.partner_bridge.configure(p)
+
+    def configure_commands(self, p: dict[str, Any]) -> dict[str, Any]:
+        if not self.command_bridge or self._stopping:
+            raise ValueError("请在桌面工作台操作本机指令")
+        return self.command_bridge.configure(p)
+
+    def save_desk_view(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Persist presentation only. A new WKWebView gets a different localhost origin."""
+        ids, active, ratio, themed = p.get("ids"), p.get("active"), p.get("ratio"), p.get("themed")
+        if (not isinstance(ids, list) or len(ids) > 2 or not all(isinstance(k, str) for k in ids)
+                or len(set(ids)) != len(ids) or (active not in ids if ids else active is not None)
+                or type(ratio) is not int or not 32 <= ratio <= 68 or not isinstance(themed, bool)):
+            raise ValueError("工作台布局无效")
+        for key in ids:
+            task = self._existing("task", {"id": key})
+            if task.get("archived_at"):
+                raise ValueError("会话已归档，请刷新工作台")
+        side_width = p.get("side_width", 356)
+        side_fold = p.get("side_fold", False)
+        if type(side_width) is not int or not 280 <= side_width <= 540 or not isinstance(side_fold, bool):
+            raise ValueError("工作台布局无效")
+        view = {"ids": ids, "active": active, "ratio": ratio, "themed": themed,
+                "side_width": side_width, "side_fold": side_fold}
+        settings = self.get("settings", "settings")
+        if settings.get("desk_view") != view:
+            self.put("settings", {**settings, "desk_view": view})
+        return view
+
     def save_settings(self, p: dict[str, Any]) -> dict[str, Any]:
         item = self.get("settings", "settings") or {"id": "settings", **DEFAULT_SETTINGS}
         previous_scan_root = item.get("repo_scan_root", DEFAULT_SETTINGS["repo_scan_root"])
@@ -783,6 +905,21 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 if value and not resolve_command(value):
                     raise ValueError(f"找不到 {runtime.label} 命令：{value}")
                 item[runtime.setting] = value
+        if item.get("glm_command") and "glm_command" in p and not RUNTIMES["glm"].command_path(item):
+            raise ValueError("请选择独立的 GLM 启动器绝对路径，不能直接使用默认 Claude 命令")
+        if "model_default" in p:
+            preference = p["model_default"]
+            key = preference.get("runtime") if isinstance(preference, dict) else None
+            runtime = RUNTIMES.get(key) if isinstance(key, str) else None
+            if not runtime or runtime.remote or not runtime.model_flag:
+                raise ValueError("请选择可指定模型的本机通道")
+            choice = model_choice(runtime, preference.get("model"), preference.get("effort"))
+            defaults = dict(item.get("model_defaults", {}))
+            if choice["model"] or choice.get("effort"):
+                defaults[key] = choice
+            else:
+                defaults.pop(key, None)
+            item["model_defaults"] = defaults
         for field in ("multica_profile", "multica_agent"):
             if field in p:
                 item[field] = str(p[field] or "").strip()[:100]
@@ -790,8 +927,11 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             raise ValueError("Multica 配置档名称只能包含字母、数字、点、下划线和连字符")
         if item.get("repo_scan_root", previous_scan_root) != previous_scan_root and not Path(item["repo_scan_root"] or "~/My-Item").expanduser().is_dir():
             raise ValueError("仓库扫描目录不存在")
-        if item["theme_mode"] not in ("auto", "manual") or item["manual_theme"] not in ("morning", "afternoon", "night"):
+        raw_theme = str(item.get("manual_theme") or "")
+        mapped_theme = THEME_LEGACY.get(raw_theme, raw_theme)
+        if item["theme_mode"] not in ("auto", "manual") or mapped_theme not in THEME_IDS:
             raise ValueError("主题设置无效")
+        item["manual_theme"] = mapped_theme
         item["nickname"] = item["nickname"][:50]
         if item.get("reports_root") and not Path(item["reports_root"]).expanduser().is_dir():
             raise ValueError("日报根目录不存在")
@@ -939,21 +1079,28 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             elif "before_snapshot" in run and not run.get("evidence_recorded"):
                 self._record_artifacts(run, run["before_snapshot"], recovered=True)
 
+    @staticmethod
+    def _task_choice(runtime, task, data):
+        same = runtime.id == task.get("runtime")
+        previous = task.get("model") or ""
+        model = data.get("model", previous if same else "")
+        level = task.get("effort") if same and model == previous else ""
+        return model_choice(runtime, model, data.get("effort", level))
+
     def start_agent(self, p: dict[str, Any]) -> dict[str, Any]:
         if self._stopping:
             raise ValueError("服务正在关闭")
         task = self.get("task", p.get("task_id") or "")
         if not task:
             raise ValueError("任务不存在")
+        if task.get("mission_id"):
+            raise ValueError("请从目标内继续会话")
         if task.get("archived_at"):
             raise ValueError("请先取消归档")
         if task["status"] not in ("Inbox", "Planned", "Blocked", "Review"):
             raise ValueError("当前任务不能启动 Agent")
         runtime = RUNTIMES[self._task_runtime(p.get("runtime") or task.get("runtime"))]
-        if "model" in p:
-            model = model_name(p["model"])
-        else:
-            model = task.get("model") or "" if runtime.id == task.get("runtime") else ""
+        choice = self._task_choice(runtime, task, p)
         executable = runtime.command_path(self._settings())
         if not executable:
             raise ValueError(f"本机未找到 {runtime.label} 命令行，可在设置中填写路径")
@@ -981,26 +1128,44 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         if message:
             full_prompt = prompt + self._conversation_history(task, runs) + f"\n\n用户的新消息：\n{message}\n" + FOLLOW_UP_TAIL
             last = next((r for r in runs if r.get("external_id")), None)
-            if runtime.resumable and last and last.get("runtime") == runtime.id:
+            if can_resume(runtime, last, choice):
                 session = last["external_id"]
         prompt = f"{message}\n\n{FOLLOW_UP_TAIL}" if session else full_prompt
+        extra = {}
+        if files := p.get("attachments"):
+            attachments.check_routes(files, [{"runtime": runtime.id, **choice}])
+            extra["id"] = identifier()
+            extra["attachments"] = attachments.save_files(self, extra["id"], files)
+        return self._launch_agent(task, runtime, choice["model"], executable, workspace, message, prompt, extra=extra, effort=choice.get("effort", ""),
+                                  session=session, full_prompt=full_prompt, rerun_id=rerun_id)
+
+    def _launch_agent(self, task, runtime, model, executable, workspace, message, prompt, *,
+                      session="", full_prompt="", rerun_id="", extra=None, effort=""):
         before = self._workspace_snapshot(workspace)
-        run = self.put("agent_run", {"task_id": task["id"], "agent_id": runtime.label, "runtime": runtime.id, "external_id": rerun_id, "log_tail": [],
+        run = self.put("agent_run", {**(extra or {}), "task_id": task["id"], "agent_id": runtime.label, "runtime": runtime.id, "external_id": rerun_id, "log_tail": [],
                                      "status": "Running", "started_at": stamp(), "finished_at": None, "result": "", "error": "",
-                                     "workspace_path": str(workspace), "before_snapshot": before,
-                                     "message": message or None, "resumed": bool(session), "transcript": [], "model": model})
+                                     "workspace_path": str(workspace), "before_snapshot": before, "channel_stamp": command_stamp(executable),
+                                     "message": message or None, "resumed": bool(session), "transcript": [],
+                                     "model": model, "effort": effort})
         task["status"] = "Running"
         task["executor_type"] = "agent"
         task["runtime"] = runtime.id
         task["agent_id"] = runtime.label
         task["model"] = model
+        task["effort"] = effort
         task["review_status"] = None
         self.put("task", task)
         self.event("AgentRunStarted", "agent_run", run["id"], task.get("project_id"), {"title": task["title"], "agent": runtime.label})
-        worker = threading.Thread(target=self._run_agent, args=(run["id"], prompt, before, executable),
+        worker = threading.Thread(target=self._guard_agent, args=(run["id"], prompt, before, executable),
                                   kwargs={"external_id": rerun_id, "rerun": bool(rerun_id), "session": session, "fallback_prompt": full_prompt}, daemon=True)
         self._workers[run["id"]] = worker
-        worker.start()
+        try:
+            worker.start()
+        except RuntimeError:
+            self._workers.pop(run["id"], None)
+            self.put("agent_run", {**run, "status": "Failed", "finished_at": stamp(), "error": "无法启动执行线程"})
+            self.put("task", {**task, "status": "Blocked"})
+            raise ValueError("无法启动执行线程，未派发") from None
         return {k: v for k, v in run.items() if k != "before_snapshot"}
 
     def _workspace_busy(self, workspace: Path) -> bool:
@@ -1030,7 +1195,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             raise ValueError("Agent 回复后才能接着说")
         if not any(r["task_id"] == task["id"] for r in self.all("agent_run")):
             raise ValueError("请先派出这个任务")
-        return self.start_agent({"task_id": task["id"], "message": text, "runtime": p.get("runtime"), **({"model": p["model"]} if "model" in p else {})})
+        return self.start_agent({"task_id": task["id"], "message": text,
+                                 **{k: p[k] for k in ("runtime", "model", "effort", "attachments") if k in p}})
 
     @staticmethod
     def _workspace_snapshot(workspace: Path) -> dict[str, tuple[int, int]]:
@@ -1081,6 +1247,30 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         run.pop("before_snapshot", None)
         self.put("agent_run", run)
 
+    def _guard_agent(self, run_id, *args, **kwargs):
+        try:
+            self._run_agent(run_id, *args, **kwargs)
+        except Exception:
+            # A malformed CLI event must not leave a live process or a permanent write lock.
+            with self.lock:
+                process = self._processes.pop(run_id, None)
+                if process and process.poll() is None:
+                    stop_process(process)
+                self._workers.pop(run_id, None)
+                timer = self._flush_timers.pop(run_id, None)
+                if timer:
+                    timer.cancel()
+                for cache in (self._run_logs, self._run_transcripts, self._log_flushed):
+                    cache.pop(run_id, None)
+                if not self._stopping:
+                    run = self.get("agent_run", run_id)
+                    if run and run["status"] == "Running":
+                        self.put("agent_run", {**run, "status": "Failed", "finished_at": stamp(),
+                                               "error": "运行通道异常，请先核对副本和执行记录"})
+                        task = self.get("task", run["task_id"])
+                        if task:
+                            self.put("task", {**task, "status": "Blocked"})
+
     def _run_agent(self, run_id: str, prompt: str, before: dict[str, tuple[int, int]], executable: str,
                    external_id: str = "", rerun: bool = False, session: str = "", fallback_prompt: str = "") -> None:
         with self.lock:
@@ -1092,12 +1282,17 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 self._workers.pop(run_id, None)
             return
         runtime = RUNTIMES[run.get("runtime") or "codex"]
+        if run.get("mission_id"):
+            runtime = runtime.for_mission()
 
         def started(process: Any) -> None:
             with self.lock:
                 self._processes[run_id] = process
-                if self._stopping or self.get("agent_run", run_id)["status"] != "Running":
+                current = self.get("agent_run", run_id)
+                if self._stopping or not current or current["status"] != "Running":
                     stop_process(process)
+                else:
+                    self.put("agent_run", {**current, "process_started_at": stamp()})
 
         def remember(issue: str) -> None:
             with self.lock:
@@ -1108,9 +1303,17 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
 
         log = lambda text: self._agent_log(run_id, text)
         live = lambda entries: self._agent_transcript(run_id, entries)
-        model = run.get("model") or ""
-        outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(), external_id, rerun, remember, session=session, on_transcript=live, model=model, keep_session=True)
-        if session and not outcome.succeeded and not outcome.transcript and not outcome.detached:
+        options = {"on_transcript": live, "model": run.get("model") or "", "keep_session": True}
+        if run.get("attachments"):
+            files = attachments.read_files(self, run.get("mission_id") or run_id, run["attachments"])
+            attachments.check_routes(files, [run])
+            options["files"] = files
+        if run.get("effort"):
+            options["effort"] = run["effort"]
+        outcome = runtime.run(executable, prompt, Path(run["workspace_path"]), started, log, self._settings(),
+                              external_id, rerun, remember, session=session, **options)
+        if (session and not run.get("mission_id") and not outcome.succeeded and not outcome.incomplete
+                and not outcome.transcript and not outcome.detached):
             with self.lock:
                 current = self.get("agent_run", run_id)
                 retry = bool(current and current["status"] == "Running" and not self._stopping)
@@ -1119,7 +1322,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                     self.put("agent_run", current)
             if retry:
                 log("原会话无法续接，已开新会话并附上之前的对话")
-                outcome = runtime.run(executable, fallback_prompt, Path(run["workspace_path"]), started, log, self._settings(), "", False, remember, on_transcript=live, model=model, keep_session=True)
+                outcome = runtime.run(executable, fallback_prompt, Path(run["workspace_path"]), started, log,
+                                      self._settings(), "", False, remember, **options)
         with self.lock:
             self._processes.pop(run_id, None)
             self._log_flushed.pop(run_id, None)
@@ -1151,6 +1355,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 if texts:
                     texts[-1]["text"], asked = strip_ask_marker(texts[-1]["text"])
             result, asked_in_result = strip_ask_marker(outcome.result)
+            if run and getattr(outcome, "reported_model", ""):
+                run["reported_model"] = outcome.reported_model
             if run and outcome.transcript:
                 run["transcript"] = outcome.transcript
             if not run or run["status"] != "Running":
@@ -1161,7 +1367,16 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
             run["status"] = "Finished" if outcome.succeeded else "Failed"
             run["result"] = result[:30000]
             run["needs_reply"] = outcome.succeeded and (asked or asked_in_result)
-            run["error"] = outcome.error
+            if not outcome.succeeded and login_failure(outcome.error):
+                run["failure_reason"] = "login"
+                run["error"] = f"{runtime.label} 登录失效，请先在原客户端重新登录，再继续这项工作。"
+            elif not outcome.succeeded and runtime.id == "cursor" and opus_mismatch(run.get("model", ""), run.get("reported_model")):
+                run["failure_reason"] = "model"
+                run["error"] = "Cursor 回报的实际模型与指定的 Opus 不符，请核对客户端设置"
+            else:
+                if outcome.incomplete:
+                    run["failure_reason"] = "incomplete"
+                run["error"] = outcome.error
             run["finished_at"] = stamp()
             self.put("agent_run", run)
             if task:
@@ -1170,7 +1385,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 task["review_status"] = "Pending" if outcome.succeeded else "Failed"
                 self.put("task", task)
             self.event("AgentRunFinished" if outcome.succeeded else "AgentRunFailed", "agent_run", run_id, task.get("project_id") if task else None, {"title": task["title"] if task else "Agent Run", "status": run["status"]})
-            if task:
+            if task and not run.get("mission_id"):
                 self.assistant_task_finished(task, run)
 
     def _agent_log(self, run_id: str, text: str) -> None:
@@ -1206,6 +1421,7 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         self._log_flushed[run_id] = now
         run = self.get("agent_run", run_id)
         if run and run["status"] == "Running":
+            run.update(last_output_at=stamp(), reminder_at=None)
             if run_id in self._run_logs:
                 run["log_tail"] = list(self._run_logs[run_id])
             if run_id in self._run_transcripts:
@@ -1223,6 +1439,8 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
         process = self._processes.get(run["id"])
         if process:
             stop_process(process)
+        if run.get("transport") == "mcp" and self.partner_bridge:
+            self.partner_bridge.pending.pop(run["id"], None)
         run["status"] = "Canceled"
         run["finished_at"] = stamp()
         self.put("agent_run", run)
@@ -1373,8 +1591,13 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
                 raise ValueError("服务正在关闭，生成结果未写入")
             return output.read_text(encoding="utf-8").strip()
 
+    def _public_settings(self) -> dict[str, Any]:
+        item = {**DEFAULT_SETTINGS, **(self.get("settings", "settings") or {})}
+        item["manual_theme"] = migrate_manual_theme(item.get("manual_theme"))
+        return item
+
     def _settings(self) -> dict[str, Any]:
-        return {**DEFAULT_SETTINGS, **(self.get("settings", "settings") or {})}
+        return self._public_settings()
 
     def codex_command(self) -> str | None:
         return RUNTIMES["codex"].command_path(self._settings())
@@ -1388,15 +1611,50 @@ class Store(TodoMixin, CardsMixin, WorkspaceMixin, LearningMixin, LearningSummar
 
     @staticmethod
     def runtime_status(settings: dict[str, Any]) -> dict[str, Any]:
-        agents = [{"id": r.id, "label": r.label, "setting": r.setting, "binary": r.binary, "sandboxed": r.sandboxed, "remote": r.remote, "available": bool(r.command_path(settings))} for r in RUNTIMES.values()]
+        agents = []
+        for r in RUNTIMES.values():
+            executable = r.command_path(settings)
+            agents.append({"id": r.id, "label": r.label, "setting": r.setting, "binary": r.binary,
+                           "sandboxed": r.sandboxed, "remote": r.remote, "available": bool(executable),
+                           "resumable": r.resumable, "model_select": bool(r.model_flag), "efforts": list(r.efforts),
+                           "stamp": command_stamp(executable)})
         return {"codex_available": next(a["available"] for a in agents if a["id"] == "codex"), "agents": agents}
 
-    def agent_models(self, runtime_id: str) -> dict[str, Any]:
+    def check_agent_login(self, p):
+        rid = p.get("runtime")
+        if not isinstance(rid, str) or rid not in channel_health.STATUS_ARGS or set(p) != {"runtime", "stamp"}:
+            raise ValueError("请在原客户端核对登录状态")
+        runtime = RUNTIMES[rid]
+        executable = runtime.command_path(self._settings())
+        signature = command_stamp(executable)
+        if not signature or signature != p["stamp"]:
+            raise ValueError("命令已有变化，请刷新后再检查")
+        started = stamp()
+        state = channel_health.check_login(rid, executable)
+        key = (rid, signature, "login")
+        with self.lock:
+            if signature != command_stamp(runtime.command_path(self._settings())):
+                raise ValueError("命令已改变，未采用旧的登录结果")
+            if started > self.channel_checks.get(key, {}).get("at", ""):
+                self.channel_checks[key] = {"at": started, "state": state}
+            return self.channel_checks[key]
+
+    def agent_models(self, runtime_id: str, *, refresh: bool = False) -> dict[str, Any]:
         runtime = RUNTIMES.get(runtime_id)
         if not runtime or runtime.remote:
             raise ValueError("该通道不支持选择模型")
         executable = runtime.command_path(self._settings())
-        return discover_models(runtime, executable) if executable else {"models": [], "default": ""}
+        if not executable:
+            return {"models": [], "default": ""}
+        signature = command_stamp(executable)
+        started = stamp()
+        found = discover_models(runtime, executable, refresh=refresh)
+        if signature and not runtime.local_catalog and (refresh or found.get("issue") == "login"):
+            with self.lock:
+                key = (runtime_id, signature, "catalog")
+                if started > self.channel_checks.get(key, {}).get("at", ""):
+                    self.channel_checks[key] = {"at": started, "issue": found.get("issue"), "count": len(found["models"])}
+        return found
 
     def _existing(self, kind: str, p: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(p.get("id"), str) or len(p["id"]) > 200:

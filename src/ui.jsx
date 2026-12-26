@@ -1,4 +1,5 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 const ICONS = {
   today: <><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9v12h14V9" /><path d="M10 21v-6h4v6" /></>,
@@ -17,19 +18,6 @@ const ICONS = {
 export function Icon({ name }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[name]}</svg>
 }
-
-export const NAV = [
-  ['today', '首页', 'Today'],
-  ['assistant', '助手', 'Assistant'],
-  ['records', '记录', 'Records'],
-  ['todos', '待办', 'To-dos'],
-  ['learning', '学习', 'Learning'],
-  ['tasks', 'Agent 任务', 'Agents'],
-  ['projects', '项目', 'Projects'],
-  ['intelligence', 'AI 日报', 'Reports'],
-  ['history', '工作日报', 'Daily Log'],
-  ['settings', '设置', 'Settings'],
-]
 
 export const STATUS = {
   Inbox: '待派出', Planned: '待派出', Running: '运行中',
@@ -63,7 +51,7 @@ export function Panel({ title, action, children, className = '' }) {
 }
 
 export function Empty({ title, detail, action }) {
-  return <div className="empty"><div className="empty-mark">✧</div><strong>{title}</strong>{detail && <p>{detail}</p>}{action}</div>
+  return <div className="empty"><strong>{title}</strong>{detail && <p>{detail}</p>}{action}</div>
 }
 
 export function Field({ label, children }) {
@@ -71,12 +59,19 @@ export function Field({ label, children }) {
 }
 
 export function Modal({ title, onClose, children }) {
-  return <div className="modal-backdrop" onMouseDown={onClose}>
-    <section className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={event => event.stopPropagation()}>
-      <div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="关闭">×</button></div>
+  const ref = useRef(null)
+  useEffect(() => {
+    const node = ref.current
+    node.showModal()
+    return () => node.close()
+  }, [])
+  return createPortal(<dialog ref={ref} className="modal" aria-label={title} onCancel={onClose}
+    onClick={event => { if (event.target === ref.current) onClose() }}>
+    <div className="s-form-body">
+      <div className="modal-heading"><h2>{title}</h2><button type="button" className="icon-button" onClick={onClose} aria-label="关闭">×</button></div>
       {children}
-    </section>
-  </div>
+    </div>
+  </dialog>, document.querySelector('.studio-shell') || document.body)
 }
 
 export function dateLabel(iso) {

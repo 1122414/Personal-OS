@@ -16,7 +16,7 @@ struct PersonalOSMain {
 }
 
 final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
-                             WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+                             WKScriptMessageHandler, WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView?
     private var server: Process?
@@ -26,6 +26,9 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     private var readyTimer: Timer?
     private var launchStarted = Date()
     private var isQuitting = false
+    private let appName = "Personal OS"
+    private var session = ""
+    private var dataRoot: URL?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
@@ -38,22 +41,39 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         window = NSWindow(contentRect: frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "Personal OS"
+        window.title = appName
+        window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 620)
         window.setFrameAutosaveName("PersonalOSMainWindow")
         window.center()
+        applyTheme(Self.themeForHour(Calendar.current.component(.hour, from: Date())))
         showStatus("正在启动 Personal OS…", "正在准备本地工作空间。", retry: false)
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if dataDirectoryOverride == nil { NSApp.activate(ignoringOtherApps: true) }
         startServer()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        reopenWindow()
+        return true
+    }
+
+    @objc private func reopenWindow() {
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        webView?.evaluateJavaScript("window.dispatchEvent(new Event('personal-os-reopen'))")
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         isQuitting = true
         readyTimer?.invalidate()
-        if let server, server.isRunning { server.terminate() }
+        if let server, server.isRunning {
+            server.terminate()
+            let until = Date().addingTimeInterval(3)
+            while server.isRunning && Date() < until { Thread.sleep(forTimeInterval: 0.03) }
+        }
         if let readyFile { try? FileManager.default.removeItem(at: readyFile) }
         try? serverLog?.close()
     }
@@ -62,9 +82,9 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         let bar = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "关于 Personal OS", action: #selector(showAbout), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: "关于 " + appName, action: #selector(showAbout), keyEquivalent: ""))
         appMenu.addItem(.separator())
-        appMenu.addItem(NSMenuItem(title: "退出 Personal OS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: "退出 " + appName, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appItem.submenu = appMenu
         bar.addItem(appItem)
 
@@ -82,6 +102,10 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "显示")
+        let reopen = NSMenuItem(title: "打开工作台", action: #selector(reopenWindow), keyEquivalent: "0")
+        reopen.target = self
+        viewMenu.addItem(reopen)
+        viewMenu.addItem(NSMenuItem(title: "关闭窗口，保留运行", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
         let reload = NSMenuItem(title: "重新载入", action: #selector(reloadPage), keyEquivalent: "r")
         reload.target = self
         viewMenu.addItem(reload)
@@ -90,17 +114,43 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         NSApp.mainMenu = bar
     }
 
+    private static func themeForHour(_ hour: Int) -> String {
+        if hour >= 6 && hour < 14 { return "cove" }
+        if hour >= 14 && hour < 20 { return "amber" }
+        return "lantern"
+    }
+
+    private static func themeColor(_ id: String) -> NSColor {
+        switch id {
+        case "amber": return NSColor(calibratedRed: 0.953, green: 0.906, blue: 0.847, alpha: 1)
+        case "lantern": return NSColor(calibratedRed: 0.075, green: 0.141, blue: 0.212, alpha: 1)
+        default: return NSColor(calibratedRed: 0.957, green: 0.949, blue: 0.925, alpha: 1)
+        }
+    }
+
+    private func applyTheme(_ id: String) {
+        let color = Self.themeColor(id)
+        window.backgroundColor = color
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = color.cgColor
+        if #available(macOS 12.0, *) {
+            webView?.underPageBackgroundColor = color
+        }
+    }
+
     private func showStatus(_ title: String, _ detail: String, retry: Bool) {
         let background = NSView()
         background.wantsLayer = true
-        background.layer?.backgroundColor = NSColor(calibratedRed: 0.075, green: 0.105, blue: 0.145, alpha: 1).cgColor
+        let theme = Self.themeForHour(Calendar.current.component(.hour, from: Date()))
+        background.layer?.backgroundColor = Self.themeColor(theme).cgColor
+        let dark = theme == "lantern"
         let heading = NSTextField(labelWithString: title)
         heading.font = NSFont.systemFont(ofSize: 23, weight: .semibold)
-        heading.textColor = .white
+        heading.textColor = dark ? .white : NSColor(calibratedRed: 0.071, green: 0.157, blue: 0.227, alpha: 1)
         heading.alignment = .center
         let explanation = NSTextField(labelWithString: detail)
         explanation.font = NSFont.systemFont(ofSize: 13)
-        explanation.textColor = NSColor(calibratedWhite: 0.78, alpha: 1)
+        explanation.textColor = dark ? NSColor(calibratedWhite: 0.78, alpha: 1) : NSColor(calibratedRed: 0.286, green: 0.380, blue: 0.451, alpha: 1)
         explanation.alignment = .center
         explanation.maximumNumberOfLines = 5
         explanation.lineBreakMode = .byWordWrapping
@@ -127,18 +177,36 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     /// Set only for test instances, so they never touch the real database.
     private var dataDirectoryOverride: String? {
         let value = ProcessInfo.processInfo.environment["PERSONAL_OS_DATA_DIR"] ?? ""
-        return value.isEmpty ? nil : value
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
     }
 
     private func applicationSupport() throws -> URL {
+        let fm = FileManager.default
+        let primary = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(appName, isDirectory: true)
+        let directory: URL
         if let override = dataDirectoryOverride {
-            let directory = URL(fileURLWithPath: override, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return directory
+            directory = URL(fileURLWithPath: override, isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
+            // Compare directory identity as well as the path on case-insensitive volumes.
+            let resolved = directory.resolvingSymlinksInPath()
+            let official = primary.resolvingSymlinksInPath()
+            let id = try resolved.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            let primaryId = try? official.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            guard resolved.path != official.path, primaryId == nil || id?.isEqual(primaryId) == false
+            else { throw CocoaError(.fileWriteNoPermission) }
+        } else {
+            let environment = ProcessInfo.processInfo.environment
+            guard environment["PERSONAL_OS_PREVIEW"] != "1", environment["PERSONAL_OS_ISOLATED"] != "1",
+                  environment["PERSONAL_OS_DATA_DIR"] == nil else {
+                throw NSError(domain: appName, code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "测试请指定单独的 PERSONAL_OS_DATA_DIR。"
+                ])
+            }
+            directory = primary
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let directory = root.appendingPathComponent("Personal OS", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }
 
@@ -172,17 +240,27 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         }
         do {
             let support = try applicationSupport()
+            dataRoot = support.resolvingSymlinksInPath()
             let database = support.appendingPathComponent("personal-os.sqlite3")
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: database.path)) == nil
+            else { throw CocoaError(.fileWriteNoPermission) }
             let ready = support.appendingPathComponent("ready-\(UUID().uuidString).txt")
             let log = support.appendingPathComponent("desktop.log")
-            FileManager.default.createFile(atPath: log.path, contents: nil)
+            if !FileManager.default.fileExists(atPath: log.path) {
+                FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            }
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: log.path)) == nil
+            else { throw CocoaError(.fileWriteNoPermission) }
             let logHandle = try FileHandle(forWritingTo: log)
             try logHandle.seekToEnd()
             let process = Process()
             process.executableURL = python
             process.currentDirectoryURL = runtime
             process.arguments = ["-u", "-m", "server.app", "--port", "0", "--db", database.path,
-                                 "--ready-file", ready.path]
+                                 "--ready-file", ready.path, "--desktop-session"]
+            session = UUID().uuidString + UUID().uuidString
+            let input = Pipe()
+            process.standardInput = input
             if dataDirectoryOverride == nil,
                let old = Bundle.main.object(forInfoDictionaryKey: "PersonalOSLegacyDataPath") as? String,
                FileManager.default.fileExists(atPath: old) {
@@ -195,6 +273,12 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
                           "\(home)/.pyenv/shims", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
             environment["PATH"] = search.joined(separator: ":") + ":" + (environment["PATH"] ?? "")
             environment["PYTHONDONTWRITEBYTECODE"] = "1"
+            if dataDirectoryOverride != nil {
+                environment["PERSONAL_OS_ISOLATED"] = "1"
+                environment["PERSONAL_OS_DISABLE_AUTOMATION"] = "1"
+                environment.removeValue(forKey: "PERSONAL_OS_REPORTS_ROOT")
+                environment.removeValue(forKey: "DEEPSEEK_API_KEY")
+            }
             process.environment = environment
             process.standardOutput = logHandle
             process.standardError = logHandle
@@ -202,6 +286,8 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
                 DispatchQueue.main.async { self?.serverExited(ended) }
             }
             try process.run()
+            input.fileHandleForWriting.write(Data((session + "\n").utf8))
+            try? input.fileHandleForWriting.close()
             server = process
             serverLog = logHandle
             readyFile = ready
@@ -231,28 +317,37 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         } else if Date().timeIntervalSince(launchStarted) > 30 {
             readyTimer?.invalidate()
             readyTimer = nil
-            showStatus("启动超时", "本地服务未能就绪。日志位于 Application Support/Personal OS/desktop.log。", retry: true)
+            showStatus("启动超时", "本地服务未能就绪。日志位于 Application Support/\(appName)/desktop.log。", retry: true)
         }
     }
 
     private func showWebView(at url: URL) {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(self, name: "notify")
+        configuration.userContentController.add(self, name: "revealMission")
+        configuration.userContentController.add(self, name: "theme")
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "chooseProjectDirectory")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
         webView = view
         window.contentView = view
-        view.load(URLRequest(url: url))
+        applyTheme(Self.themeForHour(Calendar.current.component(.hour, from: Date())))
+        var request = URLRequest(url: url)
+        request.setValue(session, forHTTPHeaderField: "X-Personal-OS-Session")
+        view.load(request)
     }
 
     private func serverExited(_ process: Process) {
         guard !isQuitting, server === process else { return }
         server = nil
+        baseURL = nil
+        try? serverLog?.close()
+        serverLog = nil
         readyTimer?.invalidate()
         readyTimer = nil
-        showStatus("本地服务已停止", "请检查 Application Support/Personal OS/desktop.log，然后重试。", retry: true)
+        showStatus("本地服务已停止", "请检查 Application Support/\(appName)/desktop.log，然后重试。", retry: true)
     }
 
     @objc private func retryLaunch() {
@@ -265,8 +360,10 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "Personal OS"
-        alert.informativeText = "本地优先的个人工作台 · macOS 客户端"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        alert.messageText = "\(appName) \(version)"
+        alert.informativeText = "关闭窗口后保留运行，从程序坞重新打开。退出应用会停止本机服务。"
+            + (dataDirectoryOverride == nil ? "" : "\n当前使用独立测试目录。")
         alert.runModal()
     }
 
@@ -306,14 +403,55 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.allowedContentTypes = [.pdf, .png, .jpeg, .gif, .webP]
+        panel.allowedContentTypes = [.pdf, .png, .jpeg, .gif, .webP, .plainText, .json, .commaSeparatedText]
+            + ["md", "markdown", "log"].compactMap { UTType(filenameExtension: $0) }
         panel.beginSheetModal(for: window) { response in
             completionHandler(response == .OK ? panel.urls : nil)
         }
     }
 
+    private func isDesktopPage(_ message: WKScriptMessage) -> Bool {
+        let origin = message.frameInfo.securityOrigin
+        return message.webView === webView && message.frameInfo.isMainFrame &&
+            origin.protocol == "http" && origin.host == "127.0.0.1" && origin.port == baseURL?.port
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard isDesktopPage(message), message.name == "chooseProjectDirectory",
+              window.attachedSheet == nil else { replyHandler(nil, "无法选择目录"); return }
+        let panel = NSOpenPanel()
+        panel.title = "选择项目工作目录"
+        panel.prompt = "选择此文件夹"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let folder = panel.url, folder.isFileURL,
+                  self?.isDesktopPage(message) == true else { replyHandler(nil, nil); return }
+            replyHandler(folder.path, nil)
+        }
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "notify", !NSApp.isActive,
+        guard isDesktopPage(message) else { return }
+        if message.name == "theme" {
+            let body = message.body as? [String: Any]
+            let id = body?["id"] as? String ?? Self.themeForHour(Calendar.current.component(.hour, from: Date()))
+            applyTheme(id)
+            return
+        }
+        if message.name == "revealMission" {
+            guard let key = message.body as? String, key.utf8.count == 72,
+                  key.range(of: "^mission-[a-f0-9]{64}$", options: .regularExpression) != nil,
+                  let folder = dataRoot?.appendingPathComponent("missions").appendingPathComponent(key)
+                    .appendingPathComponent("candidate", isDirectory: true),
+                  folder.resolvingSymlinksInPath().path == folder.path,
+                  (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+            return
+        }
+        guard message.name == "notify", !NSApp.isActive, dataDirectoryOverride == nil,
               let body = message.body as? [String: Any],
               let title = body["title"] as? String, let text = body["body"] as? String else { return }
         let taskId = body["taskId"] as? String ?? ""
@@ -334,9 +472,9 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         let taskId = response.notification.request.content.userInfo["taskId"] as? String ?? ""
         DispatchQueue.main.async { [weak self] in
             NSApp.activate(ignoringOtherApps: true)
-            self?.window.makeKeyAndOrderFront(nil)
+            self?.reopenWindow()
             if taskId.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil {
-                self?.webView?.evaluateJavaScript("location.hash = 'tasks/\(taskId)'")
+                self?.webView?.evaluateJavaScript("location.hash = 'desk/\(taskId)'")
             }
             completionHandler()
         }

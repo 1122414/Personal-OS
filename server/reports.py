@@ -1,4 +1,4 @@
-"""Read AI report artifacts directly from bounded module folders under the configured report root."""
+"""Read reports and knowledge lessons from bounded module folders under the report root."""
 
 from datetime import date, datetime
 import hashlib
@@ -14,6 +14,7 @@ DATE_FOLDER = re.compile(r"\d{4}-\d{2}-\d{2}")
 EXCLUDED = {"important!.md", "readme.md", "index.md"}
 DEFAULT_MODULES = (("AI", None), ("金融", "每日金融"), ("法律", "每日法律"))
 MAX_MODULES = 10
+LESSON_FOLDER = "知识推送"
 SUMMARY_MARKERS = ("今日三句话", "导语", "执行摘要", "今日结论", "摘要")
 SUMMARY_ITEMS = 5
 SUMMARY_BYTES = 32_768
@@ -94,11 +95,12 @@ def safe_path(settings: dict, relative: str, folder: str | None = None) -> Path:
     if not isinstance(relative, str):
         raise ValueError("日报路径无效")
     parts = Path(relative).parts
-    if len(parts) != 2 or not valid_day(parts[0]) or not parts[1].endswith('.md') or parts[1].lower() in EXCLUDED or parts[1].startswith('.'):
+    dated_path = len(parts) == 2 or (len(parts) == 3 and parts[0] == LESSON_FOLDER)
+    if not dated_path or not valid_day(parts[-2]) or not parts[-1].endswith('.md') or parts[-1].lower() in EXCLUDED or parts[-1].startswith('.'):
         raise ValueError("只能读取日期目录中的 Markdown 日报")
     root = report_root(settings, folder)
     path = root / relative
-    if path.parent.is_symlink() or path.is_symlink() or not path.resolve().is_relative_to(root):
+    if any(parent.is_symlink() for parent in path.parents if parent != root and parent.is_relative_to(root)) or path.is_symlink() or not path.resolve().is_relative_to(root):
         raise ValueError("日报路径不能越出配置目录或使用符号链接")
     if not path.is_file():
         raise ValueError("日报文件已移动或删除，请刷新列表")
@@ -128,8 +130,8 @@ def metadata(path: Path, relative: str, module: dict | None = None) -> dict:
     key = relative if module is None else f"{module['folder']}/{relative}"
     return {"id": "report-" + hashlib.sha256(key.encode()).hexdigest()[:24],
             "module": module["name"] if module else None, "folder": module["folder"] if module else None,
-            "path": relative, "date": Path(relative).parts[0], "title": title[:240],
-            "filename": path.name, "kind": "周报" if "周报" in path.stem or "周度" in title else "日报",
+            "path": relative, "date": Path(relative).parts[-2], "title": title[:240],
+            "filename": path.name, "kind": "知识课" if Path(relative).parts[0] == LESSON_FOLDER else "周报" if "周报" in path.stem or "周度" in title else "日报",
             "modified_at": datetime.fromtimestamp(info.st_mtime).astimezone().isoformat(),
             "version": f"{info.st_mtime_ns}:{info.st_size}", "bytes": info.st_size}
 
@@ -191,9 +193,15 @@ def module_summary(settings: dict, report: dict) -> dict:
     return {key: report[key] for key in ("id", "module", "folder", "date", "title")} | {"items": cached[1]}
 
 
+def report_overview(settings: dict) -> dict:
+    """Return preferences without touching any user-selected directory."""
+    return {"reports": [], "dates": [], "latest_date": None, "errors": [], "configured": False,
+            "modules": report_modules(settings), "summaries": []}
+
+
 def report_index(settings: dict) -> dict:
-    modules = report_modules(settings)
-    result = {"reports": [], "dates": [], "latest_date": None, "errors": [], "configured": False, "modules": modules, "summaries": []}
+    result = report_overview(settings)
+    modules = result["modules"]
     if base_root(settings) is None:
         result["errors"].append("请先在设置中配置可读取的日报根目录")
         return result
@@ -204,10 +212,23 @@ def report_index(settings: dict) -> dict:
         except (ValueError, OSError) as exc:
             result["errors"].append(f"{module['name']}：{exc}")
             continue
-        days = sorted((x for x in root.iterdir() if valid_day(x.name) and x.is_dir() and not x.is_symlink()), key=lambda x: x.name, reverse=True)
-        if len(days) > MAX_DAYS:
+        sources = [root]
+        lessons = root / LESSON_FOLDER
+        if lessons.is_dir() and not lessons.is_symlink():
+            sources.append(lessons)
+        try:
+            days = sorted((x for source in sources for x in source.iterdir()
+                           if valid_day(x.name) and x.is_dir() and not x.is_symlink()), key=lambda x: x.name, reverse=True)
+        except OSError:
+            result["errors"].append(f"{module['name']}：无法列出日报目录，请检查目录和读取权限")
+            continue
+        dates = sorted({x.name for x in days}, reverse=True)
+        if len(dates) > MAX_DAYS:
             result["errors"].append(f"{module['name']}：当前展示最近 366 个日期目录，更早报告请直接打开原文件查看。")
-        for day in days[:MAX_DAYS]:
+        included_dates = set(dates[:MAX_DAYS])
+        for day in days:
+            if day.name not in included_dates:
+                continue
             paths = sorted(day.glob('*.md'), key=lambda p: (not p.name.startswith('AI日报'), p.name))
             for path in paths:
                 if path.name.lower() in EXCLUDED or path.name.startswith('.'):
@@ -223,7 +244,7 @@ def report_index(settings: dict) -> dict:
             if len(result["reports"]) >= MAX_REPORTS:
                 break
     order = {m["folder"]: i for i, m in enumerate(modules)}
-    result["reports"].sort(key=lambda x: (x["date"], -order[x["folder"]]), reverse=True)
+    result["reports"].sort(key=lambda x: (x["date"], -order[x["folder"]], x["kind"] == "知识课"), reverse=True)
     result["dates"] = sorted({x["date"] for x in result["reports"]}, reverse=True)
     result["latest_date"] = next(iter(result["dates"]), None)
     result["summaries"] = []

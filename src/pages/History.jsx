@@ -19,8 +19,10 @@ function ReportTools({ data, run, day, log }) {
   </span>
 }
 
-export default function History({ data, run, open }) {
-  const [day, setDay] = useState(data.today)
+export default function History({ data, run, open, focus }) {
+  const target = data.daily_logs.find(item => item.id === focus)?.date
+  const [day, setDay] = useState(target || data.today)
+  useEffect(() => { if (target) setDay(target) }, [target])
   const days = [...new Set([day, ...(data.history_dates || [data.today])])].sort().reverse()
   const [history, setHistory] = useState(null)
   const [error, setError] = useState('')

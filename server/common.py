@@ -1,9 +1,26 @@
 """Shared validation and timestamps for persisted workspace objects."""
 
+import os
 import uuid
 from datetime import date, datetime
 from functools import wraps
 from typing import Any
+
+
+ASK_MARKER = "【需要你回复】"
+
+
+def strip_ask_marker(text: str) -> tuple[str, bool]:
+    """Drop a last line that is only the ask marker; agents may wrap it in Markdown."""
+    lines = (text or "").rstrip().splitlines()
+    if not lines or lines[-1].strip(" *_`>#-") != ASK_MARKER:
+        return text or "", False
+    return "\n".join(lines[:-1]).rstrip(), True
+
+
+def isolated_workspace() -> bool:
+    # Keep older test launchers restricted after the desktop products were combined.
+    return any(os.environ.get(key) == "1" for key in ("PERSONAL_OS_ISOLATED", "PERSONAL_OS_PREVIEW"))
 
 
 def stamp() -> str:

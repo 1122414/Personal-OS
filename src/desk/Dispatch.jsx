@@ -1,0 +1,267 @@
+import React, { useRef, useState } from 'react'
+import { TeamSheet } from './Team'
+import { teamSummary } from './channelStatus'
+import ModelField from '../ModelField'
+import { PartnerModel, partnerDefault } from './PartnerModel'
+import { modelDefault, routeChoices } from '../modelChoice'
+import { people, requestId } from './layout'
+import { useFileInput } from './Attachments'
+import { canAttach, fileFields, fileMessage } from './fileInputs'
+import { I, ProjectPicker, StudioArt, Tool, useDesk } from './parts'
+
+const options = [
+  ['supervised', '持续统筹', '每次收到回执后重新判断。允许更换作者、独立审核、派回原会话，最多 8 次调用。'],
+  ['native', '原生会话协作', '使用本机指令里选定的原生会话和执行通道，由负责人持续统筹。'],
+  ['single', '独立完成', '只派一个会话，完成后核对文件条件。'],
+  ['auto', '由负责人安排', '由伙伴判断是否需要第二个会话，最多使用下面两条通道。'],
+  ['pair', '并行协作', '两个会话各用一份副本，主会话整合另一个会话的建议。'],
+  ['team', '多人分工', '最多六个会话。取材者分批独立工作，主会话汇总，最后可安排一人复核。'],
+  ['review', '独立复核', '主会话交付后，另一会话独立复核。发现反例则交回返修。'],
+]
+const initialSteps = () => [{ click: '', target: '', text: '' }, { click: '', target: '', text: '' }]
+
+function Channel({ label, value, agents, update, model, changeModel, settings }) {
+  const [picked, setPicked] = useState(false)
+  const selected = agents.find(a => a.id === value)
+  return <div className="s-channel">
+    <div className="s-role"><b>{label}</b><small>{!update ? '判断如何分工' : selected?.last_response_at ?
+      '最近返回 ' + selected.last_response_at.slice(5, 10) : '登录未验证'}</small></div>
+    <label className="model-cell"><span className="model-caption">执行通道</span>
+      <select aria-label={label} disabled={!update} value={value} onChange={e => {
+        setPicked(true); update(e.target.value); changeModel(modelDefault(settings, e.target.value))
+      }} required>
+        <option value="" disabled>选择执行通道</option>{agents.map(a => <option key={a.id} value={a.id} disabled={!a.available}>{a.label}{!a.available && ' · 未配置'}</option>)}
+      </select>
+    </label>
+    {selected?.model_select && <ModelField autoLoad={picked} agent={selected} label={label} runtime={value} value={model} onChange={changeModel}/>}
+  </div>
+}
+
+function CheckRow({ check, set, remove }) {
+  const update = (key, value) => set({ ...check, [key]: value })
+  return <div className="s-check">
+    <div className="s-row">
+      <select aria-label="验收方式" value={check.op} onChange={e => set({ ...check, op: e.target.value, steps: initialSteps() })}>
+        <option value="exists">存在文件</option><option value="changed">文件有改动</option>
+        <option value="contains">包含文字</option><option value="absent">不含文字</option>
+        <option value="switch">页面切换 20 次</option>
+      </select>
+      <input required aria-label="副本内的相对路径" placeholder={check.op === 'switch' ? 'index.html' : '副本内的相对路径'} value={check.path} onChange={e => update('path', e.target.value)}/>
+      {['contains','absent'].includes(check.op) && <input required placeholder="检查文字" aria-label="检查文字" value={check.value} onChange={e => update('value', e.target.value)}/>}
+      <Tool name="close" label="移除验收条件" onClick={remove}/>
+    </div>
+    {check.op === 'switch' && <>
+      <p className="s-muted">在独立 WebKit 中运行自包含的 HTML，内联脚本可执行。循环点击 20 次。请填写每页独有的可见文字，切换前已显示会被判为无法验证。</p>
+      {check.steps.map((step, i) => <div className="s-row" key={i}>
+        {i + 1}{[['click','按钮选择器'],['target','内容选择器'],['text','预期文字']].map(([name, placeholder]) =>
+          <input key={name} required maxLength={180} placeholder={placeholder} aria-label={placeholder + (i + 1)} value={step[name]}
+            onChange={e => update('steps', check.steps.map((s, j) => i === j ? { ...s, [name]: e.target.value } : s))}/>)}
+      </div>)}
+    </>}
+  </div>
+}
+
+export default function Dispatch() {
+  const { data, assignment: args, lead, open, run, openMission, go } = useDesk()
+  const agents = data.runtime.agents.filter(a => !a.remote && a.id !== 'claude')
+  const projects = data.projects.filter(p => p.status === 'Active')
+  const [id, setId] = useState(args?.todo?.project_id || args?.project || '')
+  const [who, setWho] = useState(args?.lead || lead)
+  const [goal, setGoal] = useState(args?.goal || '')
+  const [takeover, setTakeover] = useState(false)
+  const [newFiles, setNewFiles] = useState('')
+  const [constraints, setConstraints] = useState(args?.constraints || '')
+  const [editingTeam, setEditingTeam] = useState(false)
+  const summary = teamSummary(data, id)
+  const team = data.settings.partner_teams?.[id || 'standalone']
+  const [mode, setMode] = useState(team?.adaptive ? 'supervised' : 'single')
+  const [authority, setAuthority] = useState('D')
+  const [first, setFirst] = useState('')
+  const [reviewer, setReviewer] = useState('')
+  const [initial, setInitial] = useState('write')
+  const [fixBy, setFixBy] = useState('')
+  function resetReview() { setReviewer(''); setFixBy('') }
+  const [grantId, setGrantId] = useState('')
+  const native = mode === 'native'
+  const grant = data.partner_bridge
+  const canJoin = grant?.enabled && !grant.mission_id && (grant.project_id || '') === id
+  const bound = native && canJoin && grant.id === grantId
+  const supervised = native || mode === 'supervised'
+  const allowed = native ? bound : team?.adaptive && summary.ready
+  const pool = agents.filter(a => (native ? grant?.members : team?.members)?.includes(a.id))
+  const firstId = first || pool[0]?.id
+  const [runtime, setRuntime] = useState(agents.find(a => a.available)?.id || '')
+  const [model, setModel] = useState(() => modelDefault(data.settings, runtime))
+  const [peer, setPeer] = useState(agents.find(a => a.available && a.id !== runtime)?.id || runtime)
+  const [peerModel, setPeerModel] = useState(() => modelDefault(data.settings, peer))
+  const [planner, setPlanner] = useState(() => args?.planner || partnerDefault(data.settings, who))
+  const [members, setMembers] = useState(() => [{ id: requestId(), kind: 'advise', runtime: peer, assignment: '', ...peerModel }])
+  function changeMember(id, fields) {
+    setMembers(prev => prev.map(m => m.id === id ? { ...m, ...fields } : m))
+  }
+  function addMember() {
+    const used = new Set([runtime, ...members.map(m => m.runtime)])
+    const picked = agents.find(a => a.available && !used.has(a.id))?.id || peer
+    const next = { id: requestId(), kind: 'advise', runtime: picked, assignment: '', ...modelDefault(data.settings, picked) }
+    setMembers(prev => [...prev, next])
+  }
+  const dual = ['pair', 'review', 'auto'].includes(mode)
+  const persistent = [model, dual && peerModel, (mode === 'auto' || supervised) && planner, ...(mode === 'team' ? members : [])]
+    .some(v => v?.effort === 'persistent')
+  const [peerAssignment, setPeerAssignment] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [checks, setChecks] = useState([])
+  const [refs, setRefs] = useState([])
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const request = useRef({})
+  const [files, setFiles] = useState(args?.files || [])
+  const upload = useFileInput(files, next => { setFiles(next); request.current = {} }, busy,
+    native ? false : supervised ? canAttach(planner.runtime) && pool.every(a => canAttach(a.id)) : canAttach(runtime) && (!dual || canAttach(peer)) && (mode !== 'team' || members.every(m => canAttach(m.runtime))))
+  const message = fileMessage(goal, files)
+  const current = projects.find(p => p.id === id)
+  const standalone = id === ''
+  function selectProject(value) {
+    setTakeover(false); setNewFiles(''); setGrantId(''); setInitial('write'); setId(value); setRefs([]); setRemember(false); setFirst(''); resetReview(); setAuthority('D')
+    setMode(data.settings.partner_teams?.[value || 'standalone']?.adaptive ? 'supervised' : 'single')
+  }
+  const prior = data.tasks.filter(t => current && t.project_id === current.id && t.result && !t.archived_at && ['Done','Review'].includes(t.status))
+  const ready = (!native || (bound && !files.length && grant.leads.includes(who))) &&
+    (!supervised || (allowed && firstId && (!reviewer || (pool.length > 1 && (authority === 'D' || reviewer !== firstId))))) && (standalone || current?.empty_start || current?.workspace_path) && message && !upload.blocked && (supervised || runtime) && (!dual || peer) && (mode !== 'team' || members.every(m => m.runtime))
+  async function submit(e) {
+    e.preventDefault()
+    if (!ready || inFlight.current) return
+    const payload = { remember_routes: !supervised && remember && !takeover,
+      ...(bound && grant.takeover ? { takeover: true, untracked: grant.untracked } : !native && takeover ? { takeover: true, untracked: newFiles.split('\n').map(name => name.trim()).filter(Boolean) } : {}), lead: who, goal: message, mode, runtime, checks, constraints, ...fileFields(files),
+      ...(supervised ? { mode: 'supervised', ...(native ? { bridge_id: grantId } :
+        { team_version: team.version, planner_runtime: planner.runtime, planner_model: planner.model, planner_effort: planner.effort }),
+        authority, initial: ['A', 'C'].includes(authority) ? initial : 'write', first: authority === 'D' ? '' : firstId,
+        fix_by: authority === 'C' && initial === 'review' ? fixBy : '', require_review: authority === 'A' ? '' : reviewer } : {}),
+      ...(mode === 'auto' ? { planner_runtime: planner.runtime } : {}),
+      ...routeChoices(dual ? mode : 'single', model, peerModel, planner),
+      ...(mode === 'team' ? { members: members.map(({ kind, runtime, model, effort, assignment }) =>
+        ({ kind, runtime, model, effort, assignment: assignment.trim() })) } : {}),
+      ...(standalone ? { standalone: true } : { project_id: current.id, expected_workspace: current.workspace_path }),
+      todo_id: args?.todo?.id, record_id: args?.recordId, intelligence_id: args?.intelligenceId,
+      reference_ids: native ? [] : refs, peer_assignment: mode === 'pair' ? peerAssignment.trim() : '', ...(dual ? { peer_runtime: peer } : {}) }
+    const body = JSON.stringify(payload)
+    if (request.current.body !== body) request.current = { id: requestId(), body }
+    inFlight.current = true; setBusy(true)
+    try {
+      const result = await run('create_mission', { ...payload, request_id: request.current.id })
+      if (result) { args?.onDispatched?.(); openMission(result, result.mode === 'supervised') }
+    } finally { inFlight.current = false; setBusy(false) }
+  }
+  return <><form className="s-dispatch s-scroll" onSubmit={submit}>
+    <div className="s-page">
+      <div className="s-row s-title"><div><h1>分派新任务</h1><p>{people[who].name}跟进这件事，你只需要看结果和必要的决定。</p></div>
+        <StudioArt who={who}/></div>
+      <div className="s-start" {...upload.events}>
+        {upload.tray}
+        <textarea aria-label="任务目标" value={goal} placeholder={files.length ? '想怎样处理这些附件？留空将简要概括内容。' : '这次想达成什么？'} onChange={e => setGoal(e.target.value)} autoFocus rows={3} maxLength={6000} required={!files.length}/>
+        <div className="s-row">
+          {upload.picker}
+          <ProjectPicker label="所属项目" value={id} onChange={selectProject} locked={!!args?.todo?.project_id} disabled={busy}/>
+          <span className="s-spacer"/>
+          <select value={who} aria-label="本次负责人" onChange={e => { setWho(e.target.value); setPlanner(partnerDefault(data.settings, e.target.value)) }}>{Object.entries(people).map(([key, person]) => <option key={key} value={key}>{person.name}跟进</option>)}</select>
+        </div>
+      </div>
+      {standalone ? <p className="s-muted s-source">为这次任务单独建一个空目录。不会创建项目，也不带入项目文件或约定。</p> :
+        !current ? <p className="s-tip">原项目已不可用。请重新选择项目或返回新建任务。</p> :
+        current.empty_start ? <p className="s-muted s-source">交付归入「{current.name}」。每次任务从空目录开始，沿用项目约定。</p> :
+        !current.workspace_path ? <p className="s-tip"><button type="button" className="s-link" onClick={() => open('project-edit', current)}>
+          填写项目工作目录</button>，选择 Git 仓库根目录或空目录。</p> :
+        <p className="s-muted s-source">从 {current.workspace_path} 复制已跟踪文件，原目录不作为执行目录。</p>}
+      {bound && <p className="s-muted">沿用本次原生授权 · {grant.project_name}{grant.takeover ? ' · 含未提交修改及 ' + grant.untracked.length + ' 个指定新文件' : ''} · 使用伙伴默认模型</p>}
+      {!native && current?.workspace_path && !current.empty_start && <div className="s-takeover">
+        <label><input type="checkbox" checked={takeover} onChange={e => { setTakeover(e.target.checked); setRemember(false) }}/> 接管当前修改</label>
+        {takeover && <><p className="s-muted">以磁盘上最新的已跟踪文件为准，含增删和未提交修改。新文件逐项指定，未保存的编辑器内容不会带入。结果留在独立副本。</p>
+          <textarea aria-label="额外的新文件" rows={2} placeholder="还要带上的新文件，每行一个项目相对路径（可选）"
+            value={newFiles} onChange={e => setNewFiles(e.target.value)}/></>}
+      </div>}
+      {!!files.length && <p className="s-tip">{files.length} 个附件将发给{mode === 'auto' || supervised ? '负责分工的伙伴和实际参与的会话' :
+        mode === 'single' ? '主会话' : mode === 'review' ? '主会话和独立复核会话' : '主会话和协作会话'}。PDF 只发送提取的文字。</p>}
+      {args?.fromChat && <p className="s-tip">只带入你选的那句话。可在派发前修改，不会附上私聊记录。</p>}
+      {args?.todo && <p className="s-tip">准备「{args.todo.title}」 · 验收后仍由你勾选待办。</p>}
+      <div className="s-row s-chapter"><h3>会话分工</h3>
+        <select aria-label="协作方式" value={mode} onChange={e => {
+          setMode(e.target.value); setFirst(''); resetReview(); setInitial('write'); setAuthority('D')
+          setGrantId(e.target.value === 'native' ? grant?.id : '')
+        }}>{options.filter(([key]) => key !== 'native' || canJoin || native).map(([key, label]) =>
+          <option key={key} value={key}>{label}</option>)}</select></div>
+      <p className="s-muted">{options.find(row => row[0] === mode)[2]}</p>
+      {native && (!bound || !grant.leads.includes(who)) && <p className="s-tip">原授权或负责人不可用，请在本机指令里核对后重新选择。</p>}
+      {supervised && (allowed ? <div className="s-supervised">
+        <label>负责人权限<select aria-label="负责人权限" value={authority} onChange={e => { setAuthority(e.target.value); resetReview(); setInitial('write') }}>
+          <option value="D">D · 全权托管</option><option value="C">C · 指定起点</option>
+          <option value="B">B · 指定主力</option><option value="A">A · 只用指定执行者</option>
+        </select></label>
+        {authority !== 'D' && <label>指定执行者<select value={firstId} onChange={e => { setFirst(e.target.value); resetReview() }}>
+          {pool.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
+        {['A', 'C'].includes(authority) && <label>第一步<select value={initial} onChange={e => { setInitial(e.target.value); resetReview() }}>
+          <option value="write">执行或修改</option><option value="inspect">只读排查</option><option value="review">审核现有成果</option>
+        </select></label>}
+        {authority === 'C' && initial === 'review' && pool.length > 1 && <label>发现问题时<select value={fixBy} onChange={e => setFixBy(e.target.value)}>
+          <option value="">由负责人安排</option>{pool.filter(a => a.id !== firstId).map(a =>
+            <option key={a.id} value={a.id}>交给 {a.label} 修订</option>)}
+        </select></label>}
+        {authority !== 'A' && initial !== 'review' && pool.length > 1 && <label>最终复核<select value={reviewer} onChange={e => setReviewer(e.target.value)}>
+          <option value="">由负责人判断</option>{pool.filter(a => authority === 'D' || a.id !== firstId).map(a =>
+            <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
+        <small>{authority === 'A' ? (initial === 'write' ? '限定一位执行者' : '只读检查，遇到问题停下等你决定') :
+          initial === 'review' && fixBy ? '只有发现反例才修订，改完交回原审核方。' : '已授权 · ' + pool.map(a => a.label).join('、')}</small>
+      </div> : !native && <button type="button" className="s-link" onClick={() => setEditingTeam(true)}>
+        {summary.reason ? '重新确认团队' : '选择团队并允许持续统筹'}<I name="right"/></button>)}
+      {!supervised && <Channel agents={agents} settings={data.settings} label="主会话" value={runtime} update={setRuntime} model={model} changeModel={setModel}/>}
+      {dual && <Channel agents={agents} settings={data.settings} label={mode === 'review' ? '复核会话' : '协作会话'}
+        value={peer} update={setPeer} model={peerModel} changeModel={setPeerModel}/>}
+      {mode === 'team' && <div className="s-team">
+        {members.map((member, i) => {
+          const name = '成员 ' + (i + 2)
+          return <div className="s-member" key={member.id}>
+            <Channel agents={agents} settings={data.settings} label={name} value={member.runtime}
+              update={runtime => changeMember(member.id, { runtime })} model={member}
+              changeModel={value => changeMember(member.id, { model: value.model, effort: value.effort })}/>
+            <div className="s-row">
+              <select aria-label={name + '职责'} value={member.kind} onChange={e => changeMember(member.id, { kind: e.target.value })}>
+                <option value="advise">独立取材</option>
+                <option value="review" disabled={members.some(m => m.id !== member.id && m.kind === 'review')}>最终复核</option>
+              </select>
+              <input aria-label={name + '分工'} placeholder={member.kind === 'review' ? '需要重点检查的地方' : '这一位负责什么？'}
+                value={member.assignment} maxLength={1000} onChange={e => changeMember(member.id, { assignment: e.target.value })}/>
+              {members.length > 1 && <Tool label={'移除' + name} name="close" onClick={() => setMembers(prev => prev.filter(m => m.id !== member.id))}/>}
+            </div>
+          </div>
+        })}
+        <button className="s-link" type="button" onClick={addMember} disabled={members.length >= 5}><I name="plus"/>添加会话</button>
+      </div>}
+      {!native && (mode === 'auto' || supervised) && <div className="s-chat-picker"><b>负责人</b><PartnerModel compact label="负责人" value={planner} change={setPlanner}/></div>}
+      {persistent && <p className="s-muted">Persistent 会启用客户端的持续模式。每轮委派仍限 45 分钟、最多 8 次调用，可随时停止。</p>}
+      {!runtime && !supervised && <button type="button" className="s-link" onClick={() => go('settings')}>设置本地订阅通道</button>}
+      {mode === 'pair' && <label className="s-job">交给协作会话的事
+        <textarea rows={2} maxLength={1200} aria-label="协作分工" value={peerAssignment} onChange={e => setPeerAssignment(e.target.value)}
+          placeholder="可以指定一项独立任务，例如只读检查，列出遗漏的使用场景。留空则由它独立给出建议。"/>
+      </label>}
+      <div className="s-row s-chapter"><h3>要求与验收</h3>
+        <button className="s-link" type="button" disabled={checks.length >= 8} onClick={() => setChecks(old => [...old, { op: 'exists', path: '', value: '' }])}>
+          <I name="plus" size={15}/>添加检查</button></div>
+      <textarea rows={2} maxLength={3000} aria-label="补充要求" value={constraints} onChange={e => setConstraints(e.target.value)} placeholder="哪些要保留？什么情况需要先问你？"/>
+      {checks.map((c, i) => <CheckRow key={i} check={c} set={check => setChecks(checks.map((old, j) => i === j ? check : old))}
+        remove={() => setChecks(checks.filter((_, j) => i !== j))}/>)}
+      {!checks.length && <p className="s-muted">未指定可执行检查，交付后由你判断。不会自动标为通过。</p>}
+      {!native && prior.length > 0 && <details className="s-prior"><summary>从已有会话引用结果{refs.length > 0 && ' · 已选 ' + refs.length}</summary>
+        <p className="s-muted">只发送选中会话的最近结果，每份最多 4000 字、最多 3 份。不会接管原会话。</p>
+        {prior.map(t => <label key={t.id}><input type="checkbox" checked={refs.includes(t.id)} disabled={!refs.includes(t.id) && refs.length >= 3}
+          onChange={e => setRefs(e.target.checked ? [...refs, t.id] : refs.filter(id => id !== t.id))}/>
+          <span>{t.agent_id} · {t.title}<small>{t.result.slice(0, 140)}</small></span></label>)}</details>}
+      {current && !supervised && !takeover && <label className="s-remember"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>
+        <span>记住「{current.name}」的分工，下次可直接交给伙伴
+          <small>记住通道、模型、思考强度和协作方式。目标、要求、验收和引用不会沿用。</small></span></label>}
+      <p className="s-muted">选定通道将收到{standalone ? '本次目标和要求' : '目标、项目约定和引用结果'}，并可读取任务副本。{(mode === 'auto' || supervised) && '自动分工会将目标与条件交给所选负责人通道。'}按各通道当前登录配置运行，额度未知。</p>
+    </div>
+    <footer className="s-fixed"><div className="s-row"><span className="s-muted"><I name="lock" size={15}/> 只在副本中交付，不自动发布</span>
+      <button type="submit" className="s-btn primary" disabled={!ready || busy}><I name="arrow"/>{busy ? '正在接收' : mode === 'auto' || supervised ? '交给' + people[who].name + '安排' : mode === 'single' ? '派给主会话' : mode === 'team' ? '派给 ' + (members.length + 1) + ' 个会话' : '派给两个会话'}</button></div></footer>
+  </form>
+    {editingTeam && <TeamSheet projectId={id} close={() => setEditingTeam(false)}/>}
+  </>
+}

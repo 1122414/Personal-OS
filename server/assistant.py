@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .common import required_text, stamp, synchronized
+from .common import isolated_workspace, required_text, stamp, synchronized
 from .runtime import RUNTIMES
 
 ASSISTANT_KINDS = ("assistant_message",)
@@ -56,6 +56,7 @@ TOOLS = [
          "runtime": {"type": "string", "description": "执行通道 id，来自 list_projects 的 runtimes"},
          "reason": {"type": "string", "description": "给用户看的派出理由：为什么派、为什么选这个通道"},
          "model": {"type": "string", "description": "可选，执行通道的模型"},
+         "effort": {"type": "string", "description": "可选，仅在用户明确指定时传入该模型支持的思考强度"},
          "allow_dirty": {"type": "boolean", "description": "用户已同意在有未提交改动时继续"},
      }, "required": ["project_id", "title", "description", "runtime", "reason"]}},
     {"name": "message_task", "description": "在 Agent 回复或失败后，向同一任务追加一条消息让它继续（会续接原会话）。",
@@ -67,6 +68,20 @@ TOOLS = [
 
 def sdk_available() -> bool:
     return importlib.util.find_spec("deepseek_harness") is not None
+
+
+def key_present() -> bool:
+    """Showing the status never needs the value of the Keychain entry."""
+    if isolated_workspace():
+        return False
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        return True
+    try:
+        found = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        return found.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
 
 
 def read_key() -> str:
@@ -138,7 +153,7 @@ class AssistantMixin:
 
     def _key_present(self) -> bool:
         if self._has_key is None:
-            self._has_key = bool(read_key())
+            self._has_key = key_present()
         return self._has_key
 
     def stop_assistant(self) -> None:
@@ -181,6 +196,8 @@ class AssistantMixin:
         return {"session_id": settings["assistant_session"], "message": "已开始新对话"}
 
     def save_assistant_settings(self, p: dict[str, Any]) -> dict[str, Any]:
+        if isolated_workspace() and "api_key" in p:
+            raise ValueError("隔离测试目录不会改动助手的钥匙串")
         settings = self.get("settings", "settings")
         if "model" in p:
             settings["assistant_model"] = _clip(p.get("model"), 80) or DEFAULT_MODEL
@@ -194,6 +211,8 @@ class AssistantMixin:
         return {"message": "助手设置已保存"}
 
     def _enqueue_assistant(self, prompt: str, shown: str, note: bool = False) -> dict[str, Any]:
+        if isolated_workspace():
+            raise ValueError("隔离测试目录未启用付费助手")
         if not sdk_available():
             raise ValueError("未安装 DeepSeek Harness：python3 -m pip install --pre deepseek-harness-sdk")
         if not self._key_present():
@@ -343,7 +362,7 @@ class AssistantMixin:
 
     def _tool_task(self, task_id: Any) -> dict[str, Any]:
         task = self.get("task", task_id) if isinstance(task_id, str) else None
-        if not task:
+        if not task or task.get("mission_id"):
             raise ValueError("任务不存在；先用 list_tasks 查看任务 id")
         return task
 
@@ -353,7 +372,7 @@ class AssistantMixin:
                 "project_id": task.get("project_id"), "created_by": task.get("created_by"), "updated_at": task["updated_at"]}
 
     def tool_list_projects(self, args: dict[str, Any]) -> dict[str, Any]:
-        tasks = [t for t in self.all("task") if not t.get("archived_at") and t["status"] in ("Running", "Review")]
+        tasks = [t for t in self.all("task") if not t.get("mission_id") and not t.get("archived_at") and t["status"] in ("Running", "Review")]
         projects = [{"id": p["id"], "name": p["name"], "stage": p.get("stage"), "status": p["status"],
                      "workspace_path": p.get("workspace_path") or None,
                      "open_tasks": [self._task_brief(t) for t in tasks if t.get("project_id") == p["id"]]}
@@ -384,7 +403,7 @@ class AssistantMixin:
             recent = [{"at": row["created_at"][:16], "type": row["type"], **{k: _clip(v, 300) for k, v in json.loads(row["details"]).items()
                                                                            if k in ("title", "label", "last_text", "source", "ref")}} for row in rows]
             tasks = [{**self._task_brief(t), "result": _clip(t.get("result"), 600)}
-                     for t in self.all("task") if t.get("project_id") == project["id"] and not t.get("archived_at")][:10]
+                     for t in self.all("task") if t.get("project_id") == project["id"] and not t.get("mission_id") and not t.get("archived_at")][:10]
             decisions = [{"title": d["title"], "content": _clip(d["content"], 400)} for d in self.all("decision")
                          if d["status"] == "Active" and d.get("project_id") in (None, project["id"])][:15]
             todos = [{"title": t["title"], "planned_date": t.get("planned_date")} for t in self._open_todos() if t.get("project_id") == project["id"]][:15]
@@ -395,7 +414,7 @@ class AssistantMixin:
         return context
 
     def tool_list_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
-        tasks = [t for t in self.all("task") if not t.get("archived_at")
+        tasks = [t for t in self.all("task") if not t.get("mission_id") and not t.get("archived_at")
                  and (not args.get("project_id") or t.get("project_id") == args["project_id"])
                  and (not args.get("status") or t["status"] == args["status"])]
         tasks.sort(key=lambda t: t["updated_at"], reverse=True)
@@ -440,7 +459,8 @@ class AssistantMixin:
         if not runtime.command_path(self._settings()):
             raise ValueError(f"本机未找到 {runtime.label}，请换一个可用的通道")
         task = self.create_task({"project_id": project["id"], "runtime": runtime.id, "title": args.get("title"),
-                                 "description": args.get("description"), "model": args.get("model") or "", "source": "Agent Suggestion"})
+                                 "description": args.get("description"), "model": args.get("model") or "",
+                                 "effort": args.get("effort"), "source": "Agent Suggestion"})
         task.update(created_by="assistant", assistant_reason=reason)
         self.put("task", task)
         try:

@@ -45,7 +45,7 @@ export function useLearningDraft(topicId, run, reload, materials) {
     if (materials) dispatch({ type: 'available-materials', ids: materials.map(item => item.id) })
   }, [materials])
 
-  async function send() {
+  async function send(choice) {
     if (!draft.text.trim() || pending.current) return false
     pending.current = true
     const requestId = draft.requestId || crypto.randomUUID()
@@ -53,6 +53,7 @@ export function useLearningDraft(topicId, run, reload, materials) {
     let saved = false
     try {
       saved = !!await run('send_learning_message', {
+        ...choice,
         id: topicId,
         text: draft.text,
         material_ids: draft.materialIds,
@@ -69,6 +70,7 @@ export function useLearningDraft(topicId, run, reload, materials) {
   return {
     ...draft,
     send,
+    choose: choice => dispatch({ type: 'choice', choice }),
     setText: text => dispatch({ type: 'text', text }),
     selectMaterial: (id, selected) => dispatch({ type: 'material', id, selected }),
   }

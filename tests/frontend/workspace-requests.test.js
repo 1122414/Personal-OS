@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWorkspaceRequests } from '../../src/workspaceRequests.js'
+import { action, loadState } from '../../src/api.js'
+
+test('workbench reads and write receipts both skip external report scans', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.headers['X-Personal-OS-Reports']])
+    return { ok: true, json: async () => ({}) }
+  })
+  await loadState()
+  await action('create_mission', { standalone: true })
+  assert.deepEqual(calls, [['/api/state', 'defer'], ['/api/action/create_mission', 'defer']])
+})
 
 function deferred() {
   let resolve, reject

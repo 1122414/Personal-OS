@@ -10,6 +10,9 @@ directory and the temp directory.
 
 from __future__ import annotations
 
+from copy import copy
+import base64
+import hashlib
 import json
 import os
 import re
@@ -24,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from . import attachments, kimi_inputs
+
 RUN_TIMEOUT = 3600
 STDOUT_LIMIT = 2_000_000
 ERROR_LIMIT = 4000
@@ -32,34 +37,117 @@ OUTSIDE_LIMIT = 50
 TRANSCRIPT_ENTRIES = 300
 TRANSCRIPT_TEXT = 20000
 MODEL_CACHE_SECONDS = 600
-_model_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_model_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+CLI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORTS = ("none", "minimal", *CLI_EFFORTS, "ultra", "persistent")
 
 
 def model_name(value: Any) -> str:
     """Empty means the CLI's own default; anything else goes to the model flag as one argument."""
-    value = str(value or "").strip()
-    if value and (len(value) > 100 or not re.fullmatch(r"[A-Za-z0-9][\w.:/@\[\]+-]*", value)):
+    if value is not None and not isinstance(value, str):
+        raise ValueError("模型名称无效")
+    value = (value or "").strip()
+    if value and (len(value) > 100 or not re.fullmatch(
+            r"[A-Za-z0-9][\w.:/@+-]*(?:\[[\w.-]+(?:=[\w.-]+(?:,[\w.-]+=[\w.-]+)*)?\])?", value)):
         raise ValueError("模型名称无效")
     return value
 
 
-def discover_models(runtime: "Runtime", executable: str) -> dict[str, Any]:
+def effort_options(values):
+    if not isinstance(values, list):
+        return []
+    names = [v.get("effort") if isinstance(v, dict) else v for v in values]
+    return [name for name in EFFORTS if name in names]
+
+
+def model_choice(runtime: "Runtime", model=None, effort=None) -> dict[str, str]:
+    """Validate before saving or launching. Explicit per-model effort pins its model too."""
+    model = model_name(model)
+    if model and not runtime.model_flag:
+        raise ValueError("此通道只支持默认模型")
+    if effort is None or effort == "":
+        return {"model": model}
+    levels = runtime.efforts
+    if runtime.local_catalog:
+        catalog = discover_models(runtime, "")
+        model = model or model_name(catalog.get("default"))
+        levels = next((m["efforts"] for m in catalog["models"] if m["id"] == model), ())
+    if runtime.id == "cursor" and (not model or re.search(r"[\[,](?:reasoning_)?effort=", model)):
+        raise ValueError("请为 Cursor 选择具体模型，避免重复指定思考强度")
+    if not isinstance(effort, str) or effort not in levels:
+        raise ValueError(f"{runtime.label} 的所选模型不支持该思考强度，请重新选择")
+    return {"model": model, "effort": effort}
+
+
+def can_resume(runtime: "Runtime", last, choice):
+    """An omitted override on resume can reapply the previous session's explicit choice."""
+    return (runtime.resumable and last and last.get("runtime") == runtime.id
+            and (last.get("model") or "") == (choice.get("model") or "")
+            and (not last.get("effort") or bool(choice.get("effort"))))
+
+
+def discover_models(runtime: "Runtime", executable: str, *, refresh: bool = False) -> dict[str, Any]:
     """Models the CLI offers, cached for a while because some CLIs have to be asked."""
-    key, now = (runtime.id, executable), time.monotonic()
-    cached = _model_cache.get(key)
+    key, now = (runtime.id, executable, command_stamp(executable)), time.monotonic()
+    # The file-backed lists can change between two dispatches, including on a profile switch.
+    cached = None if (runtime.local_catalog or refresh) else _model_cache.get(key)
     if cached and now - cached[0] < MODEL_CACHE_SECONDS:
         return cached[1]
     try:
         found = runtime.models(executable)
     except (OSError, ValueError, subprocess.TimeoutExpired, tomllib.TOMLDecodeError):
         found = {"models": [], "default": ""}
-    _model_cache[key] = (now, found)
+    models = []
+    for row in found.get("models", []):
+        try:
+            name = model_name(row["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if name:
+            label = row.get("label")
+            models.append({**row, "id": name, "label": label[:120] if isinstance(label, str) else name})
+    try:
+        default = model_name(found.get("default"))
+    except ValueError:
+        default = ""
+    login_needed = found.get("issue") == "login"
+    found = {"models": models, "default": default, "efforts": list(runtime.efforts)}
+    if login_needed:
+        found["issue"] = "login"
+    if not runtime.local_catalog:
+        if models:
+            _model_cache[key] = (now, found)
+        elif refresh:
+            _model_cache.pop(key, None)
     return found
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI.sub("", text or "")
 
 
 def _cli_output(*command: str) -> str:
     done = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     return done.stdout + done.stderr
+
+
+def opus_mismatch(requested, reported):
+    """Fail closed on an explicit contradictory model receipt. Absence is not confirmation."""
+    if not reported or "opus" not in requested.lower():
+        return False
+    requested = requested.lower().split("[", 1)[0]
+    reported = reported.lower().split("[", 1)[0]
+    if "opus" not in reported:
+        return True
+
+    def version(name):
+        found = re.search(r"(?<!\d)(\d+)[._-](\d+)(?!\d)", name)
+        return found.groups() if found else None
+
+    return bool(version(requested) and version(requested) != version(reported))
 
 
 def resolve_command(value: str) -> str | None:
@@ -71,6 +159,17 @@ def resolve_command(value: str) -> str | None:
         path = Path(value).expanduser()
         return str(path) if path.is_file() and os.access(path, os.X_OK) else None
     return shutil.which(value)
+
+
+def command_stamp(executable):
+    if not executable:
+        return ""
+    try:
+        path = Path(executable).resolve()
+        info = path.stat()
+    except OSError:
+        return ""
+    return hashlib.sha256(f"{path}:{info.st_size}:{info.st_mtime_ns}".encode()).hexdigest()[:24]
 
 
 def stop_process(process: Any, sig: int = signal.SIGTERM) -> None:
@@ -89,6 +188,8 @@ class Outcome:
     outside_writes: list[str] | None = None
     detached: bool = False
     transcript: list[dict[str, str]] | None = None
+    incomplete: bool = False
+    reported_model: str = ""
 
 
 def _sandbox_string(path: str) -> str:
@@ -99,13 +200,12 @@ def _regex_literal(text: str) -> str:
     return re.sub(r"([.^$*+?()[\]{}|\\])", r"\\\1", text)
 
 
-def sandbox_profile(workspace: Path, state_paths: list[str]) -> str:
+def sandbox_profile(workspace: Path, state_paths: list[str], temporary: Path | None = None) -> str:
     """Deny every file write except the workspace, the agent's own state and temp files."""
     home = str(Path.home().resolve())
-    allowed = [f"(subpath {_sandbox_string(str(workspace.resolve()))})",
-               f"(subpath {_sandbox_string(str(Path(tempfile.gettempdir()).resolve()))})",
-               f"(subpath {_sandbox_string(str(Path('/tmp').resolve()))})",
-               '(regex #"^/dev/")']
+    scratch = [temporary] if temporary else [Path(tempfile.gettempdir()), Path("/tmp")]
+    allowed = [f"(subpath {_sandbox_string(str(path.resolve()))})" for path in [workspace, *scratch]]
+    allowed.append('(regex #"^/dev/")')
     allowed += [f'(regex #"^{_regex_literal(home + "/" + prefix)}")' for prefix in state_paths]
     return f"(version 1)(allow default)(deny file-write*)(allow file-write* {' '.join(allowed)})"
 
@@ -151,6 +251,17 @@ def _tool_line(name: str, arguments: dict[str, Any], state: dict[str, Any]) -> s
     return _brief(f"{name} {detail}".strip())
 
 
+_LOGIN_FAILURE = re.compile(
+    r"authorization grant is invalid|invalid[_ ]grant|please (?:sign|log) in|not (?:logged|signed) in|"
+    r"refresh token (?:is )?(?:invalid|expired)|session has expired|authentication required|"
+    r"authentication token|(?:token|authentication).{0,100}?(?:agent |cursor-agent )?login|"
+    r"invalid authentication credentials|(?:登录|登陆)(?:失效|已过期|状态已失效)|请重新登录", re.I)
+
+
+def login_failure(error):
+    return bool(error and _LOGIN_FAILURE.search(error))
+
+
 class Runtime:
     id = ""
     label = ""
@@ -158,9 +269,18 @@ class Runtime:
     state_paths: list[str] | None = None
     prompt_in_argv = False
     remote = False
+    managed = False
     resumable = False
     model_flag = ""
     model_position = 1
+    local_catalog = False
+    efforts = ()
+
+    def for_mission(self):
+        # A shared registry instance can serve a manual task while a mission is running.
+        instance = copy(self)
+        instance.managed = True
+        return instance
 
     @property
     def setting(self) -> str:
@@ -181,9 +301,14 @@ class Runtime:
         return []
 
     def turn_command(self, executable: str, workspace: Path, output: Path, prompt: str,
-                     session: str = "", model: str = "", keep_session: bool = False) -> list[str]:
+                     session: str = "", model: str = "", keep_session: bool = False, effort: str = "") -> list[str]:
         """The whole command line for one turn; ``keep_session`` asks agents that can to save it for a later resume."""
         command = self.command(executable, workspace, output, prompt) + (self.resume_args(session) if session else [])
+        if effort and self.id == "cursor":
+            setting = f"effort={effort}]"
+            model = model[:-1] + "," + setting if model.endswith("]") else model + "[" + setting
+        elif effort and self.efforts:
+            command[1:1] = ["--effort", effort]
         if model and self.model_flag:
             command[self.model_position:self.model_position] = [self.model_flag, model]
         return command
@@ -200,8 +325,9 @@ class Runtime:
             on_log: Callable[[str], None], settings: dict[str, Any], external_id: str = "", rerun: bool = False,
             on_external_id: Callable[[str], None] = lambda _: None, session: str = "",
             on_transcript: Callable[[list[dict[str, str]]], None] = lambda _: None, model: str = "",
-            keep_session: bool = False) -> Outcome:
-        return execute(self, executable, prompt, workspace, on_start, on_log, session, on_transcript, model, keep_session)
+            keep_session: bool = False, effort: str = "", files=()) -> Outcome:
+        return execute(self, executable, prompt, workspace, on_start, on_log, session, on_transcript, model, keep_session, effort,
+                       files=files)
 
     def progress(self, line: str, state: dict[str, Any]) -> str | None:
         """Turn one stdout line into a log line; may record result/error/external_id in state."""
@@ -211,11 +337,19 @@ class Runtime:
         return state.get("result") or stdout
 
 
-class CodexRuntime(Runtime):
+class StructuredRuntime(Runtime):
+    """Startup events and diagnostic text do not constitute an answer."""
+
+    def result(self, state, stdout, output):
+        return state.get("result") or ""
+
+
+class CodexRuntime(StructuredRuntime):
     """codex exec --json: one event per line. Agent tasks keep the session so the next turn can ``exec resume`` it;
     resume has no -s/-C, so the sandbox goes in as config and the working directory is the process cwd."""
     id, label, binary = "codex", "Codex", "codex"
     model_flag, model_position = "-m", 2
+    local_catalog = True
     resumable = True
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
@@ -223,8 +357,10 @@ class CodexRuntime(Runtime):
                 "-C", str(workspace), "--json", "-o", str(output), "-"]
 
     def turn_command(self, executable: str, workspace: Path, output: Path, prompt: str,
-                     session: str = "", model: str = "", keep_session: bool = False) -> list[str]:
+                     session: str = "", model: str = "", keep_session: bool = False, effort: str = "") -> list[str]:
         models = ["-m", model] if model else []
+        if effort:
+            models += ["-c", f'model_reasoning_effort="{effort}"']
         if session:
             return [executable, "exec", "resume", *models, "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"',
                     "--json", "-o", str(output), session, "-"]
@@ -266,28 +402,53 @@ class CodexRuntime(Runtime):
     def models(self, executable: str) -> dict[str, Any]:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         cache = home / "models_cache.json"
-        listed = json.loads(cache.read_text(encoding="utf-8")).get("models", []) if cache.is_file() else []
+        data = json.loads(cache.read_text(encoding="utf-8")) if cache.is_file() else {}
+        listed = data.get("models") if isinstance(data, dict) else []
         config = home / "config.toml"
-        default = tomllib.loads(config.read_text(encoding="utf-8")).get("model", "") if config.is_file() else ""
-        return {"models": [{"id": m["slug"], "label": m.get("display_name") or m["slug"]} for m in listed
-                           if m.get("slug") and m.get("visibility") != "hide"], "default": default}
+        settings = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        models = []
+        for row in listed if isinstance(listed, list) else []:
+            if not isinstance(row, dict) or row.get("visibility") == "hide" or not isinstance(row.get("slug"), str):
+                continue
+            levels = effort_options(row.get("supported_reasoning_levels"))
+            entry = {"id": row["slug"], "label": row.get("display_name") or row["slug"], "efforts": levels}
+            if isinstance(row.get("input_modalities"), list):
+                entry["image_input"] = "image" in row["input_modalities"]
+            models.append(entry)
+        return {"models": models, "default": settings.get("model", "")}
 
 
-class KimiRuntime(Runtime):
+class KimiRuntime(StructuredRuntime):
     """kimi -p stream-json: one JSON message per line; the prompt must be an argument."""
     id, label, binary = "kimi", "Kimi", "kimi"
     state_paths = [".kimi-code/"]
     prompt_in_argv = True
     resumable = True
     model_flag = "-m"
+    local_catalog = True
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
         return [executable, "--output-format", "stream-json", "-p", prompt]
 
     def models(self, executable: str) -> dict[str, Any]:
-        config = Path.home() / ".kimi-code" / "config.toml"
+        config = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "config.toml"
         settings = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
-        return {"models": [{"id": name, "label": name} for name in settings.get("models") or {}], "default": settings.get("default_model", "")}
+        models = []
+        providers, entries = settings.get("providers"), settings.get("models")
+        if not isinstance(providers, dict):
+            providers = {}
+        for name, row in entries.items() if isinstance(entries, dict) else []:
+            if not isinstance(row, dict):
+                continue
+            # KIMI_MODEL_THINKING_EFFORT is only honored by the Kimi provider.
+            provider = providers.get(str(row.get("provider")))
+            is_kimi = isinstance(provider, dict) and provider.get("type") == "kimi"
+            levels = effort_options(row.get("support_efforts")) if is_kimi else []
+            entry = {"id": name, "label": name, "efforts": levels}
+            if isinstance(row.get("capabilities"), list):
+                entry["image_input"] = "image_in" in row["capabilities"]
+            models.append(entry)
+        return {"models": models, "default": settings.get("default_model", "")}
 
     def resume_args(self, session: str) -> list[str]:
         return ["-S", session]
@@ -301,8 +462,10 @@ class KimiRuntime(Runtime):
             return None
         if event.get("role") == "assistant":
             parts = []
-            if event.get("content"):
-                state["result"] = event["content"]
+            state["result"] = ""
+            if isinstance(event.get("content"), str) and event["content"].strip():
+                if not event.get("tool_calls"):
+                    state["result"] = event["content"]
                 say(state, event["content"])
                 parts.append(_brief(event["content"]))
             for call in event.get("tool_calls") or []:
@@ -315,12 +478,13 @@ class KimiRuntime(Runtime):
         return None
 
 
-class ClaudeRuntime(Runtime):
+class ClaudeRuntime(StructuredRuntime):
     """claude -p stream-json. Edits are auto-accepted and Bash is allowed; sandbox-exec keeps both inside the workspace."""
     id, label, binary = "claude", "Claude Code", "claude"
     state_paths = [".claude"]
     resumable = True
     model_flag = "--model"
+    efforts = CLI_EFFORTS
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
         return [executable, "-p", "--output-format", "stream-json", "--verbose",
@@ -361,11 +525,93 @@ class ClaudeRuntime(Runtime):
         return None
 
 
+class GlmRuntime(ClaudeRuntime):
+    """Only a separately configured GLM Coding Plan launcher using the Claude Code protocol."""
+    id, label, binary = "glm", "GLM", "GLM 专用启动器的绝对路径"
+    state_paths = [".claude-glm/"]
+
+    def command_path(self, settings):
+        value = settings.get(self.setting) or ""
+        dedicated = resolve_command(value) if value.startswith("/") else None
+        if not dedicated:
+            return None
+        standard = resolve_command(settings.get("claude_command") or "claude")
+        if standard and Path(standard).resolve() == Path(dedicated).resolve():
+            return None
+        return dedicated
+
+    def models(self, executable):
+        return {"models": [], "default": ""}
+
+
+class AntigravityRuntime(StructuredRuntime):
+    """Antigravity CLI print-mode contract. Never silently use a Gemini API key as a fallback."""
+    id, label, binary = "gemini", "Gemini · Antigravity", "agy"
+    state_paths = [".gemini/antigravity-cli/"]
+    resumable = True
+    model_flag = "--model"
+    efforts = CLI_EFFORTS
+    prompt_in_argv = True
+
+    def command(self, executable, workspace, output, prompt):
+        return [executable, "--sandbox", "--output-format", "json", "-p", prompt]
+
+    def models(self, executable):
+        raw = _strip_ansi(_cli_output(executable, "models"))
+        if login_failure(raw):
+            return {"models": [], "default": "", "issue": "login"}
+        models, seen, default = [], set(), ""
+        for line in raw.splitlines():
+            clean = line.replace("\u200b", "").strip()
+            if not clean:
+                continue
+            row = re.fullmatch(r"(?:[*•]\s+)?(\S+)\s+-\s+(.+)", clean)
+            if row and re.match(r"^(?:gemini|claude|gpt|gemma|deepseek|kimi|glm|qwen|grok)-", row[1], re.I):
+                mid, label = row[1], row[2].strip()
+                if mid not in seen:
+                    seen.add(mid)
+                    models.append({"id": mid, "label": label})
+                if "(default)" in label or "(current)" in label:
+                    default = mid
+                continue
+            for mid in re.findall(r"\b(?:gemini|claude|gpt|gemma|deepseek|kimi|glm|qwen|grok)-[\w.-]+", clean, re.I):
+                if mid not in seen:
+                    seen.add(mid)
+                    models.append({"id": mid, "label": mid})
+                if "(default)" in clean and not default:
+                    default = mid
+        return {"models": models, "default": default}
+
+    def resume_args(self, session):
+        return ["--conversation", session]
+
+    def progress(self, line, state):
+        event = _json(line)
+        if not event or not isinstance(event.get("status"), str):
+            return None
+        session = event.get("conversation_id")
+        if isinstance(session, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}", session):
+            state["external_id"] = session
+        response = event.get("response")
+        if event["status"] != "SUCCESS" or not isinstance(response, str) or not response.strip():
+            state["error"] = str(event.get("error") or "Antigravity 未返回有效结果")[:ERROR_LIMIT]
+            return "执行失败"
+        state["result"] = response
+        say(state, response)
+        return _brief(response)
+
+    def result(self, state, stdout, output):
+        if "result" not in state and "error" not in state:
+            state["error"] = "Antigravity 返回格式未识别，请检查 CLI 版本"
+        return state.get("result", "")
+
+
 class WorkBuddyRuntime(ClaudeRuntime):
     """CodeBuddy CLI bundled with WorkBuddy; same print-mode flags and stream-json as Claude Code."""
     id, label, binary = "workbuddy", "WorkBuddy", "codebuddy"
     bundled = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
-    state_paths = [".codebuddy"]
+    state_paths = [".codebuddy", ".workbuddy"]
+    efforts = ("minimal", *CLI_EFFORTS)
 
     def command_path(self, settings: dict[str, Any]) -> str | None:
         return resolve_command(settings.get(self.setting) or "") or resolve_command(self.bundled) or resolve_command(self.binary)
@@ -377,41 +623,95 @@ class WorkBuddyRuntime(ClaudeRuntime):
         app = next((parent for parent in path.parents if parent.suffix == ".app"), None)
         electron = app / "Contents" / "MacOS" / "Electron" if app else None
         if electron and electron.is_file() and os.access(electron, os.X_OK):
-            return ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", str(electron)]
+            dist = path.parent.parent / "dist"
+            lite = (dist / "codebuddy-lite-wb.mjs").is_file() and not (dist / "codebuddy.js").exists()
+            variant = ["CODEBUDDY_FORCE_LITE_WB_BUNDLE=1"] if lite else []
+            return ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", *variant, str(electron)]
         return []
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
         return [executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
 
+    def _local_models(self) -> dict[str, dict[str, Any]]:
+        """Read non-sensitive display metadata for WorkBuddy custom-local models; ignore keys and URLs."""
+        extra: dict[str, dict[str, Any]] = {}
+        roots = [Path(os.environ["WORKBUDDY_HOME"])] if os.environ.get("WORKBUDDY_HOME") else [Path.home() / ".workbuddy", Path.home() / ".codebuddy"]
+        for root in roots:
+            path = root / "models.json"
+            if not path.is_file():
+                continue
+            try:
+                rows = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(rows, dict):
+                rows = rows.get("models")
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
+                    continue
+                mid = row["id"].strip()
+                key = mid if mid.startswith("custom-local:") else f"custom-local:{mid}"
+                if key in extra:
+                    continue
+                entry: dict[str, Any] = {"id": key, "label": row.get("name") or row.get("displayName") or key}
+                reasoning = row.get("reasoning") if isinstance(row.get("reasoning"), dict) else {}
+                levels = [e for e in effort_options(reasoning.get("supportedEfforts")) if e in self.efforts]
+                if levels:
+                    entry["efforts"] = levels
+                if isinstance(row.get("supportsImages"), bool):
+                    entry["image_input"] = row["supportsImages"]
+                extra[key] = entry
+        return extra
+
     def models(self, executable: str) -> dict[str, Any]:
-        listed = re.search(r"Currently supported: \(([^)]*)\)", _cli_output(*self.launcher(executable), executable, "--help"))
+        raw = _strip_ansi(_cli_output(*self.launcher(executable), executable, "--help"))
+        listed = re.search(r"Currently supported: \(([^)]*)\)", raw)
         names = [name.strip() for name in listed.group(1).split(",") if name.strip()] if listed else []
-        return {"models": [{"id": name, "label": name} for name in names], "default": ""}
+        local = self._local_models()
+        models, seen = [], set()
+        for name in names:
+            if name in seen:
+                continue
+            seen.add(name)
+            models.append(local.get(name, {"id": name, "label": name}))
+        if not models:
+            for key, entry in local.items():
+                if key not in seen:
+                    seen.add(key)
+                    models.append(entry)
+        return {"models": models, "default": ""}
 
 
-class CursorRuntime(Runtime):
+class CursorRuntime(StructuredRuntime):
     """cursor-agent -p stream-json: one line per complete message. --force lets it run shell commands; sandbox-exec keeps writes inside the workspace."""
     id, label, binary = "cursor", "Cursor", "cursor-agent"
     state_paths = [".cursor/"]
     prompt_in_argv = True
     resumable = True
     model_flag = "--model"
+    efforts = CLI_EFFORTS
 
     def command(self, executable: str, workspace: Path, output: Path, prompt: str) -> list[str]:
-        return [executable, "-p", "--output-format", "stream-json", "--force", "--trust",
-                "--sandbox", "disabled", "--workspace", str(workspace), prompt]
+        flags = ["--sandbox", "enabled"] if self.managed else ["--force", "--trust", "--sandbox", "disabled"]
+        return [executable, "-p", "--output-format", "stream-json", *flags, "--workspace", str(workspace), prompt]
 
     def resume_args(self, session: str) -> list[str]:
         return ["--resume", session]
 
     def models(self, executable: str) -> dict[str, Any]:
         models, default = [], ""
-        for line in _cli_output(executable, "models").splitlines():
-            found = re.fullmatch(r"(\S+) - (.+)", line.replace("\u200b", "").strip())
+        raw = _strip_ansi(_cli_output(executable, "models"))
+        if login_failure(raw):
+            return {"models": [], "default": "", "issue": "login"}
+        for line in raw.splitlines():
+            clean = line.replace("\u200b", "").strip()
+            found = re.fullmatch(r"(?:[*•]\s+)?(\S+)\s+-\s+(.+)", clean)
             if found:
                 models.append({"id": found[1], "label": found[2].strip()})
-                if "(default)" in found[2]:
+                if "(default)" in found[2] or "(current)" in found[2]:
                     default = found[1]
         return {"models": models, "default": default}
 
@@ -423,7 +723,10 @@ class CursorRuntime(Runtime):
         if event.get("session_id"):
             state["external_id"] = event["session_id"]
         if kind == "system" and subtype == "init":
-            return f"已启动 · {event.get('model') or '默认模型'}"
+            label = event.get("model")
+            if isinstance(label, str) and len(label) <= 120 and label.isprintable():
+                state["reported_model"] = label
+            return f"已启动 · {state.get('reported_model') or '默认模型'}"
         if kind == "assistant":
             parts = []
             for item in (event.get("message") or {}).get("content") or []:
@@ -580,27 +883,58 @@ def _json(text: str) -> Any:
     return value if isinstance(value, dict) else None
 
 
-RUNTIMES: dict[str, Runtime] = {runtime.id: runtime for runtime in (CodexRuntime(), KimiRuntime(), ClaudeRuntime(), CursorRuntime(), WorkBuddyRuntime(), MulticaRuntime())}
+RUNTIMES: dict[str, Runtime] = {runtime.id: runtime for runtime in (CodexRuntime(), KimiRuntime(), AntigravityRuntime(), GlmRuntime(), CursorRuntime(), WorkBuddyRuntime(), ClaudeRuntime(), MulticaRuntime())}
 
 
 def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             on_start: Callable[[Any], None], on_log: Callable[[str], None], session: str = "",
             on_transcript: Callable[[list[dict[str, str]]], None] = lambda _: None, model: str = "",
-            keep_session: bool = False) -> Outcome:
+            keep_session: bool = False, effort: str = "", *, files=()) -> Outcome:
     """Run one agent turn to completion, streaming log lines; never raises for agent failures."""
     workspace = workspace.resolve()
     state: dict[str, Any] = {"workspace": workspace}
     with tempfile.TemporaryDirectory(prefix="personal-os-run-") as temp:
         output = Path(temp) / "result.txt"
-        command = runtime.launcher(executable) + runtime.turn_command(executable, workspace, output, prompt, session, model, keep_session)
+        flags = {}
+        if effort:
+            choice = model_choice(runtime, model, effort)
+            model = choice["model"]
+            flags["effort"] = effort
+        prompt = attachments.with_context(prompt, files)
+        images = [f for f in files if f.meta["mime"].startswith("image/")]
+        acp = bool(files) and runtime.id == "kimi"
+        stdin = "" if runtime.prompt_in_argv else prompt
+        if acp:
+            command = [executable, "acp"]
+        else:
+            command = runtime.launcher(executable) + runtime.turn_command(
+                executable, workspace, output, prompt, session, model, keep_session, **flags)
+        if images and runtime.id == "codex":
+            pos = 3 if session else 2
+            command[pos:pos] = ["--image=" + str(path) for path in attachments.write_images(Path(temp), images)]
+        elif images and runtime.id in ("claude", "glm"):
+            command += ["--input-format", "stream-json"]
+            content = [{"type": "text", "text": prompt}]
+            content.extend({"type": "image", "source": {"type": "base64", "media_type": f.meta["mime"],
+                            "data": base64.b64encode(f.body).decode("ascii")}} for f in images)
+            stdin = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+        elif files and runtime.id not in attachments.IMAGE_ROUTES:
+            return Outcome(False, error="当前通道暂不支持附件")
+        options = {}
         if runtime.sandboxed:
             if not Path(SANDBOX_EXEC).is_file():
                 return Outcome(False, error=f"本机缺少 sandbox-exec，无法把 {runtime.label} 限制在工作目录内，已拒绝执行")
-            command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or []), *command]
+            scratch = Path(temp) if runtime.managed else None
+            if scratch:
+                options["env"] = {**os.environ, "TMPDIR": str(scratch) + "/"}
+            command = [SANDBOX_EXEC, "-p", sandbox_profile(workspace, runtime.state_paths or [], scratch), *command]
+        options.setdefault("env", os.environ.copy())["PERSONAL_OS_CHILD"] = "1"
+        if runtime.id == "kimi" and effort:
+            options.setdefault("env", os.environ.copy())["KIMI_MODEL_THINKING_EFFORT"] = effort
         try:
             process = subprocess.Popen(command, cwd=str(workspace),
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       text=True, start_new_session=True)
+                                       text=True, start_new_session=True, **options)
         except OSError as exc:
             return Outcome(False, error=str(exc))
         on_start(process)
@@ -616,7 +950,7 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
             for line in process.stderr:
                 errors.append(line)
                 del errors[:-200]
-                if line.strip():
+                if line.strip() and not files:
                     on_log(line.strip())
 
         timer = threading.Timer(RUN_TIMEOUT, expire)
@@ -624,10 +958,24 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
         timer.start()
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
+        if acp:
+            try:
+                key, result = kimi_inputs.prompt_turn(process, workspace, prompt, files, session, model, effort)
+                say(state, result)
+                on_transcript(state["transcript"])
+                return Outcome(True, result=result, external_id=key, transcript=state["transcript"])
+            except (ValueError, KeyError, AttributeError, TypeError, OSError, RuntimeError):
+                error = "Kimi 处理附件超时" if timed_out.is_set() else "Kimi 未能处理附件，请检查模型能力和 ACP 客户端"
+                return Outcome(False, error=error, incomplete=True)
+            finally:
+                timer.cancel()
+                reader.join(5)
+                process.stdout.close()
+                process.stderr.close()
         lines, size = [], 0
         try:
             try:
-                process.stdin.write("" if runtime.prompt_in_argv else prompt)
+                process.stdin.write(stdin)
                 process.stdin.close()
             except OSError:
                 pass
@@ -648,10 +996,18 @@ def execute(runtime: Runtime, executable: str, prompt: str, workspace: Path,
         for stream in (process.stdout, process.stderr):
             getattr(stream, "close", lambda: None)()
         extra = {"external_id": str(state.get("external_id") or ""), "outside_writes": state.get("outside_writes"), "transcript": state.get("transcript")}
+        if runtime.id == "cursor" and state.get("reported_model"):
+            extra["reported_model"] = state["reported_model"]
+            if opus_mismatch(model, state["reported_model"]):
+                return Outcome(False, error="Cursor 回报的模型与指定 Opus 不符，未采用结果", **extra)
         if timed_out.is_set():
             return Outcome(False, error=f"{runtime.label} 执行超时", **extra)
         result = runtime.result(state, "".join(lines), output)
         if process.returncode == 0 and not state.get("error"):
+            if isinstance(runtime, StructuredRuntime) and (not isinstance(result, str) or not result.strip()):
+                return Outcome(False, error=f"{runtime.label} 结束但未收到有效回复，请核对执行记录", incomplete=True, **extra)
             return Outcome(True, result=result, **extra)
         error = state.get("error") or "".join(errors)[-ERROR_LIMIT:].strip() or f"{runtime.label} 执行失败"
+        if files:
+            error = f"{runtime.label} 未能处理附件，请核对模型和文件格式"
         return Outcome(False, result=result, error=error[-ERROR_LIMIT:], **extra)

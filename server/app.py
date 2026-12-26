@@ -3,23 +3,35 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import mimetypes
 import os
+import re
+import secrets
 import signal
+import sys
 import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import mcp
+from . import attachments, mcp
 from .assistant import TOOLS
+from .command_bridge import CommandBridge
+from .partner_bridge import PartnerBridge
+from .common import isolated_workspace
+from .partners import PARTNER_ACTIONS
+from .missions import MISSION_ACTIONS
+from .work_review import REVIEW_ACTIONS
 from .store import Store, local_day, stamp
-from .reports import read_report
+from .reports import read_report, report_index
 from .workspace import MAX_ATTACHMENT_BYTES
 
 
@@ -59,8 +71,32 @@ def migrate_legacy_database(source: Path, target: Path) -> bool:
     return True
 
 
-def make_handler(store: Store, static_root: Path):
+@contextmanager
+def database_owner(path: Path):
+    """One desktop or web server per database, including while recovering interrupted work."""
+    if path.expanduser().is_symlink():
+        raise RuntimeError("数据库路径不能是符号链接")
+    database = path.expanduser().resolve()
+    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = database.with_name(database.name + ".lock")
+    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("这个工作空间已在运行，请回到原窗口") from None
+        yield database
+    finally:
+        os.close(descriptor)
+
+
+def make_handler(store: Store, static_root: Path, *, desktop_session: str = ""):
+    report_scan = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
+        def _snapshot(self):
+            return store.state(include_reports=self.headers.get("X-Personal-OS-Reports") != "defer")
+
         def _local_request(self, mutation: bool = False) -> bool:
             if not is_local_origin("http://" + self.headers.get("Host", "")):
                 return False
@@ -71,6 +107,26 @@ def make_handler(store: Store, static_root: Path):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
                     return False
             return True
+
+        def _desktop_access(self, *, bootstrap=False) -> bool:
+            # WKWebView bootstraps once over an inherited pipe and keeps its cookie in memory.
+            # The browser build retains its existing local-only contract.
+            if not desktop_session:
+                return True
+            value = self.headers.get("X-Personal-OS-Session", "") if bootstrap else ""
+            if not value:
+                try:
+                    jar = SimpleCookie(self.headers.get("Cookie", ""))
+                    value = jar["pos_desk"].value if "pos_desk" in jar else ""
+                except CookieError:
+                    return False
+            return value.isascii() and secrets.compare_digest(value, desktop_session)
+
+        def _owner_request(self) -> bool:
+            # No cross-origin embedding or browser calls from a separate local website.
+            origin = self.headers.get("Origin")
+            return (self.headers.get("Sec-Fetch-Site") in (None, "none", "same-origin")
+                    and (not origin or origin == "http://" + self.headers.get("Host", "")))
 
         def _json(self, status: int, value: object) -> None:
             body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -86,8 +142,84 @@ def make_handler(store: Store, static_root: Path):
                 self._json(403, {"error": "仅允许本机访问"})
                 return
             route = urlparse(self.path).path
+            if not self._desktop_access(bootstrap=route == "/"):
+                self._json(403, {"error": "请从对应的桌面窗口访问"})
+                return
             if route == "/api/state":
-                self._json(200, store.state())
+                self._json(200, self._snapshot())
+                return
+            if route == "/api/report_index":
+                if not report_scan.acquire(blocking=False):
+                    self._json(409, {"error": "正在等待日报目录响应，请稍后刷新"})
+                    return
+                try:
+                    result = report_index(store.get("settings", "settings"))
+                except OSError:
+                    self._json(400, {"error": "无法读取日报目录，请检查目录和读取权限"})
+                    return
+                finally:
+                    report_scan.release()
+                self._json(200, result)
+                return
+            if route.startswith("/api/input_file/"):
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台查看附件"})
+                    return
+                try:
+                    mime, body = attachments.original(store, route.removeprefix("/api/input_file/"))
+                except ValueError:
+                    self._json(404, {"error": "附件不存在"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if route == "/api/mission_preview":
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台访问成果"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    mime, body = store.mission_preview(query.get("id", [""])[0], query.get("name", [""])[0],
+                                                       query.get("proof") == ["1"])
+                except (ValueError, OSError, RuntimeError):
+                    self._json(404, {"error": "无法预览。请核对副本、文件类型和证据版本"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if route.startswith("/api/partners/"):
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台访问私聊"})
+                    return
+                try:
+                    self._json(200, store.partner_view(route.removeprefix("/api/partners/")))
+                except ValueError as exc:
+                    self._json(404, {"error": str(exc)})
+                return
+            if route == "/api/sources":
+                if not self._owner_request():
+                    self._json(403, {"error": "仅限本机工作台读取资料"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    page = store.source_page(query.get("scope", ["notes"])[0],
+                                             query.get("channel", [""])[0], int(query.get("page", ["0"])[0]))
+                except ValueError:
+                    self._json(400, {"error": "资料范围无效"})
+                    return
+                self._json(200, page)
                 return
             if route == "/api/assistant":
                 self._json(200, store.assistant_view())
@@ -105,7 +237,11 @@ def make_handler(store: Store, static_root: Path):
                     self._json(404, {"error": str(exc)})
                 return
             if route == "/api/agent_runs/running":
-                self._json(200, {"agent_runs": store.running_agent_runs()})
+                with store.lock:
+                    result = {"agent_runs": store.running_agent_runs()}
+                    if store.partner_bridge:
+                        result["partner_activity"] = store.partner_bridge.view().get("activity")
+                self._json(200, result)
                 return
             if route == "/api/health":
                 self._json(200, {"status": "ok"})
@@ -133,7 +269,9 @@ def make_handler(store: Store, static_root: Path):
                 return
             if route == "/api/agent_models":
                 try:
-                    self._json(200, store.agent_models(parse_qs(urlparse(self.path).query).get("runtime", [""])[0]))
+                    query = parse_qs(urlparse(self.path).query)
+                    refresh = query.get("refresh", [""])[0] in ("1", "true")
+                    self._json(200, store.agent_models(query.get("runtime", [""])[0], refresh=refresh))
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                 return
@@ -159,6 +297,11 @@ def make_handler(store: Store, static_root: Path):
                 return
             body = target.read_bytes()
             self.send_response(200)
+            if desktop_session and route == "/":
+                self.send_header("Set-Cookie", "pos_desk=" + desktop_session + "; Path=/; HttpOnly; SameSite=Strict")
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
             self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -170,22 +313,39 @@ def make_handler(store: Store, static_root: Path):
                 return
             route = urlparse(self.path).path
             if route == "/mcp":
+                if isolated_workspace():
+                    self._json(403, {"error": "隔离测试目录未启用助手的 MCP 入口"})
+                    return
                 self._mcp()
+                return
+            if not self._desktop_access():
+                self._json(403, {"error": "请从对应的桌面窗口操作"})
                 return
             if not route.startswith("/api/action/"):
                 self._json(404, {"error": "未找到接口"})
                 return
+            action = route.removeprefix("/api/action/")
+            if action in (*MISSION_ACTIONS, *PARTNER_ACTIONS, *REVIEW_ACTIONS, "save_desk_view", "configure_commands", "configure_native", "check_agent_login", "send_agent_message") and not self._owner_request():
+                self._json(403, {"error": "仅限本机工作台操作"})
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 limit = MAX_ATTACHMENT_BYTES * 4 // 3 + 10000 if route == "/api/action/add_material" else MAX_BODY_BYTES
+                if action in attachments.FILE_ACTIONS:
+                    limit += attachments.MAX_BYTES * 4 // 3
                 if length < 0 or length > limit:
                     raise ValueError("请求内容过大")
                 data = json.loads(self.rfile.read(length))
-                result = store.action(route.removeprefix("/api/action/"), data)
+                if not isinstance(data, dict):
+                    raise ValueError("操作参数必须是一个对象")
+                if length > MAX_BODY_BYTES and action in attachments.FILE_ACTIONS:
+                    if len(json.dumps({k: v for k, v in data.items() if k != "attachments"})) > MAX_BODY_BYTES:
+                        raise ValueError("消息内容过大")
+                result = store.action(action, data)
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            self._json(200, {"result": result, "state": store.state()})
+            self._json(200, {"result": result, "state": self._snapshot()})
 
         def _mcp(self) -> None:
             try:
@@ -276,21 +436,55 @@ def main() -> None:
     parser.add_argument("--db", default=os.environ.get("PERSONAL_OS_DB", str(ROOT / "data" / "personal-os.sqlite3")))
     parser.add_argument("--ready-file", default="")
     parser.add_argument("--migrate-from", default="")
+    parser.add_argument("--desktop-session", action="store_true", help="Read a one-time WebView secret from stdin")
     args = parser.parse_args()
-    if args.migrate_from:
-        migrate_legacy_database(Path(args.migrate_from), Path(args.db))
-    store = Store(args.db)
-    reports_root = os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
+    session = sys.stdin.readline(100).strip() if args.desktop_session else ""
+    if args.desktop_session and not re.fullmatch(r"[0-9a-fA-F-]{72}", session):
+        parser.error("缺少桌面会话信息")
+    try:
+        with database_owner(Path(args.db)) as database:
+            serve(args, database, session)
+    except RuntimeError as exc:
+        parser.error(str(exc))
+
+
+class WorkspaceServer(ThreadingHTTPServer):
+    """Use the service's existing poll loop. Do not wake a sleeping Mac or start external clients."""
+    next_observation = 0.0
+
+    def service_actions(self):
+        super().service_actions()
+        if time.monotonic() < self.next_observation:
+            return
+        self.next_observation = time.monotonic() + 15 * 60
+        try:
+            self.store.action("review_locally", {})
+        except (ValueError, TypeError, OSError, sqlite3.Error):
+            print("离线回顾未能读取本机清单，保留上次记录", flush=True)
+
+
+def serve(args, database: Path, session: str) -> None:
+    isolated = isolated_workspace()
+    if isolated and database.exists() and database.stat().st_nlink != 1:
+        raise RuntimeError("测试数据库不能与其他文件共享内容")
+    if args.migrate_from and not isolated:
+        migrate_legacy_database(Path(args.migrate_from), database)
+    store = Store(database)
+    if session:
+        store.command_bridge = CommandBridge(store)
+        store.partner_bridge = PartnerBridge(store)
+    reports_root = "" if isolated else os.environ.get("PERSONAL_OS_REPORTS_ROOT", "")
     if reports_root and not store.get("settings", "settings").get("reports_root"):
         store.action("save_settings", {"reports_root": reports_root})
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist"))
+    server = WorkspaceServer(("127.0.0.1", args.port), make_handler(store, ROOT / "dist", desktop_session=session))
+    server.store = store
     port = server.server_address[1]
     store.mcp_url = f"http://127.0.0.1:{port}/mcp"
     ready_file = Path(args.ready_file) if args.ready_file else None
     if ready_file:
         ready_file.write_text(str(port), encoding="ascii")
     stop = threading.Event()
-    if os.environ.get("PERSONAL_OS_DISABLE_AUTOMATION") != "1":
+    if not isolated and os.environ.get("PERSONAL_OS_DISABLE_AUTOMATION") != "1":
         worker = threading.Thread(target=daily_automation, args=(store, stop), daemon=True)
         worker.start()
         threading.Thread(target=workspace_automation, args=(store, stop), daemon=True).start()

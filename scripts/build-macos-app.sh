@@ -4,6 +4,11 @@ set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
 
+# Old build commands must not silently overwrite the installed application.
+if [ "${PERSONAL_OS_PREVIEW:-0}" = 1 ]; then
+  echo 'Preview 已合入 Personal OS。请使用正式构建，测试时运行 scripts/check-macos-app.swift。' >&2
+  exit 2
+fi
 python_path=$(python3 -c 'import sys; assert sys.version_info >= (3, 12); print(sys.executable)')
 legacy_database="$project_root/data/personal-os.sqlite3"
 app="$project_root/build/Personal OS.app"
@@ -29,6 +34,12 @@ swiftc -parse-as-library -swift-version 5 -O \
   -sdk "$sdk" -framework PDFKit \
   desktop/ExtractPDF.swift -o "$project_root/build/PersonalOSPDF"
 cp "$project_root/build/PersonalOSPDF" "$app/Contents/Resources/runtime/server/PersonalOSPDF"
+
+swiftc -parse-as-library -swift-version 5 -O \
+  -module-cache-path "$project_root/build/swift-module-cache" \
+  -sdk "$sdk" -framework AppKit -framework WebKit \
+  desktop/WebCheck.swift -o "$project_root/build/PersonalOSWebCheck"
+cp "$project_root/build/PersonalOSWebCheck" "$app/Contents/Resources/runtime/server/PersonalOSWebCheck"
 
 swiftc -parse-as-library -swift-version 5 -O \
   -module-cache-path "$project_root/build/swift-module-cache" \

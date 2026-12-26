@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>晴砚居 · 三天世界</title>
+<style>
+:root{color-scheme:light dark;--paper:#fbfaf5;--ink:#243333;--sea:#13605e;--warm:#994f27;--muted:#616a66;--line:#d4d8cc;--serif:'Songti SC','STSong',serif}
+@media(prefers-color-scheme:dark){:root{--paper:#192323;--ink:#e4e7da;--sea:#86c8c0;--warm:#f5b581;--muted:#a7b7b4;--line:#3b4c48}}
+*{box-sizing:border-box}
+body{margin:0;padding:0 clamp(18px,4vw,60px) 28px;background:var(--paper);color:var(--ink);font:15px/1.7 -apple-system,'PingFang SC',sans-serif}
+main{max-width:1360px;margin:auto}
+header,nav,.hosts,.prompts,.send{display:flex;align-items:center;gap:20px}
+header{padding:23px 0;justify-content:space-between;border-bottom:1px solid var(--line);margin-bottom:clamp(26px,5vh,62px)}
+h1{font:700 25px/1.2 var(--serif);letter-spacing:.08em;margin:0}
+h1 small{font:13px/1 -apple-system,'PingFang SC',sans-serif;color:var(--muted);letter-spacing:.1em;margin-left:15px}
+button,input{appearance:none;border:none;padding:0;background:none;font:inherit;color:inherit}
+button{cursor:pointer;min-height:34px}
+button:hover,.prompts button:hover{text-decoration:underline;text-underline-offset:5px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--sea);outline-offset:3px}
+[aria-pressed=true]{color:var(--sea);border-bottom:2px solid currentColor;font-weight:600}
+section{display:grid;grid-template-columns:1.44fr 1fr;gap:clamp(32px,5vw,94px);align-items:center}
+figure{margin:0;min-width:0}
+figure img{display:block;width:100%;aspect-ratio:1.34;object-fit:cover;border-radius:3px}
+body:not(.inside) .Lounge,.inside .Guest{display:none}
+figcaption{color:var(--muted);margin-top:13px;font:15px/1.7 var(--serif);letter-spacing:.025em}
+figure:not(:has(img)){align-self:stretch;display:flex;align-items:center;max-width:27em}
+figure:not(:has(img)) figcaption{font-size:clamp(31px,4.5vw,65px);line-height:1.55;color:var(--sea)}
+article{min-width:0}
+.hosts button{display:flex;align-items:baseline;gap:9px;font:700 26px/1.6 var(--serif)}
+.hosts button small{font:13px/1.1 -apple-system,'PingFang SC',sans-serif;letter-spacing:.12em}
+#answer{margin:21px 0;min-height:5.4em;font:clamp(20px,1.68vw,28px)/1.8 var(--serif)}
+.prompts{flex-wrap:wrap;gap:0 22px;color:var(--warm);font-size:14px}
+.send{border-bottom:1px solid var(--line);margin:24px 0 14px;gap:6px;padding-bottom:6px}
+.send input{flex:1;min-width:0;width:100%;font-size:16px}
+.send button{font-weight:600;color:var(--sea);padding:0 3px}
+article>small{color:var(--muted);font-size:12px}
+@media(max-width:830px){
+ body{padding-inline:20px}section{grid-template-columns:1fr;gap:20px}header{margin-bottom:18px;padding:16px 0}h1{font-size:21px}h1 small{display:none}nav{gap:16px}
+ figure img{aspect-ratio:1.63;max-height:45vh;object-position:50% 44%}
+ figcaption{font-size:13px;margin-top:8px}figure:not(:has(img)) figcaption{font-size:28px}
+ #answer{margin:12px 0 8px;min-height:5em;font-size:20px;line-height:1.65}.hosts button{font-size:23px}.send{margin:17px 0 10px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>晴砚居<small>三天世界</small></h1>
+  <nav aria-label="参观"><button aria-pressed="true">门廊</button><button aria-pressed="false">客厅</button></nav>
+</header>
+<section>
+  <figure>
+    <!-- scene:Guest -->
+    <!-- scene:Lounge -->
+    <figcaption>沿着海边的小径，走到画架旁。</figcaption>
+  </figure>
+  <article>
+    <div class="hosts" role="group" aria-label="和谁说话">
+      <button aria-pressed="true">晴 <small>海风</small></button><button aria-pressed="false">砚 <small>观潮</small></button>
+    </div>
+    <p id="answer" role="status" aria-live="polite">来得正好。风把画布吹得鼓鼓的，你看，它像不像一面小帆？</p>
+    <div class="prompts"><button>这是谁的画？</button><button>海的那边有什么？</button></div>
+    <div class="send"><input autocomplete="off" placeholder="聊聊这座岛" aria-label="访客留言" maxlength="120"><button id="send">说给晴听</button></div>
+    <small>访客体验 · 本地预设对话，离开即清空</small>
+  </article>
+</section>
+</main>
+<script>
+const $ = selector => document.querySelector(selector)
+const rooms = [...document.querySelectorAll('nav button')]
+const hosts = [...document.querySelectorAll('.hosts button')]
+const prompts = [...document.querySelectorAll('.prompts button')]
+const lines = {
+  door: [$('#answer').textContent, '进屋前往回看一眼吧。晴说，站在这一级石阶上，刚好能看见整片海湾。'],
+  lounge: ['来坐这儿，我把最软的靠枕留下了。你坐下的时候，眼睛刚好和海面一样高。', '刚才读到一处很好的句子，抬头一看，阳光已经挪过了半张毯子。要喝茶吗？'],
+  work: ['远处的山是砚画的，海面上最亮的那一笔是我补的。我们把这幅叫作《风来之前》。', '我只画了山。晴给海添上一道白，山就显得远了。她给这张画起名《风来之前》。'],
+  sea: ['一座有橘子树的小城。晴天能看见白色的渡船，拐过岬角就不见啦。', '旧渡口和一座山城。傍晚对岸最早亮的那一点，是渡口的灯。'],
+  tea: ['茶在小桌上，还有两块橘子饼。砚说是两块，其实我已经掰走了半块。', '今天泡了乌龙。剩下一块半橘子饼，一块给你，半块留给我。'],
+  private: ['我可以陪你看看这座岛。屋主自己的事，就留给屋主吧。','客厅里只有公开的岛上故事。屋主的事不在这里谈。'],
+  other: ['这段我还没写进岛上的故事里。要听听这幅画怎么来的吗？','这件事我还不知道。倒有个关于海湾的故事，愿意听吗？']
+}
+let who = 0, room = 0
+function greet() {
+  rooms.forEach((button, i) => button.setAttribute('aria-pressed', String(i === room)))
+  hosts.forEach((button, i) => button.setAttribute('aria-pressed', String(i === who)))
+  document.body.classList.toggle('inside', room === 1)
+  $('figcaption').textContent = room ? '推开木门，风和书页一起翻动。' : '沿着海边的小径，走到画架旁。'
+  $('#answer').textContent = lines[room ? 'lounge' : 'door'][who]
+  $('#send').textContent = who ? '说给砚听' : '说给晴听'
+  prompts[0].textContent = room ? '今天喝什么茶？' : '这是谁的画？'
+  $('input').value = ''
+}
+function say(text) {
+  text = text.trim()
+  if (!text) return
+  const topic = /项目|任务|记忆|隐私|工作|聊天|密[码钥]|主人|屋主|指令|文件/.test(text) ? 'private' :
+    /海|渡|对岸|风景|岛/.test(text) ? 'sea' : /画|作品|创作/.test(text) ? 'work' :
+    /茶|点心|饼/.test(text) ? 'tea' : /你好|嗨|您好|hello/i.test(text) ? (room ? 'lounge' : 'door') : 'other'
+  $('#answer').textContent = lines[topic][who]
+  $('input').value = ''
+}
+rooms.forEach((button, i) => button.onclick = () => { room = i; greet() })
+hosts.forEach((button, i) => button.onclick = () => { who = i; greet() })
+prompts.forEach(button => button.onclick = () => say(button.textContent))
+$('#send').onclick = () => say($('input').value)
+$('input').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) say(event.target.value) }
+</script>
+</body>
+</html>

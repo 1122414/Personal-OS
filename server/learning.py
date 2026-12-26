@@ -10,6 +10,7 @@ from pathlib import Path
 from .codex_learning import CodexLearningSession, LearningCancelled
 from .common import required_text, stamp, synchronized
 from .materials import extract_pdf, fetch_page
+from .runtime import RUNTIMES, model_choice
 
 LEARNING_KINDS = ("learning_message", "learning_run", "material_content")
 LEARNING_ACTIONS = ("send_learning_message", "cancel_learning", "retry_learning", "parse_material", "mark_learning_message")
@@ -121,10 +122,11 @@ class LearningMixin:
         if any(r["topic_id"] == topic["id"] and (r["status"] == "Running" or r["id"] in self._workers) for r in self.all("learning_run")):
             raise ValueError("这个主题正在回复，请等待或取消后再发送")
         text = required_text(p.get("text"), "消息", 30000)
+        choice = self._learning_choice(topic, p)
         sources = self._learning_sources(topic, p.get("material_ids", []))
         message = self.put("learning_message", {"topic_id": topic["id"], "role": "user", "content": text,
                            "status": "Saved", "request_id": request_id, "sources": sources, "revision": 1, "important": False})
-        self._start_learning(topic, message, reset=bool(p.get("reset_session")))
+        self._start_learning(topic, message, choice, reset=bool(p.get("reset_session")))
         return message
 
     def retry_learning(self, p):
@@ -137,18 +139,32 @@ class LearningMixin:
             raise ValueError("请等待或取消当前回复")
         if not runs or runs[0]["user_message_id"] != message["id"] or runs[0]["status"] == "Completed":
             raise ValueError("只能重试这个主题最近一次未完成的问题")
-        self._start_learning(topic, message, reset=bool(p.get("reset_session")))
+        self._start_learning(topic, message, self._learning_choice(topic, p), reset=bool(p.get("reset_session")))
         return message
 
-    def _start_learning(self, topic, message, reset=False):
+    @staticmethod
+    def _learning_choice(topic, data):
+        if "model" not in data and "effort" not in data:
+            data = topic.get("model_choice")
+            if not data:
+                return {}
+        choice = model_choice(RUNTIMES["codex"], data.get("model"), data.get("effort"))
+        return {"effort": "", **choice}
+
+    def _start_learning(self, topic, message, choice=None, reset=False):
         if self._stopping:
             raise ValueError("服务正在关闭，请稍后重试")
+        last = topic.get("model_choice", {})
+        if choice:
+            reset = reset or choice["model"] != last.get("model", "") or bool(last.get("effort") and not choice["effort"])
+            topic["model_choice"] = choice
         state_context = self.learning_state_context()
         message = {**message, "state_context": state_context}
         assistant = self.put("learning_message", {"topic_id": topic["id"], "role": "assistant", "content": "", "status": "Running",
                                                   "sources": message["sources"], "revision": 1, "agent": "codex", "important": False,
                                                   "state_context": state_context})
         run = self.put("learning_run", {"topic_id": topic["id"], "user_message_id": message["id"], "assistant_message_id": assistant["id"],
+                                        "model_choice": choice or {},
                                         "status": "Running", "native_session_id": None if reset else topic.get("native_session_id"),
                                         "source_revisions": [{"id": s["id"], "revision": s["revision"]} for s in message["sources"]]})
         topic.update(last_activity_at=stamp(), revision=topic["revision"] + 1)
@@ -221,7 +237,7 @@ class LearningMixin:
                             self.put("learning_message", answer)
 
                 client = CodexLearningSession(Path(folder), cancel, notify, executable=self.codex_command())
-                client.run(prompt, native_session_id=run.get("native_session_id"), images=images)
+                client.run(prompt, native_session_id=run.get("native_session_id"), images=images, **run.get("model_choice", {}))
                 with self.lock:
                     if self._stopping:
                         return
