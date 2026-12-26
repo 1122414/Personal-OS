@@ -7,10 +7,26 @@ import { people } from './layout'
 const clients = { codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' }
 const channel = id => id === 'antigravity' ? 'gemini' : id
 
-export default function NativeAccess() {
+const pickup = '请通过 personal_os 的 partner_status 核对授权。用 claim_work 领取一项分工，等待时沿用同一 claim_id。只通过 read_work 查看副本和汇报进度，按分工用 return_work 回交结果。不要直接编辑真实项目。未领到或授权失效时请说明。'
+
+function PickupInstruction() {
+  const [notice, setNotice] = useState('')
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(pickup)
+      setNotice('已复制，请粘贴到对应的桌面会话。')
+    } catch { setNotice(pickup) }
+  }
+  return <>
+    <button type="button" className="s-btn" onClick={copy}>复制接单指令</button>
+    {notice && <p role="status">{notice}</p>}
+  </>
+}
+
+export default function NativeAccess({ initialProject = '' }) {
   const { data, run, index, openMission } = useDesk()
   const access = data.partner_bridge
-  const [project, setProject] = useState('')
+  const [project, setProject] = useState(initialProject)
   const [takeover, setTakeover] = useState(false)
   const [newFiles, setNewFiles] = useState('')
   const [roles, setRoles] = useState({})
@@ -32,7 +48,7 @@ export default function NativeAccess() {
       const result = await run('configure_native', on ? { enabled: true, confirmed: true, clients: enabled, native,
         members: active, project_id: current?.id, project_version: current?.updated_at, takeover,
         untracked: takeover ? newFiles.split('\n').map(v => v.trim()).filter(Boolean) : [] } : { enabled: false })
-      if (result) { setRoles({}); setMembers([]); setProject(''); setTakeover(false); setNewFiles('') }
+      if (result) { setRoles({}); setMembers([]); setProject(initialProject); setTakeover(false); setNewFiles('') }
     } finally { setBusy(false) }
   }
   if (!access) return <p className="s-muted">在 Mac 桌面版里可以授权原生会话。</p>
@@ -49,7 +65,10 @@ export default function NativeAccess() {
       </div>
     })}
     <div className="s-line"><I name="switch"/><b>参与分工</b><span>{access.members.map(label).join('、')}</span></div>
-    {access.native.length > 0 && <p className="s-muted">在 {access.native.map(id => clients[id]).join('、')} 的会话里说「通过 Personal OS 持续领取分工，检查后交回结果」。客户端需主动调用 claim_work。领取后可用 read_work 的 progress 汇报阶段，十五分钟没有进度会收回回交权限。</p>}
+    {access.native.length > 0 && <>
+      <p className="s-muted">把接单指令发到 {access.native.map(id => clients[id]).join('、')} 的桌面会话。客户端需主动调用 claim_work。领取后十五分钟没有进度会收回回交权限。</p>
+      <PickupInstruction/>
+    </>}
     {mission ? <button className="s-line" onClick={() => openMission(mission, true)}><span>{mission.goal}</span><I name="right"/></button> :
       <p className="s-tip">可在已授权客户端说「用 Personal OS 请晴统筹这项任务，跟进到收到结果」。也可从工作台的分派新任务里选用本次授权。</p>}
     <button className="s-btn" disabled={busy} onClick={() => grant(false)}>结束本次授权</button>
@@ -57,10 +76,11 @@ export default function NativeAccess() {
   </section>
   return <section className="s-native">
     <h3>原生会话</h3>
-    <p className="s-muted">从熟悉的编辑器叫到晴和砚。先按 README 配好 Personal OS 的 MCP，再给本次工作选择范围。</p>
-    <label className="s-line"><b>项目范围</b><select value={project} aria-label="原生会话项目" disabled={busy}
+    <p className="s-muted">已配置 personal_os MCP 的 Cursor、Antigravity 等桌面会话可以主动接单，无需命令行登录。选「发起与领取分工」，授权后将接单指令发给该会话。仅打开应用不会自动接单。</p>
+    <label className="s-line"><b>项目范围</b><select value={project} aria-label="原生会话项目" disabled={busy || !!initialProject}
       onChange={e => { setProject(e.target.value); setTakeover(false); setNewFiles('') }}>
-      <option value="">不关联项目</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      <option value="">不关联项目</option>{project && !current && <option value={project}>请先为项目绑定工作目录</option>}
+      {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
     </select></label>
     {current && <div className="s-takeover">
       <p className="s-muted s-source">{current.workspace_path}</p>

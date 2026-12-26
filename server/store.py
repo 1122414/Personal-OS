@@ -36,7 +36,7 @@ from .cards import CardsMixin, CARD_KINDS, CARD_ACTIONS
 from .feeds import fetch_feed, published_time
 from .workbuddy import read_updates, source_root
 from .reports import folder_name, module_list, report_index, report_overview
-from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, login_failure, model_choice, opus_mismatch, resolve_command, stop_process
+from .runtime import RUNTIMES, can_resume, command_stamp, discover_models, kimi_storage_error, login_failure, model_choice, opus_mismatch, resolve_command, stop_process
 
 
 KINDS = (
@@ -100,6 +100,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
         if not self.get("settings", "settings"):
             self.put("settings", {"id": "settings", **DEFAULT_SETTINGS})
         self._processes: dict[str, subprocess.Popen] = {}
+        self._cursor_login = None
         self._run_logs: dict[str, list[str]] = {}
         self.channel_checks = {}
         self._log_flushed: dict[str, float] = {}
@@ -126,6 +127,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
     def close(self) -> None:
         with self.lock:
             self._stopping = True
+            if self._cursor_login and self._cursor_login.poll() is None:
+                stop_process(self._cursor_login, signal.SIGKILL)
             if self.command_bridge:
                 self.command_bridge.close()
             if self.partner_bridge:
@@ -269,6 +272,8 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             for agent in result["runtime"]["agents"]:
                 agent.update(channel_health.snapshot(agent["id"], agent["stamp"], result["agent_runs"],
                              partner_turns, self.channel_checks, result.get("partner_bridge", {})))
+                if self.partner_bridge and agent["id"] == "cursor":
+                    agent["can_login"] = bool(channel_health.cursor_login_path(agent["stamp"]))
             result["runtime"]["teams"] = teams.scope_status(result["settings"], result["projects"])
             result["work_review"] = review_report(result["missions"], result["runtime"]["agents"],
                                                   result["settings"], result["today"], result["agent_runs"])
@@ -391,6 +396,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 "configure_commands": self.configure_commands,
                 "configure_native": self.configure_native,
                 "check_agent_login": self.check_agent_login,
+                "login_cursor": self.login_cursor,
                 "propose_knowledge": self.propose_knowledge,
                 "approve_knowledge": self.approve_knowledge,
                 "start_agent": self.start_agent,
@@ -411,7 +417,7 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 raise ValueError("当前操作不接收附件")
             # Decode documents before acquiring the store lock. Workers only see committed inputs.
             payload = {**payload, "attachments": attachments.decode_files(payload["attachments"])}
-        if name in ("check_agent_login", "inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
+        if name in ("check_agent_login", "login_cursor", "inspect_model_list", "refresh_channel", "generate_brief", "generate_project_pulse", "summarize_log", "sync_workbuddy", "generate_cards", *TRACE_ACTIONS):
             with self.lock:
                 self._active_jobs += 1
             try:
@@ -1369,7 +1375,10 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
             run["status"] = "Finished" if outcome.succeeded else "Failed"
             run["result"] = result[:30000]
             run["needs_reply"] = outcome.succeeded and (asked or asked_in_result)
-            if not outcome.succeeded and login_failure(outcome.error):
+            if not outcome.succeeded and runtime.id == "kimi" and (hint := kimi_storage_error(outcome.error)):
+                run["failure_reason"] = "storage"
+                run["error"] = hint
+            elif not outcome.succeeded and login_failure(outcome.error):
                 run["failure_reason"] = "login"
                 run["error"] = f"{runtime.label} 登录失效，请先在原客户端重新登录，再继续这项工作。"
             elif not outcome.succeeded and runtime.id == "cursor" and opus_mismatch(run.get("model", ""), run.get("reported_model")):
@@ -1622,6 +1631,35 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                            "stamp": command_stamp(executable)})
         return {"codex_available": next(a["available"] for a in agents if a["id"] == "codex"), "agents": agents}
 
+    def login_cursor(self, p):
+        if not self.partner_bridge or set(p) != {"stamp", "confirmed"} or p["confirmed"] is not True:
+            raise ValueError("请从桌面端确认登录 Cursor")
+        with tempfile.TemporaryDirectory(prefix="pos-cursor-login-") as folder:
+            with self.lock:
+                if self._stopping or self._cursor_login:
+                    raise ValueError("正在关闭或已有登录请求，请稍后重试")
+                path = channel_health.cursor_login_path(p["stamp"])
+                if not path or command_stamp(RUNTIMES["cursor"].command_path(self._settings())) != p["stamp"]:
+                    raise ValueError("请检查 Cursor 命令路径和登录方式，或在终端运行 cursor-agent login")
+                try:
+                    proc = self._cursor_login = subprocess.Popen(
+                        [path, "login"], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "PERSONAL_OS_CHILD": "1"})
+                except OSError:
+                    raise ValueError("未能打开 Cursor 登录，请在终端运行 cursor-agent login") from None
+            try:
+                if proc.wait(timeout=150):
+                    raise ValueError("Cursor 登录未完成，请在终端运行 cursor-agent login 后重新读取模型")
+                # Successful exit alone is not evidence that the service accepts this login.
+                return self.agent_models("cursor", refresh=True, expected_stamp=p["stamp"])
+            except subprocess.TimeoutExpired:
+                stop_process(proc, signal.SIGKILL)
+                proc.wait()
+                raise ValueError("Cursor 登录超时，请在终端运行 cursor-agent login 后重新读取模型") from None
+            finally:
+                with self.lock:
+                    self._cursor_login = None
+
     def check_agent_login(self, p):
         rid = p.get("runtime")
         if not isinstance(rid, str) or rid not in channel_health.STATUS_ARGS or set(p) != {"runtime", "stamp"}:
@@ -1641,20 +1679,31 @@ class Store(MissionMixin, ReviewMixin, PartnerMixin, TodoMixin, CardsMixin, Work
                 self.channel_checks[key] = {"at": started, "state": state}
             return self.channel_checks[key]
 
-    def agent_models(self, runtime_id: str, *, refresh: bool = False) -> dict[str, Any]:
+    def agent_models(self, runtime_id: str, *, refresh: bool = False, expected_stamp: str = "") -> dict[str, Any]:
         runtime = RUNTIMES.get(runtime_id)
         if not runtime or runtime.remote:
             raise ValueError("该通道不支持选择模型")
-        executable = runtime.command_path(self._settings())
+        with self.lock:
+            if self._stopping:
+                raise ValueError("工作台正在关闭")
+            executable = runtime.command_path(self._settings())
+            signature = command_stamp(executable)
+            if expected_stamp and signature != expected_stamp:
+                raise ValueError("命令已有变化，请重新读取模型")
+            key = (runtime_id, signature, "catalog")
+            if runtime_id == "cursor" and self.channel_checks.get(key, {}).get("issue") == "login":
+                refresh = True
         if not executable:
             return {"models": [], "default": ""}
-        signature = command_stamp(executable)
         started = stamp()
         found = discover_models(runtime, executable, refresh=refresh)
         if signature and not runtime.local_catalog and (refresh or found.get("issue") == "login"):
             with self.lock:
-                key = (runtime_id, signature, "catalog")
-                if started > self.channel_checks.get(key, {}).get("at", ""):
+                if expected_stamp and (self._stopping or command_stamp(runtime.command_path(self._settings())) != signature):
+                    raise ValueError("命令已有变化，未采用旧的登录结果")
+                previous = self.channel_checks.get(key, {})
+                inconclusive = runtime_id == "cursor" and not found["models"] and not found.get("issue")
+                if started > previous.get("at", "") and not (inconclusive and previous):
                     self.channel_checks[key] = {"at": started, "issue": found.get("issue"), "count": len(found["models"])}
         return found
 

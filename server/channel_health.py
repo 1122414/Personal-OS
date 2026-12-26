@@ -5,11 +5,27 @@ import os
 import re
 import subprocess
 import tempfile
+from pathlib import Path
 
 from .partner_mcp import CLIENTS
-from .runtime import login_failure
+from .runtime import command_stamp, login_failure
 
 STATUS_ARGS = {"codex": ("login", "status"), "cursor": ("status",)}
+
+
+def cursor_login_path(signature):
+    """Only the standard user installation may start an interactive browser sign-in."""
+    if not signature or os.environ.get("CURSOR_API_KEY"):
+        return None
+    try:
+        home = Path.home().resolve()
+        path = (home / ".local/bin/cursor-agent").resolve(strict=True)
+        if (path.parent.parent == home / ".local/share/cursor-agent/versions" and path.name == "cursor-agent"
+                and os.access(path, os.X_OK) and command_stamp(path) == signature):
+            return str(path)
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def check_login(rid, executable):
@@ -50,18 +66,33 @@ def snapshot(rid, signature, runs, turns, checks, grant, *, chatgpt=False):
     login = latest.get("failure_reason") == "login"
     if auth.get("at", "") > _time(latest) and auth.get("state") != "unknown":
         login = auth["state"] == "required"
-    if catalog.get("issue") == "login" and catalog["at"] > max(_time(latest), auth.get("at", "") if auth.get("state") == "reported" else ""):
+    # Cursor status reads local account information. Only a model listing or a live
+    # response from the same CLI can resolve a previous service-side rejection.
+    success = max(_time(job), _time(chat))
+    catalog_denied = rid == "cursor" and catalog.get("issue") == "login" and catalog["at"] > success
+    if rid == "cursor":
+        if catalog.get("count"):
+            success = max(success, catalog["at"])
+        failed = max((_time(r) for r in jobs + chats if r.get("failure_reason") == "login"), default="")
+        if auth.get("state") == "required":
+            failed = max(failed, auth["at"])
+        login = catalog_denied or failed > success
+    elif catalog.get("issue") == "login" and catalog["at"] > max(_time(latest), auth.get("at", "") if auth.get("state") == "reported" else ""):
         login = True
     client = "antigravity" if rid == "gemini" else rid
     native = None
     if client in CLIENTS and grant.get("enabled") and client in grant.get("clients", ()):
         native = {**grant["presence"][client], "can_claim": client in grant["native"]}
+    last_failure = (latest.get("failure_reason") or "failed") if latest.get("status") == "Failed" else None
+    if rid == "cursor" and last_failure == "login" and not login:
+        last_failure = None
     return {
         "login_needed": login, "last_response_at": _time(job) or None,
         "last_model": job.get("model"), "last_effort": job.get("effort"), "last_chat_at": _time(chat) or None,
-        "last_failure": (latest.get("failure_reason") or "failed") if latest.get("status") == "Failed" else None,
+        "last_failure": last_failure,
         "can_check_login": rid in STATUS_ARGS and bool(signature), "login_check": auth or None,
-        "catalog_check": catalog or None, "native_status": native,
+        "catalog_check": catalog or None, "catalog_denied": catalog_denied,
+        "native_status": native,
     }
 
 

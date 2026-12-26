@@ -237,6 +237,23 @@ class NativeHandoffTests(unittest.TestCase):
             self.send("return_work", {**claim, "digest": job["digest"], "result": '{"verdict":"pass","reason":"清晰"}'}, "antigravity")
             self.assertEqual(self.wait(result["work_id"])["status"], "NeedsReview")
 
+    def test_yan_uses_authorized_cursor_desktop_without_clearing_cli_refusal(self):
+        from server.runtime import command_stamp
+        self.store.channel_checks["cursor", command_stamp(sys.executable), "catalog"] = {
+            "issue": "login", "count": 0, "at": "2026-01-01"}
+        self.enable(clients=["cursor"], native=["cursor"], members=[])
+        result = self.store.action("chat_partner", dict(partner="yan", question="只让 Cursor 写一句雨后问候",
+                                   partner_runtime="codex", model="", effort="", request_id="native-chat-cursor"))
+        job, claim = self.claim("editor", "cursor")
+        self.rpc("read_work", {**claim, "progress": "checking"}, "cursor")
+        self.rpc("return_work", {**claim, "digest": job["digest"], "result": "海风"}, "cursor")
+        self.assertEqual(self.wait(result["work_id"])["status"], "NeedsReview")
+        channel = next(a for a in self.store.state()["runtime"]["agents"] if a["id"] == "cursor")
+        self.assertTrue(channel["catalog_denied"])
+        self.assertTrue(channel["native_status"]["last_return_at"])
+        self.assertFalse(channel["last_response_at"])
+        self.author.assert_not_called()
+
     def test_revoke_outstanding_work_blocks_further_dispatch(self):
         self.enable()
         key = self.send("ask_qing", self.request)["id"]

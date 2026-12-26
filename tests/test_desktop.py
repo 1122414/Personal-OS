@@ -85,6 +85,7 @@ class DesktopTests(unittest.TestCase):
         for path in ("/", "/api/state", "/api/partners/qing", "/api/report_index", "/api/sources"):
             self.assertEqual(request(path)[0], 403)
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"})[0], 403)
+        self.assertEqual(request("/api/action/login_cursor", {})[0], 403)
         self.assertEqual(request("/", **{"X-Personal-OS-Session": "wrong"})[0], 403)
         status, body, value = request("/", **{"X-Personal-OS-Session": token})
         self.assertEqual(status, 200)
@@ -129,6 +130,7 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn(b"private-session-body", request("/api/sources", **auth)[1])
         self.assertIn(b"private-session-body", request("/api/sources?scope=workbuddy", **auth)[1])
         self.assertEqual(request("/api/action/set_partner", {"partner": "yan"}, **auth)[0], 200)
+        self.assertEqual(request("/api/action/login_cursor", {}, **{**auth, "Origin": "http://127.0.0.1:1"})[0], 403)
         self.assertEqual(request("/mcp", {}, **auth)[0], 403)
         with patch.dict(os.environ, {"PERSONAL_OS_ISOLATED": "", "PERSONAL_OS_PREVIEW": "1"}):
             self.assertEqual(request("/mcp", {}, **auth)[0], 403)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from agent_fakes import FakeAgentProcess
 from server import channel_health, teams
+from server.partner_bridge import PartnerBridge
 from server.runtime import RUNTIMES, command_stamp, execute
 from server.store import Store
 
@@ -61,6 +62,89 @@ class ChannelTests(unittest.TestCase):
             self.assertFalse(status()["login_needed"])
             self.assertEqual(status()["catalog_check"]["count"], 1)
             self.assertIsNone(status()["last_response_at"])
+
+    def test_cursor_status_cannot_overrule_a_refused_model_list(self):
+        key = ("cursor", "same-client")
+        checks = {(*key, "catalog"): {"at": "02", "count": 0, "issue": "login"},
+                  (*key, "login"): {"at": "03", "state": "reported"}}
+        def state(runs=()):
+            return channel_health.snapshot(*key, runs, [], checks, {})
+        self.assertTrue(state()["login_needed"])
+        self.assertTrue(state()["catalog_denied"])
+        self.assertFalse(state()["last_response_at"])
+        run = dict(runtime="cursor", channel_stamp=key[1], status="Finished", finished_at="04", process_started_at="01")
+        self.assertFalse(state([run])["login_needed"])
+        self.assertTrue(state([{**run, "transport": "mcp"}])["login_needed"])
+        checks[(*key, "catalog")] = {"at": "04", "count": 2}
+        failed = {**run, "status": "Failed", "failure_reason": "login", "finished_at": "01"}
+        self.assertFalse(state([failed])["login_needed"])
+        self.assertIsNone(state([failed])["last_failure"])
+        self.assertFalse(state([failed])["last_response_at"])
+        self.assertTrue(state([{**failed, "finished_at": "05"}])["login_needed"])
+
+    def test_cursor_relogin_requires_a_positive_refresh_instead_of_an_empty_result(self):
+        store = Store(self.root / "catalog-recheck.db")
+        self.addCleanup(store.close)
+        with patch.object(RUNTIMES["cursor"], "command_path", return_value=__file__), patch(
+                "server.runtime._cli_output", side_effect=["Your stored authentication is invalid.",
+                "Network unavailable", "sample - Sample (default)"]):
+            self.assertEqual(store.agent_models("cursor", refresh=True).get("issue"), "login")
+            def status():
+                return next(r for r in store.state(include_reports=False)["runtime"]["agents"] if r["id"] == "cursor")
+            self.assertTrue(status()["catalog_denied"])
+            self.assertEqual(store.agent_models("cursor", refresh=True)["models"], [])
+            self.assertTrue(status()["login_needed"])
+            self.assertEqual(len(store.agent_models("cursor")["models"]), 1)
+            self.assertFalse(status()["login_needed"])
+            self.assertFalse(status()["last_response_at"])
+
+    def test_cursor_browser_login_is_desktop_only_and_verifies_the_same_launcher(self):
+        store = Store(self.root / "login-browser.db")
+        self.addCleanup(store.close)
+        path = self.root / ".local/share/cursor-agent/versions/test/cursor-agent"
+        path.parent.mkdir(parents=True)
+        path.write_text("""#!/bin/sh
+test "$#" = 1 || exit 2
+case "$1" in
+  login) echo 'private-login-url' >&2; touch "$HOME/signed-in" ;;
+  models) test -f "$HOME/signed-in" && echo 'sample - Sample (default)' ;;
+  *) exit 3 ;;
+esac
+""")
+        path.chmod(0o700)
+        launcher = self.root / ".local/bin/cursor-agent"
+        launcher.parent.mkdir()
+        launcher.symlink_to(path)
+        payload = {"stamp": command_stamp(path), "confirmed": True}
+        with patch.dict(os.environ, {"HOME": str(self.root), "CURSOR_API_KEY": ""}), patch.object(
+                RUNTIMES["cursor"], "command_path", return_value=str(launcher)):
+            with self.assertRaises(ValueError):
+                store.action("login_cursor", payload)
+            store.partner_bridge = PartnerBridge(store)
+            for extra in ({"stamp": "stale"}, {"confirmed": 1}, {"args": ["--key"]}):
+                with self.assertRaises(ValueError):
+                    store.action("login_cursor", {**payload, **extra})
+            with patch.dict(os.environ, {"CURSOR_API_KEY": "fixture"}), self.assertRaises(ValueError):
+                store.action("login_cursor", payload)
+            self.assertFalse((self.root / "signed-in").exists())
+            with patch("server.store.subprocess.Popen") as spawn:
+                proc = spawn.return_value
+                proc.wait.return_value = 1
+                with self.assertRaisesRegex(ValueError, "登录未完成"):
+                    store.action("login_cursor", payload)
+                self.assertEqual(spawn.call_count, 1)
+                self.assertEqual(spawn.call_args.args[0], [str(path.resolve()), "login"])
+                self.assertIsNone(store._cursor_login)
+            self.assertEqual(store.action("login_cursor", payload)["models"][0]["id"], "sample")
+            self.assertNotIn("private-login-url", json.dumps(store.state(include_reports=False)))
+            self.assertFalse(store.all("agent_run"))
+            launcher.unlink()
+            other = self.root / "other"
+            other.write_bytes(path.read_bytes())
+            other.chmod(0o700)
+            launcher.symlink_to(other)
+            with self.assertRaises(ValueError):
+                store.action("login_cursor", {**payload, "stamp": command_stamp(other)})
 
     def test_saved_scope_survives_restart_but_cannot_follow_changed_executable(self):
         exe = self.root / "launcher"
@@ -167,6 +251,72 @@ print(json.dumps({"type":"turn.completed"}))
         self.assertTrue(ordinary["channels"][0]["login_needed"])
         self.assertFalse(ordinary["channels"][0]["last"])
         self.assertEqual(len(store.all("agent_run")), 2)
+
+    def test_kimi_registry_and_local_read_failures_are_not_auth_or_quota_errors(self):
+        class Process(FakeAgentProcess):
+            def behave(self, prompt):
+                return "", message, 1
+
+        with patch("server.runtime.subprocess.Popen", Process):
+            for message, hint in (("Permission denied (os error 13) opening /private/owner/workspaces.json", "工作区登记"),
+                                  ("Failed to read /private/owner/settings: Operation not permitted (os error 1)", "文件访问"),
+                                  ("403 Permission denied by service", "")):
+                logs = []
+                outcome = execute(RUNTIMES["kimi"].for_mission(), "fixture", "test", self.root, lambda _: None, logs.append)
+                self.assertFalse(outcome.succeeded)
+                if hint:
+                    self.assertIn(hint, outcome.error)
+                    self.assertNotIn("/private/owner", str(logs) + outcome.error)
+                else:
+                    self.assertEqual(outcome.error, message)
+
+    def test_kimi_code_label_requires_the_matching_provider_and_never_switches_the_default(self):
+        config = self.root / "config.toml"
+        with patch.dict(os.environ, {"KIMI_CODE_HOME": str(self.root)}):
+            for base, key, matches in (("https://api.kimi.com/coding/v1", "", True),
+                                       ("https://example.invalid", "", False),
+                                       ("https://api.kimi.com/coding/v1", "fixture-key", False)):
+                config.write_text(f"""default_model = "custom"
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "{base}"
+api_key = "{key}"
+oauth = {{ storage = "fixture-reference" }}
+[models."kimi-code/kimi-for-coding"]
+provider = "managed:kimi-code"
+[models.custom]
+provider = "other"
+""")
+                found = RUNTIMES["kimi"].models("unused")
+                self.assertEqual(found["default"], "custom")
+                self.assertEqual("登录配置" in found["models"][0]["label"], matches)
+                self.assertNotIn("fixture", json.dumps(found))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires sandbox-exec")
+    def test_kimi_mission_registry_uses_private_home_and_cannot_write_elsewhere(self):
+        home, work, outside = [self.root / folder for folder in ("home", "job", "other")]
+        for folder in (home / ".kimi-code", work, outside):
+            folder.mkdir(parents=True)
+        stub = self.root / "client"
+        stub.write_text("""#!/bin/sh
+set -e
+echo 'test' > "$KIMI_CODE_HOME/workspaces.json"
+echo 'test' > "$TMPDIR/probe"
+echo '{"role":"assistant","content":"saved"}'
+""")
+        stub.chmod(0o700)
+        for folder in (home / ".kimi-code", outside):
+            with patch.dict(os.environ, {"HOME": str(home), "KIMI_CODE_HOME": str(folder), "LC_ALL": "C"}):
+                outcome = execute(RUNTIMES["kimi"].for_mission(), str(stub), "test", work,
+                                  lambda _: None, lambda _: None, model="kimi-code/kimi-for-coding")
+            if folder == outside:
+                self.assertFalse(outcome.succeeded)
+                self.assertIn("工作区登记", outcome.error)
+                self.assertFalse((outside / "workspaces.json").exists())
+            else:
+                self.assertTrue(outcome.succeeded, outcome.error)
+                self.assertEqual(outcome.result, "saved")
+                self.assertTrue((folder / "workspaces.json").exists())
 
     def test_gemini_uses_print_protocol_specific_conversation_and_strict_terminal_receipt(self):
         runtime = RUNTIMES["gemini"]

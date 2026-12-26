@@ -143,6 +143,23 @@ class PartnerModelTests(unittest.TestCase):
         raw = partner_models.collect(stream, {"runtime": "codex"}, "mock", threading.Event(), "", "", {"type": "object"})
         self.assertEqual(json.loads(raw), {"final": True})
 
+    def test_kimi_storage_denial_is_visible_without_disclosing_local_files(self):
+        with patch.object(RUNTIMES["kimi"], "command_path", return_value=sys.executable), patch.object(
+                RUNTIMES["kimi"], "run", return_value=Outcome(False, error="workspaces.json: Permission denied (os error 13) /private/owner")):
+            key = self.store.action("chat_partner", {"partner": "yan", "partner_runtime": "kimi",
+                "question": "本地示例", "request_id": "kimi-storage-1"})["id"]
+            for _ in range(300):
+                if not self.store.partner_view("yan")["busy"]:
+                    break
+                time.sleep(.01)
+            turn = self.store.get("partner_turn", key)
+            self.assertEqual(turn["failure_reason"], "storage")
+            self.assertIn("工作区登记", turn["error"])
+            self.assertNotIn("/private/owner", turn["error"])
+            channel = next(a for a in self.store.state()["runtime"]["agents"] if a["id"] == "kimi")
+            self.assertEqual(channel["last_failure"], "storage")
+            self.assertFalse(channel["login_needed"])
+
     def test_partner_login_failure_surfaces_specific_hint_and_updates_channel_status(self):
         with patch.object(RUNTIMES["workbuddy"], "command_path", return_value=sys.executable), \
                 patch.object(RUNTIMES["workbuddy"], "run",

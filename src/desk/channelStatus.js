@@ -5,14 +5,18 @@ export const nativeLabel = state => ({
 
 export const receiptTime = value => value?.slice(0, 16).replace('T', ' ')
 
-export function channelLabel(agent) {
+export function channelLabel(agent, desktop = false) {
+  if (agent.native_status?.can_claim) return '桌面端 · ' + nativeLabel(agent.native_status.state)
+  if (desktop && !agent.available && agent.id === 'gemini') return '未找到 agy · 可设置桌面接单'
   if (!agent.available) return '未找到命令'
+  if (agent.catalog_denied) return '模型清单认证失败'
+  if (agent.last_failure === 'storage') return '本机文件访问受限'
   if (agent.login_needed) return '登录失效，请重新登录'
   if (agent.last_failure && agent.last_failure !== 'login') return '最近一次未成功'
+  if (agent.catalog_check?.count && !agent.last_response_at && !agent.last_chat_at) return '已读取模型 · 未验证执行'
   if (agent.login_check?.state === 'reported' && (!agent.last_response_at || agent.last_failure === 'login')) return '已报告登录 · 待验证执行'
   if (agent.last_response_at) return '任务已返回 · ' + receiptTime(agent.last_response_at)
   if (agent.last_chat_at) return '对话已返回 · 未验证执行'
-  if (agent.catalog_check?.count) return '已读取模型 · 未验证执行'
   return '命令可用 · 未验证登录'
 }
 
