@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { attentionGroups, attentionNote, decisions, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
+import { attentionGroups, attentionNote, decisions, goalTitle, grouping, indexDesk, labels, live, panes, people, restoreLayout, short, time } from './layout'
 import { DeskContext, I, Portrait, Sheet, Status, StudioArt, Tool, images, useDesk } from './parts'
 import Companion from './Companion'
 import Dispatch from './Dispatch'
@@ -119,7 +119,7 @@ function Rail({ folded, setFolded, tab, setTab, drawer, search, setSearch }) {
           const value = tasks ? item.status : item.runs[0]?.status || item.status
           return <div key={item.id} className={'s-entry' + (selected ? ' selected' : '')}>
             <button onClick={() => tasks ? openMission(item, true) : selectTask(item.id)} title={item.goal || item.title}>
-              <Status value={value}/><span><b>{(tasks ? item.trial : item.mission?.trial) && '试验 · '}{tasks ? short(item.goal, 38) : item.title}</b>
+              <Status value={value}/><span><b>{(tasks ? item.trial : item.mission?.trial) && '试验 · '}{goalTitle(tasks ? item.goal : item.title, 18)}</b>
                 <small>{tasks ? labels[item.status] + ' · ' + Object.keys(item.sessions).length + ' 个会话' :
                   item.agent_id + ' · ' + (labels[value] || '已登记')}</small></span>
               {!tasks && selected && layout.ids.length > 1 && <em>{slot ? '右栏' : '左栏'}</em>}
@@ -163,7 +163,7 @@ function Toolbar() {
   const active = index.tasks.get(layout.active)
   const current = ['summary', 'handoff', 'sessions'].includes(view) && mission
   const titles = { queue: '任务与审核', attention: '等你处理', dialog: '与' + people[who].name + '对话', welcome: '与' + people[lead].name + '对话', dispatch: '新任务', handoff: '转交任务' }
-  const title = titles[view] || short(current?.goal || active?.title || '工作台', 44)
+  const title = view === 'summary' ? '任务详情' : titles[view] || goalTitle(current?.goal || active?.title || '工作台')
   const projectName = ['dispatch', 'attention'].includes(view) ? '工作台' : current?.project_name || project?.name || '工作台'
   const panesOpen = layout.ids.length > 0
   const rightOptions = [...index.tasks.values()].filter(item => !layout.ids.includes(item.id))
@@ -221,7 +221,7 @@ function Attention() {
       {group.items.map(m => <button className="s-decision" key={m.id} onClick={() => openMission(m, true)}>
         <Portrait who={m.lead} small/>
         <span><small>{m.project_name} · {people[m.lead].name} · {m.updated_at.slice(5, 10)} {time(m.updated_at)}{m.trial && ' · 试验'}</small>
-          <strong>{short(m.goal, 85)}</strong>
+          <strong title={m.goal}>{goalTitle(m.goal, 45)}</strong>
           {['Ready','NeedsReview'].includes(m.status) && m.result?.trim() && <span>{short(m.result.trim(), 155)}</span>}
           <span className={m.status === 'Ready' ? 's-muted' : 's-waiting'}>{short(attentionNote(m), 170)}</span>
         </span>

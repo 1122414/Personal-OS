@@ -1,7 +1,7 @@
 import React from 'react'
 import Journal from './Journal'
 import Markdown from '../Markdown'
-import { attentionNote, labels, live, other, people, short } from './layout'
+import { attentionNote, goalTitle, labels, live, other, people, short } from './layout'
 import { I, Status, useDesk } from './parts'
 import { Control, Proof } from './Sessions'
 import { currentProgress } from './channelStatus'
@@ -23,10 +23,10 @@ export default function ConversationWork({ item, who, bind }) {
     data.runtime.agents.find(a => a.id === route.runtime)?.label || route.runtime))]
   const partner = other(item.lead)
   const discuss = () => go('dialog', { who: item.lead, discuss: item.id })
-  return <section className="s-receipt" aria-label={'任务进展 · ' + short(item.goal)}>
+  return <section className="s-receipt" aria-label={'任务进展 · ' + goalTitle(item.goal, 30)}>
     <div className="s-receipt-title">
       <button className="s-link" onClick={() => openMission(item, true)} title={item.goal}>
-        {short(item.goal, 30)}<I name="right" size={14}/></button>
+        {goalTitle(item.goal, 30)}<I name="right" size={14}/></button>
       {nativeWaiting ? <small>等待原生会话领取</small> : waiting ? <small>等待启动回执</small> : <small><Status value={item.status}/>{labels[item.status]}</small>}
     </div>
     <small>{lead}跟进 · {item.project_name} · 第 {item.revision} 版{names.length ? ' · ' + names.join(' / ') : ''}</small>

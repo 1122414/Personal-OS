@@ -34,7 +34,8 @@ export function attentionNote(mission) {
     return evidence?.review?.reason || (evidence?.checks?.length ? '还缺独立复核结论，请亲自核对。' : '没有指定自动检查，请亲自核对成果。')
   }
   const switched = evidence.checks.find(c => c.op === 'switch' && c.passed)
-  const parts = [switched ? '连续切换 ' + switched.count + ' 次通过' : evidence.checks.length + ' 项检查通过']
+  const parts = [switched ? '连续切换 ' + switched.count + ' 次通过' :
+    evidence.checks.length ? evidence.checks.length + ' 项检查通过' : '没有指定自动检查']
   if (evidence.review?.verdict === 'pass') parts.push('独立复核通过')
   if (mission.repairs) parts.push('返修 ' + mission.repairs + ' 次')
   if (evidence.change_count) parts.push(evidence.change_count + ' 个文件有改动')
@@ -44,6 +45,18 @@ export const styles = { supervised: '持续统筹', smart: '自动分工', team:
 export const short = (text, count = 22) => (text || '').split('\n')[0].slice(0, count)
 export const time = value => value?.slice(11, 16) || ''
 export const requestId = () => crypto.randomUUID()
+
+// The last line often distinguishes two assignments with the same introduction.
+export function goalTitle(text, limit = 44) {
+  const goal = (text || '').trim().replace(/\s+/gu, ' ')
+  const chars = Array.from(goal)
+  if (chars.length <= limit) return goal
+  const tail = Math.floor(limit / 2)
+  const first = chars.slice(0, limit - tail - 1).join('').trimEnd()
+  const last = chars.slice(-tail).join('').trimStart()
+  const clause = last.split(/[。！？]/u).at(-1).trim()
+  return first + '…' + (clause.length >= 6 ? clause : last)
+}
 
 export function indexDesk(data) {
   const projects = new Map(data.projects.map(item => [item.id, item]))
@@ -60,7 +73,7 @@ export function indexDesk(data) {
     const review = mission?.strategy === 'review' || (task.role && mission?.review_role === task.role) || task.role?.startsWith('review_')
     const peerTitle = review ? '独立复核' : task.role?.startsWith('author_') ? '前一位作者' :
       task.role?.startsWith('inspect_') ? '只读排查' : mission?.assignments?.[task.role] || mission?.peer_assignment || '独立建议'
-    const title = mission ? short(task.role === 'writer' ? mission.goal : peerTitle, 26) : task.title
+    const title = mission ? goalTitle(task.role === 'writer' ? mission.goal : peerTitle, 26) : task.title
     tasks.set(task.id, { ...task, title, mission, runs: runs.get(task.id) || [] })
   }
   return { projects, missions, tasks }
